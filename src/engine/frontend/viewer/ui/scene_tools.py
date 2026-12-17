@@ -88,6 +88,8 @@ class SceneToolsUI:
         from engine.frontend.viewer.ui.photos import PhotoCache
         self._photos = PhotoCache()
         self._shown = False
+        self._map_bottom = 0.0      # The minimap's lower edge, in the view.
+        self._toolbar_box = (math.inf, 0.0)  # Its left edge and its lower one, in the view.
         from engine.frontend.viewer.ui.camera_path import CameraPathUI
         self.camera_path = CameraPathUI(self)
 
@@ -231,7 +233,8 @@ class SceneToolsUI:
     def viewport(self, view, info) -> None:
         """Toolbar, 3D overlays, compass, scale bar and minimap over the viewport."""
         from imgui_bundle import imgui
-        vp = self.st._viewport
+        st = self.st
+        vp = st._viewport
         self._shown = bool(info.has_data and vp.w >= 120 and vp.h >= 120)
         if vp.w >= 120 and vp.h >= 120:
             self._survey_cameras(imgui.get_background_draw_list(), vp)
@@ -256,18 +259,27 @@ class SceneToolsUI:
         elif self.ws.overlay is not None and self.ws.overlay_mode == "swipe":
             self.ws.overlay_split = self._divider("photo", self.ws.overlay_split, vp, "photo", "model")
         self.hovering_map = False
-        if self.ws.map.visible:
+        self._map_bottom = 0.0
+        if self.ws.map.visible and not (st._stats_open and vp.w < 450 * st.scale):     # No room for both.
             self._minimap(vp)
 
     def top_right_inset(self) -> float:
-        """Height the minimap takes at the viewport's top-right corner (toasts go below it)."""
-        if not self.ws.map.visible or not self.st._viewport or self.st._viewport.w < 120:
+        """Height the minimap, or a wide toolbar, takes at the view's top-right corner (toasts go below)."""
+        if not self._shown or not self.st._viewport or self.st._viewport.w < 120:
             return 0.0
-        return (self.ws.map.size + 12.0) * self.st.scale if self._shown else 0.0
+        left, bottom = self._toolbar_box
+        if not self._map_bottom and left < 340 * self.st.scale:
+            return bottom
+        return self._map_bottom
+
+    def toolbar_inset(self) -> float:
+        """How much lower the statistics start, when the toolbar is so wide that it would lie on them."""
+        left, bottom = self._toolbar_box
+        return bottom if self._shown and left < 190 * self.st.scale else 0.0
 
     def _toolbar(self, vp) -> None:
         from imgui_bundle import imgui
-        from engine.frontend.viewer.ui.studio import ACCENT, TEXT_DIM
+        from engine.frontend.viewer.ui.studio import TEXT_DIM, filled
         st, ws = self.st, self.ws
         sc = st.scale
         W = imgui.WindowFlags_
@@ -279,25 +291,34 @@ class SceneToolsUI:
         imgui.push_style_var(imgui.StyleVar_.window_rounding.value, 8 * sc)
         imgui.push_style_var(imgui.StyleVar_.window_padding.value, imgui.ImVec2(6 * sc, 5 * sc))
         imgui.push_style_var(imgui.StyleVar_.item_spacing.value, imgui.ImVec2(4 * sc, 4 * sc))
+        size = imgui.ImVec2(30 * sc, 28 * sc)
+        step, bar = size.x + 4 * sc, imgui.calc_text_size("|").x + 4 * sc
+        count = len(M.KINDS) + 7
+        most = vp.w - 36 * sc
+        rows = math.ceil((count * step + 2 * bar) / max(most, step))     # A narrow view gets more than one row.
+        per_row = math.ceil(count / rows)
         if imgui.begin("##measure_toolbar", None, flags)[0]:
-            size = imgui.ImVec2(30 * sc, 28 * sc)
+            place = 0
+
+            def next_place() -> None:
+                nonlocal place
+                place += 1
+                if place < count and place % per_row:
+                    imgui.same_line()
+
             for tool in ("", *M.KINDS):
-                active = ws.measures.tool == tool
-                if active:
-                    imgui.push_style_color(imgui.Col_.button.value, self._u32(*ACCENT))
-                if imgui.button(f"{self._icon(TOOL_ICONS[tool])}##tool{tool}", size):
+                with filled(on=ws.measures.tool == tool):
+                    clicked = imgui.button(f"{self._icon(TOOL_ICONS[tool])}##tool{tool}", size)
+                if clicked:
                     ws.measures.set_tool(tool)
                     if tool:
                         ws.inspect = False
-                if active:
-                    imgui.pop_style_color()
                 if imgui.is_item_hovered():
                     imgui.set_tooltip(TOOL_HINTS[tool])
-                imgui.same_line()
-                if tool == "":
+                next_place()
+                if rows == 1 and tool in ("", M.KINDS[-1]):
                     imgui.text_disabled("|")
                     imgui.same_line()
-            imgui.text_disabled("|")
             for icon, on, tip, action in (
                     ("IMAGES", ws.inspect, "Photo inspector: click the model to see the photos "
                      "of that spot", self._toggle_inspect),
@@ -311,15 +332,13 @@ class SceneToolsUI:
                      self.camera_path.toggle),
                     ("MAP", ws.map.visible, "Minimap",
                      lambda: setattr(ws.map, "visible", not ws.map.visible))):
-                imgui.same_line()
-                if on:
-                    imgui.push_style_color(imgui.Col_.button.value, self._u32(*ACCENT))
-                if imgui.button(f"{self._icon(icon)}##tb{icon}", size):
+                with filled(on=on):
+                    clicked = imgui.button(f"{self._icon(icon)}##tb{icon}", size)
+                if clicked:
                     action()
-                if on:
-                    imgui.pop_style_color()
                 if imgui.is_item_hovered():
                     imgui.set_tooltip(tip)
+                next_place()
             draft = ws.measures.draft
             if ws.measures.tool:
                 hint = TOOL_HINTS[ws.measures.tool]
@@ -327,8 +346,12 @@ class SceneToolsUI:
                     live = M.summary(self._draft_with_hover(), ws.vertical(), ws.scale(), ws.unit())
                     hint = f"{len(draft.points)} pt  {live}   (Esc cancel, Backspace undo)"
                 imgui.push_style_color(imgui.Col_.text.value, self._u32(*TEXT_DIM))
+                imgui.push_text_wrap_pos(most)
                 imgui.text_unformatted(hint)
+                imgui.pop_text_wrap_pos()
                 imgui.pop_style_color()
+        low, wide = imgui.get_window_pos(), imgui.get_window_size()
+        self._toolbar_box = (low.x - vp.x, low.y + wide.y - vp.y)
         imgui.end()
         imgui.pop_style_var(3)
 
@@ -706,11 +729,17 @@ class SceneToolsUI:
         from imgui_bundle import imgui
         st, ws = self.st, self.ws
         sc = st.scale
-        size = ws.map.size * sc
+        left, bottom = self._toolbar_box
+        size = min(ws.map.size * sc, max(vp.w * 0.42, 100 * sc))
+        top = 12 * sc
+        if vp.w - left > vp.w - size - 16 * sc:     # It would lie on the toolbar.
+            top = bottom + 6 * sc
+        size = min(size, vp.h - top - 12 * sc)
+        self._map_bottom = top + size
         W = imgui.WindowFlags_
         flags = (W.no_decoration.value | W.no_move.value | W.no_saved_settings.value
                  | W.no_scroll_with_mouse.value | W.no_focus_on_appearing.value | W.no_nav.value)
-        imgui.set_next_window_pos(imgui.ImVec2(vp.x + vp.w - size - 12 * sc, vp.y + 12 * sc))
+        imgui.set_next_window_pos(imgui.ImVec2(vp.x + vp.w - size - 12 * sc, vp.y + top))
         imgui.set_next_window_size(imgui.ImVec2(size, size))
         imgui.push_style_var(imgui.StyleVar_.window_padding.value, imgui.ImVec2(0, 0))
         imgui.push_style_var(imgui.StyleVar_.window_rounding.value, 8 * sc)
@@ -1257,11 +1286,13 @@ class SceneToolsUI:
                                 f"(range {vals.min():.1f}-{vals.max():.1f}). Weakest:")
             names = {h_.name: h_ for h_ in self._all_photo_hits()}
             for name, db in sorted(ws.photo_quality.items(), key=lambda kv: kv[1])[:8]:
-                col = quality_color(db, lo, hi)
-                imgui.push_style_color(imgui.Col_.text.value, self._u32(*col, 1.0))
+                p, line_h = imgui.get_cursor_screen_pos(), imgui.get_text_line_height()
+                imgui.get_window_draw_list().add_circle_filled(
+                    imgui.ImVec2(p.x + 5 * st.scale, p.y + line_h * 0.5), 4 * st.scale,
+                    self._u32(*quality_color(db, lo, hi), 1.0))
+                imgui.set_cursor_pos_x(imgui.get_cursor_pos_x() + 14 * st.scale)
                 if imgui.selectable(f"{db:5.1f} dB  {name}##q{name}", False)[0] and name in names:
                     ws.show_photo(names[name])
-                imgui.pop_style_color()
             imgui.text_disabled("Cameras on the minimap are coloured by score.")
 
     def _all_photo_hits(self):
@@ -1355,7 +1386,7 @@ class SceneToolsUI:
 
     def _measure_section(self) -> None:
         from imgui_bundle import imgui
-        from engine.frontend.viewer.ui.studio import _label
+        from engine.frontend.viewer.ui.studio import TEXT_FAINT, _label
         st, ws = self.st, self.ws
         ms = ws.measures
         summary = f"{len(ms.items)} item{'s' if len(ms.items) != 1 else ''}" if ms.items else ""
@@ -1365,17 +1396,14 @@ class SceneToolsUI:
         avail = imgui.get_content_region_avail().x
         n = len(M.KINDS) + 1
         each = (avail - imgui.get_style().item_spacing.x * (n - 1)) / n
-        from engine.frontend.viewer.ui.studio import ACCENT
+        from engine.frontend.viewer.ui.studio import filled
         for i, tool in enumerate(("", *M.KINDS)):
             if i:
                 imgui.same_line()
-            on = ms.tool == tool
-            if on:
-                imgui.push_style_color(imgui.Col_.button.value, self._u32(*ACCENT))
-            if imgui.button(f"{self._icon(TOOL_ICONS[tool])}##side{tool}", imgui.ImVec2(each, 0)):
+            with filled(on=ms.tool == tool):
+                clicked = imgui.button(f"{self._icon(TOOL_ICONS[tool])}##side{tool}", imgui.ImVec2(each, 0))
+            if clicked:
                 ms.set_tool(tool)
-            if on:
-                imgui.pop_style_color()
             if imgui.is_item_hovered():
                 imgui.set_tooltip(TOOL_HINTS[tool])
         unit = ws.unit()
@@ -1449,7 +1477,7 @@ class SceneToolsUI:
                 pmin = imgui.get_item_rect_min()
                 imgui.get_window_draw_list().add_text(
                     imgui.ImVec2(pmin.x + 6 * st.scale, pmin.y + 4 * st.scale),
-                    self._u32(1, 1, 1, 0.35), "Notes (saved and exported with it)")
+                    self._u32(*TEXT_FAINT), "Notes (saved and exported with it)")
             changed, vis = imgui.checkbox("Visible", m.visible)
             if changed:
                 m.visible = vis
@@ -1480,7 +1508,7 @@ class SceneToolsUI:
     def _surface_controls(self, m, scale: float, unit: str) -> None:
         """Volume base choice; section slab width and its profile plot."""
         from imgui_bundle import imgui, implot
-        from engine.frontend.viewer.ui.studio import ACCENT, _hex, _rgba
+        from engine.frontend.viewer.ui.studio import ACCENT, INSET, _rgba
         st, ws = self.st, self.ws
         if m.kind == M.VOLUME:
             modes = {"plane": "Base: plane through the outline", "lowest": "Base: lowest outline point"}
@@ -1509,7 +1537,7 @@ class SceneToolsUI:
                 if ws.georef.georeferenced:
                     ys = ys + float(ws.georef.origin[2])
                 P, A = implot.Flags_, implot.AxisFlags_
-                implot.push_style_color(implot.Col_.plot_bg.value, _rgba(*_hex(0x1A1C21)))
+                implot.push_style_color(implot.Col_.plot_bg.value, _rgba(*INSET))
                 if implot.begin_plot("##profile", imgui.ImVec2(-1, 140 * st.scale),
                                      P.no_legend.value | P.no_menus.value | P.no_box_select.value):
                     implot.setup_axes(f"distance ({unit})", f"height ({unit})",

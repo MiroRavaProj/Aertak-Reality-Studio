@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import math
 import os
+import sys
 import time
 from collections.abc import Callable, Sequence
 from contextlib import contextmanager
@@ -49,7 +50,39 @@ from engine.frontend.viewer.session import (
     format_duration,
     format_rate,
 )
+from engine.frontend.viewer.ui import palette
 from engine.frontend.viewer.ui.dock import Rect
+from engine.frontend.viewer.ui.palette import (
+    ACCENT,
+    ACCENT_FILL,
+    ACCENT_HOVER,
+    AMBER,
+    BLUE,
+    BORDER,
+    CHILD,
+    CHIP,
+    FEEDBACK,
+    FRAME,
+    FRAME_ACTIVE,
+    FRAME_HOVER,
+    GRAB,
+    GRAB_ACTIVE,
+    GRAB_HOVER,
+    GREEN,
+    GREEN_FILL,
+    GROUND,
+    HEADER,
+    HEADER_ACTIVE,
+    HEADER_HOVER,
+    INSET,
+    PANEL,
+    POPUP,
+    RED,
+    TEXT,
+    TEXT_DIM,
+    TEXT_FAINT,
+    VIOLET,
+)
 
 if TYPE_CHECKING:
     from engine.frontend.viewer.camera import CameraRig
@@ -68,6 +101,11 @@ def available() -> bool:
     return True
 
 
+TEXT_SIZES = (0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0)  # Times the display scale of the system.
+THEMES = {palette.DARK: "Dark", palette.LIGHT: "Light", "system": "Same as the system"}
+LEAST_SIZE = (640.0, 360.0)  # The interface fits in a window of so many pixels at 100%, and is not made larger than that.
+CTRL = "Cmd" if sys.platform == "darwin" else "Ctrl"
+
 BACKGROUNDS: tuple[tuple[str, tuple[float, float, float], tuple[float, float, float], float], ...] = (
     ("Studio gradient", (0.165, 0.176, 0.200), (0.067, 0.071, 0.082), 0.55),
     ("Black", (0.0, 0.0, 0.0), (0.0, 0.0, 0.0), 0.0),
@@ -79,6 +117,7 @@ BACKGROUNDS: tuple[tuple[str, tuple[float, float, float], tuple[float, float, fl
 SKIES = {"partly_cloudy": "Partly cloudy sky", "clear": "Clear sky", "overcast": "Overcast sky",
          "sunset": "Sunset sky", "night": "Night sky"}
 
+BASE_FONT = 15.0  # Pixels, at 100%.
 CHROME = (0.086, 0.090, 0.102)
 LEAST_SHOWN, MOST_SHOWN = 100_000, 10_000_000  # splats, on the slider under the statistics
 
@@ -132,6 +171,7 @@ class UiCommands:
     focus_center: Callable[[], None] = lambda: None
     reset_view: Callable[[], None] = lambda: None
     invalidate: Callable[[], None] = lambda: None
+    title_bar: Callable[[bool], None] = lambda dark: None
     shortcuts: Sequence[tuple[str, str]] = field(default_factory=tuple)
 
 
@@ -156,36 +196,22 @@ def spinner(draw, cx: float, cy: float, s: float, caption: str) -> None:
     text_w = imgui.calc_text_size(caption).x
     half = max(text_w * 0.5 + 24 * s, 90 * s)
     draw.add_rect_filled(imgui.ImVec2(cx - half, cy - 56 * s), imgui.ImVec2(cx + half, cy + 50 * s),
-                         _u32(0.09, 0.10, 0.11, 0.88), 10 * s)
+                         _u32(*CHIP), 10 * s)
     turn = time.monotonic() * 5.0
     draw.path_arc_to(imgui.ImVec2(cx, cy - 16 * s), 20 * s, turn, turn + math.pi * 1.5, 32)
-    draw.path_stroke(_u32(*ACCENT), thickness=4 * s)
-    draw.add_text(imgui.ImVec2(cx - text_w * 0.5, cy + 18 * s), _u32(*TEXT), caption)
+    with palette.on_view():
+        draw.path_stroke(_u32(*ACCENT), thickness=4 * s)
+        draw.add_text(imgui.ImVec2(cx - text_w * 0.5, cy + 18 * s), _u32(*TEXT), caption)
 
-
-def _hex(value: int, a: float = 1.0) -> tuple[float, float, float, float]:
-    return (((value >> 16) & 255) / 255.0, ((value >> 8) & 255) / 255.0, (value & 255) / 255.0, a)
-
-
-ACCENT = _hex(0x4C8DFF)
-ACCENT_HOVER = _hex(0x6AA0FF)
-TEXT = _hex(0xE6E8EC)
-TEXT_DIM = _hex(0x9097A3)
-TEXT_FAINT = _hex(0x5F6673)
-GREEN = _hex(0x3DD68C)
-AMBER = _hex(0xF5B942)
-RED = _hex(0xF0616D)
-BLUE = _hex(0x58A6FF)
-LIGHT_BLUE = _hex(0x7CC4FF)
-VIOLET = _hex(0xB48CFF)
 
 BADGE_COLORS = {
     "RUNNING": GREEN, "INITIALIZING": BLUE, "FINALIZING": VIOLET, "STOPPING": AMBER,
     "PAUSED": AMBER, "FAILED": RED, "ERROR": RED, "COMPLETE": GREEN, "EXPORTED": GREEN,
-    "STOPPED": AMBER, "READY": ACCENT, "SETUP": VIOLET, "EMPTY": TEXT_FAINT,
+    "STOPPED": AMBER, "READY": ACCENT_HOVER, "SETUP": VIOLET, "EMPTY": TEXT_FAINT,
     "INSPECTING": BLUE, "LOADING": BLUE, "RECONSTRUCTING": VIOLET, "INSTALLING": VIOLET,
 }
 
+BADGE_FILL = 0.12  # The transparency of a badge's own colour behind its text.
 NOTICE_COLORS = {OK: GREEN, INFO: BLUE, WARN: AMBER, ERROR: RED}
 
 
@@ -207,6 +233,58 @@ ICON = _Icons()
 
 def _label(icon: str, text: str) -> str:
     return f"{icon}  {text}" if icon else text
+
+
+@contextmanager
+def filled(fill=ACCENT_FILL, on: bool = True):
+    """Buttons of this colour, with text that can be read on it; ``on`` False: as they are."""
+    if not on:
+        yield
+        return
+    from imgui_bundle import imgui
+    C, text = imgui.Col_, palette.on(fill)
+    toward = 0.0 if text[0] else 1.0     # Under the mouse it moves away from its text, so that this stays readable.
+    for col, a in ((C.button, 0.0), (C.button_hovered, 0.12), (C.button_active, 0.24)):
+        imgui.push_style_color(col.value, _u32(*palette.over((toward,) * 3, fill, a)))
+    imgui.push_style_color(C.text.value, _u32(*text))
+    try:
+        yield
+    finally:
+        imgui.pop_style_color(4)
+
+
+def progress_bar(fraction: float, size: tuple[float, float], text: str, color) -> None:
+    """A progress bar whose text is readable on the filled part and on the empty one."""
+    from imgui_bundle import imgui
+    fraction = max(0.0, min(1.0, float(fraction)))
+    imgui.push_style_color(imgui.Col_.plot_histogram.value, _u32(*color))
+    imgui.progress_bar(fraction, imgui.ImVec2(*size), "")
+    imgui.pop_style_color()
+    if not text:
+        return
+    low, high, words = imgui.get_item_rect_min(), imgui.get_item_rect_max(), imgui.calc_text_size(text)
+    at = imgui.ImVec2((low.x + high.x - words.x) / 2, (low.y + high.y - words.y) / 2)
+    middle = low.x + (high.x - low.x) * fraction
+    draw = imgui.get_window_draw_list()
+    for left, right, ink in ((low.x, middle, palette.on(color)), (middle, high.x, TEXT)):
+        if right > left:
+            draw.push_clip_rect(imgui.ImVec2(left, low.y), imgui.ImVec2(right, high.y), True)
+            draw.add_text(at, _u32(*ink), text)
+            draw.pop_clip_rect()
+
+
+def wrapped_line(width: float, gap: float = -1.0) -> None:
+    """Like ``same_line``, but a widget of this width that has no room there starts a new line."""
+    from imgui_bundle import imgui
+    space = gap if gap >= 0 else imgui.get_style().item_spacing.x
+    end = imgui.get_item_rect_max().x + space + width
+    if end <= imgui.get_cursor_screen_pos().x + imgui.get_content_region_avail().x + 0.5:
+        imgui.same_line(0, gap)
+
+
+def button_width(text: str) -> float:
+    from imgui_bundle import imgui
+    return imgui.calc_text_size(text, True).x + 2 * imgui.get_style().frame_padding.x
 
 
 def _elide_start(text: str, max_width: float) -> str:
@@ -273,9 +351,17 @@ class StudioUI:
         self._commands = commands
         self._stats_open = False
         self.settings = settings
-        self.scale = max(1.0, float(scale))
         self.sidebar_visible = True
         self.extension = extension
+        self._display_scale = self.scale = max(1.0, float(scale))
+        look = getattr(extension, "look", None)
+        self.text_size, self.theme = self._checked_look(*(look() if look else (1.0, palette.DARK)))
+        self._system_seen = -math.inf
+        self._system = palette.DARK
+        self._title_bar: str | None = None
+        self._cmd = False
+        self._colors = self._wanted_theme()
+        palette.use(self._colors)
         self._sidebar_w = self.SIDEBAR_W * self.scale
         self._show_shortcuts = False
         self._show_about = False
@@ -312,13 +398,112 @@ class StudioUI:
             self.workflow = WorkflowUI(self)
 
 
+    # ---- text size and theme ----
+
+    @staticmethod
+    def _checked_look(size, theme) -> tuple[float, str]:
+        """What the settings say, or the default for what cannot be used."""
+        try:
+            size = float(size)
+        except (TypeError, ValueError):
+            size = 1.0
+        size = min(max(size, TEXT_SIZES[0]), TEXT_SIZES[-1]) if math.isfinite(size) else 1.0
+        known = theme in THEMES and (theme != "system" or system_theme() is not None)
+        return size, theme if known else palette.DARK
+
+    def set_look(self, size: float | None = None, theme: str | None = None) -> None:
+        """Choose the text size or the theme: shown from the next frame on, and remembered."""
+        before = self.text_size, self.theme
+        self.text_size, self.theme = self._checked_look(
+            self.text_size if size is None else size, self.theme if theme is None else theme)
+        self._system_seen = -math.inf
+        keep = getattr(self.extension, "keep_look", None)
+        if keep is not None and before != (self.text_size, self.theme):
+            keep(self.text_size, self.theme)
+
+    def step_text_size(self, by: int) -> None:
+        """The next larger or smaller text size; 0: back to 100%."""
+        if not by:
+            self.set_look(size=1.0)
+            return
+        more = [v for v in TEXT_SIZES if (v > self.text_size + 1e-6 if by > 0 else v < self.text_size - 1e-6)]
+        if more:
+            self.set_look(size=more[0] if by > 0 else more[-1])
+
+    def _wanted_theme(self) -> str:
+        if self.theme != "system":
+            return self.theme
+        now = time.monotonic()
+        if now - self._system_seen > 2.0:
+            self._system_seen, self._system = now, system_theme() or palette.DARK
+        return self._system
+
+    def _wanted_scale(self, width: float, height: float) -> float:
+        """The display scale times the text size, as far as the window has room for a larger text."""
+        scale = self._display_scale * self.text_size
+        if self.text_size > 1.0:
+            room = min(width / LEAST_SIZE[0], height / LEAST_SIZE[1])
+            scale = min(scale, max(self._display_scale, room))
+        return max(1.0, round(BASE_FONT * scale)) / BASE_FONT if self.text_size != 1.0 else scale
+
+    def _follow_look(self, width: float, height: float) -> None:
+        """Between two frames: take over the chosen text size and theme."""
+        scale, theme = self._wanted_scale(width, height), self._wanted_theme()
+        if scale != self.scale or theme != self._colors:
+            self._sidebar_w *= scale / self.scale
+            self.scale, self._colors = scale, theme
+            self.font_size = BASE_FONT * scale      # ImGui draws the letters anew at each size asked for.
+            palette.use(theme)
+            self._apply_theme()
+        if theme != self._title_bar:
+            self._title_bar = theme
+            self._commands.title_bar(theme == palette.DARK)
+
+    def _size_key(self, event) -> bool:
+        """Ctrl (Cmd on a Mac) with +, - or 0."""
+        K = spy.KeyCode
+        if sys.platform == "darwin":
+            if event.key in (K.left_super, K.right_super):  # SlangPy has no modifier for it.
+                self._cmd = not event.is_key_release()
+                return False
+            held = self._cmd
+        else:
+            held = event.has_modifier(spy.KeyModifier.ctrl) and not event.has_modifier(spy.KeyModifier.alt)
+        if not held or not (event.is_key_press() or event.is_key_repeat()):
+            return False
+        by = {K.equal: 1, K.keypad_add: 1, K.minus: -1, K.keypad_subtract: -1, K.key0: 0, K.keypad0: 0}.get(event.key)
+        if by is None:
+            by = _layout_key()
+        if by is None:
+            return False
+        self.step_text_size(by)
+        return True
+
+    def _text_size_menu(self) -> None:
+        from imgui_bundle import imgui
+        if not imgui.begin_menu(f"Text size ({self.text_size * 100:.0f}%)"):
+            return
+        for text, key, by in (("Larger", "+", 1), ("Smaller", "-", -1), ("Normal", "0", 0)):
+            if imgui.menu_item_simple(text, f"{CTRL}+{key}" if key != "+" else f"{CTRL} and +"):
+                self.step_text_size(by)
+        imgui.end_menu()
+
+    def _theme_button(self) -> None:
+        """A sun in the dark theme, a moon in the light one: what a click switches to."""
+        from imgui_bundle import imgui
+        dark = self._colors == palette.DARK
+        if imgui.button(f"{(ICON.SUN if dark else ICON.MOON) or 'Theme'}##theme"):
+            self.set_look(theme=palette.LIGHT if dark else palette.DARK)
+        if imgui.is_item_hovered():
+            imgui.set_tooltip("Light theme" if dark else "Dark theme")
+
     def _load_fonts(self) -> None:
         from imgui_bundle import imgui
         import imgui_bundle
 
         fonts_dir = os.path.join(os.path.dirname(imgui_bundle.__file__), "assets", "fonts")
         io = imgui.get_io()
-        base = 15.0 * self.scale
+        base = BASE_FONT * self.scale
         self.font_size = base
 
         def font(path: str, size: float, icons: bool = True):
@@ -346,40 +531,13 @@ class StudioUI:
     def _apply_theme(self) -> None:
         from imgui_bundle import imgui
 
-        style = imgui.get_style()
-        C = imgui.Col_
-        bg = _hex(0x1B1D22)
-        panel = _hex(0x202329)
-        frame = _hex(0x2A2E36)
-        frame_hover = _hex(0x333843)
-        frame_active = _hex(0x3B4150)
-        border = _hex(0x30343D)
-        header = _hex(0x272B33)
-        colors = {
-            C.text: TEXT, C.text_disabled: TEXT_FAINT,
-            C.window_bg: panel, C.child_bg: _hex(0x1E2026), C.popup_bg: _hex(0x22252C, 0.98),
-            C.border: border, C.border_shadow: (0, 0, 0, 0),
-            C.frame_bg: frame, C.frame_bg_hovered: frame_hover, C.frame_bg_active: frame_active,
-            C.title_bg: bg, C.title_bg_active: bg, C.title_bg_collapsed: bg,
-            C.menu_bar_bg: _hex(0x17191D),
-            C.scrollbar_bg: (0, 0, 0, 0), C.scrollbar_grab: _hex(0x3A3F4A),
-            C.scrollbar_grab_hovered: _hex(0x4A505D), C.scrollbar_grab_active: _hex(0x5A6170),
-            C.check_mark: ACCENT, C.slider_grab: ACCENT, C.slider_grab_active: ACCENT_HOVER,
-            C.button: frame, C.button_hovered: frame_hover, C.button_active: frame_active,
-            C.header: header, C.header_hovered: _hex(0x2F343E), C.header_active: _hex(0x363C48),
-            C.separator: border, C.separator_hovered: ACCENT, C.separator_active: ACCENT,
-            C.resize_grip: (0, 0, 0, 0), C.resize_grip_hovered: (*ACCENT[:3], 0.6),
-            C.resize_grip_active: ACCENT,
-            C.tab: header, C.tab_hovered: frame_hover, C.tab_selected: frame,
-            C.plot_lines: ACCENT, C.plot_histogram: ACCENT,
-            C.table_header_bg: header, C.table_border_strong: border,
-            C.table_border_light: _hex(0x2A2E36), C.table_row_bg: (0, 0, 0, 0),
-            C.table_row_bg_alt: (1, 1, 1, 0.02),
-            C.text_selected_bg: (*ACCENT[:3], 0.35), C.nav_cursor: ACCENT,
-            C.modal_window_dim_bg: (0.0, 0.0, 0.0, 0.55),
-        }
-        for idx, value in colors.items():
-            style.set_color_(idx.value, _rgba(*value))
+        style, fresh = imgui.get_style(), imgui.Style()
+        for name in dir(fresh):     # scale_all_sizes multiplies what is there: start from the defaults again.
+            value = getattr(fresh, name)
+            if name[0] != "_" and isinstance(value, (bool, int, float, imgui.ImVec2)):
+                setattr(style, name, value)
+        style.font_size_base = self.font_size
+        self._apply_colors()
 
         style.window_padding = imgui.ImVec2(14, 12)
         style.frame_padding = imgui.ImVec2(9, 6)
@@ -404,8 +562,62 @@ class StudioUI:
         style.window_title_align = imgui.ImVec2(0.0, 0.5)
         style.anti_aliased_lines = True
         style.anti_aliased_fill = True
+        light = palette.theme() == palette.LIGHT     # Pale buttons and fields need an edge to stand out.
+        style.frame_border_size = 1 if light else 0
+        style.disabled_alpha = 0.65 if light else 0.6
         style.scale_all_sizes(self.scale)
+        for name in ("child", "popup", "frame", "separator_text"):      # Below 100% it rounds thin lines away.
+            name += "_border_size"
+            if name != "frame_border_size" or light:
+                setattr(style, name, max(1.0, getattr(style, name)))
 
+    @staticmethod
+    def _apply_colors() -> None:
+        from imgui_bundle import imgui
+
+        style, C = imgui.get_style(), imgui.Col_
+        clear = (0, 0, 0, 0)
+        for idx, value in {
+            C.text: TEXT, C.text_disabled: TEXT_FAINT,
+            C.window_bg: PANEL, C.child_bg: CHILD, C.popup_bg: (*POPUP[:3], 0.98),
+            C.border: BORDER, C.border_shadow: clear,
+            C.frame_bg: FRAME, C.frame_bg_hovered: FRAME_HOVER, C.frame_bg_active: FRAME_ACTIVE,
+            C.title_bg: GROUND, C.title_bg_active: GROUND, C.title_bg_collapsed: GROUND,
+            C.menu_bar_bg: GROUND,
+            C.scrollbar_bg: clear, C.scrollbar_grab: GRAB,
+            C.scrollbar_grab_hovered: GRAB_HOVER, C.scrollbar_grab_active: GRAB_ACTIVE,
+            C.check_mark: ACCENT, C.checkbox_selected_bg: FRAME, C.slider_grab: ACCENT, C.slider_grab_active: ACCENT_HOVER,
+            C.button: FRAME, C.button_hovered: FRAME_HOVER, C.button_active: FRAME_ACTIVE,
+            C.header: HEADER, C.header_hovered: HEADER_HOVER, C.header_active: HEADER_ACTIVE,
+            C.separator: BORDER, C.separator_hovered: ACCENT, C.separator_active: ACCENT,
+            C.resize_grip: clear, C.resize_grip_hovered: (*ACCENT[:3], 0.6),
+            C.resize_grip_active: ACCENT,
+            C.tab: HEADER, C.tab_hovered: FRAME_HOVER, C.tab_selected: FRAME,
+            C.plot_lines: ACCENT, C.plot_histogram: ACCENT,
+            C.table_header_bg: HEADER, C.table_border_strong: BORDER,
+            C.table_border_light: FRAME, C.table_row_bg: clear,
+            C.table_row_bg_alt: (*TEXT[:3], 0.02),
+            C.text_selected_bg: (*ACCENT[:3], 0.35), C.nav_cursor: ACCENT,
+            C.modal_window_dim_bg: (0.0, 0.0, 0.0, 0.55),
+        }.items():
+            style.set_color_(idx.value, _rgba(*value))
+
+    @contextmanager
+    def on_view(self):
+        """For what is drawn on the 3D view, a map or a photo: the dark colours, also in the light theme."""
+        if palette.theme() == palette.DARK:
+            yield
+            return
+        from imgui_bundle import imgui
+        style = imgui.get_style()
+        before = [tuple(style.color_(i)) for i in range(imgui.Col_.count.value)]
+        with palette.on_view():
+            self._apply_colors()
+            try:
+                yield
+            finally:
+                for i, value in enumerate(before):
+                    style.set_color_(i, _rgba(*value))
 
     def _activate(self) -> None:
         from imgui_bundle import imgui, implot
@@ -415,6 +627,7 @@ class StudioUI:
     def handle_keyboard(self, event) -> bool:
         from slangpy.ui import imgui_bundle as bridge
         self._activate()
+        self._size_key(event)
         return bool(bridge.handle_keyboard_event(event))
 
     def handle_mouse(self, event) -> bool:
@@ -469,6 +682,7 @@ class StudioUI:
         from slangpy.ui import imgui_bundle as bridge
 
         self._activate()
+        self._follow_look(width, height)
         bridge.begin_frame(max(1, width), max(1, height), max(1e-4, float(dt)))
         w, h = float(max(1, width)), float(max(1, height))
         if not info.busy:
@@ -490,7 +704,7 @@ class StudioUI:
         from imgui_bundle import imgui
         menu_h = self._menu_bar(view, info)
         status_h = self._status_bar(view, info, w, h)
-        top, bottom = menu_h, h - status_h
+        top, bottom = float(int(menu_h)), h - status_h
         left = 0.0
         ext = self.extension
         if ext is not None and ext.full_page(self, top, bottom - top, w):
@@ -506,15 +720,18 @@ class StudioUI:
             top += ext.view_bar(self, left, top, max(1.0, w - left))
         self._viewport = Rect(left, top, max(1.0, w - left), max(1.0, bottom - top))
 
-        if ext is not None and ext.covered:
-            ext.flat_view(self)
+        covered = ext is not None and ext.covered
+        with self.on_view():
+            if covered:
+                ext.flat_view(self)
+            elif not info.busy:  # The scene's overlays read what is being replaced.
+                self._viewport_overlays(view, info)
+                if self.scene_tools is not None:
+                    self.scene_tools.viewport(view, info)
+                if ext is not None:
+                    ext.overlays(self, info)
+        if covered or not info.busy:
             self._toasts(view)
-        elif not info.busy:  # The scene's overlays read what is being replaced.
-            self._viewport_overlays(view, info)
-            if self.scene_tools is not None:
-                self.scene_tools.viewport(view, info)
-            if ext is not None:
-                ext.overlays(self, info)
         self._confirm_modal(view)
         if self._show_shortcuts:
             self._shortcuts_window()
@@ -548,21 +765,14 @@ class StudioUI:
 
 
     def _primary_button(self, label: str, *, enabled: bool = True, width: float = -1.0,
-                        color=ACCENT) -> bool:
+                        color=ACCENT_FILL) -> bool:
         from imgui_bundle import imgui
-        C = imgui.Col_
-        hover = tuple(min(1.0, c * 1.12) for c in color[:3]) + (1.0,)
-        active = tuple(c * 0.88 for c in color[:3]) + (1.0,)
-        imgui.push_style_color(C.button.value, _u32(*color))
-        imgui.push_style_color(C.button_hovered.value, _u32(*hover))
-        imgui.push_style_color(C.button_active.value, _u32(*active))
-        imgui.push_style_color(C.text.value, _u32(1, 1, 1, 1))
-        imgui.begin_disabled(not enabled)
         size = imgui.ImVec2(width if width > 0 else imgui.get_content_region_avail().x,
                             imgui.get_frame_height() * 1.25)
-        clicked = imgui.button(label, size)
-        imgui.end_disabled()
-        imgui.pop_style_color(4)
+        with filled(color, enabled):     # Disabled it has no colour: faded, its text would be hard to read.
+            imgui.begin_disabled(not enabled)
+            clicked = imgui.button(label, size)
+            imgui.end_disabled()
         return clicked and enabled
 
     def _button(self, label: str, *, enabled: bool = True, width: float = -1.0,
@@ -604,9 +814,9 @@ class StudioUI:
         x, y = pos
         box_w, box_h = size.x + 2 * pad_x, size.y + 2 * pad_y
         draw_list.add_rect_filled(imgui.ImVec2(x, y), imgui.ImVec2(x + box_w, y + box_h),
-                                  _u32(color[0], color[1], color[2], 0.18), box_h * 0.5)
+                                  _u32(*color, BADGE_FILL), box_h * 0.5)
         draw_list.add_rect(imgui.ImVec2(x, y), imgui.ImVec2(x + box_w, y + box_h),
-                           _u32(color[0], color[1], color[2], 0.55), box_h * 0.5)
+                           _u32(*color, 0.55), box_h * 0.5)
         draw_list.add_text(imgui.ImVec2(x + pad_x, y + pad_y), _u32(*color), text)
         imgui.pop_font()
         if inline:
@@ -754,6 +964,7 @@ class StudioUI:
                     if imgui.menu_item_simple(label, None, getattr(s, attr)):
                         setattr(s, attr, not getattr(s, attr))
                 imgui.separator()
+                self._text_size_menu()
                 if imgui.begin_menu("Background"):
                     for i, (name, *_rest) in enumerate(BACKGROUNDS):
                         if imgui.menu_item_simple(name, None, not s.sky and s.background == i):
@@ -810,8 +1021,6 @@ class StudioUI:
                     self._show_about = True
                 imgui.end_menu()
 
-            if self.extension is not None:
-                self.extension.tabs(self)
             badge = view.status_badge
             color = BADGE_COLORS.get(badge, TEXT_DIM)
             if self.extension is not None and self.extension.page != "classic":
@@ -823,26 +1032,38 @@ class StudioUI:
             imgui.pop_font()
             fps_w = imgui.calc_text_size("0000 FPS").x
             feedback = getattr(self.extension, "feedback", None)
-            label = _label(ICON.COMMENT_DOTS, "Feedback")
-            feedback_w = (imgui.calc_text_size(label).x + imgui.get_style().frame_padding.x * 2 + 14 * self.scale
-                          if feedback else 0.0)
-            x = imgui.get_window_width() - badge_w - fps_w - feedback_w - 34 * self.scale
+            gap = 14 * self.scale
+            # What has no room goes, the least needed first: the tabs' names, the frame rate, the status, "Feedback".
+            parts = {"theme": button_width(ICON.SUN or "Theme") + gap}
+            if feedback:
+                parts["feedback"] = button_width(ICON.COMMENT_DOTS or "?") + gap
+            room = imgui.get_window_width() - imgui.get_cursor_pos_x() - 6 * self.scale - sum(parts.values())
+            words = button_width(_label(ICON.COMMENT_DOTS, "Feedback")) + gap - parts.get("feedback", 0.0)
+            tabs = self.extension.tabs_width(self) if hasattr(self.extension, "tabs_width") else (0.0, 0.0)
+            for part, wide in (("words", words if feedback else 0.0), ("badge", badge_w + gap), ("fps", fps_w + gap)):
+                if wide and room - sum(parts.get(k, 0.0) for k in ("words", "badge", "fps")) - wide >= tabs[0]:
+                    parts[part] = wide
+            if self.extension is not None:
+                self.extension.tabs(self, room - sum(parts.get(k, 0.0) for k in ("words", "badge", "fps")))
+            x = imgui.get_window_width() - 6 * self.scale - sum(parts.values())
             height = imgui.get_window_height()
-            if x > imgui.get_cursor_pos_x():
-                imgui.set_cursor_pos_x(x)
-                if feedback:
-                    C = imgui.Col_
-                    for col, rgb in ((C.button, LIGHT_BLUE), (C.button_hovered, _hex(0x9AD2FF)),
-                                     (C.button_active, _hex(0x5FB3F5)), (C.text, _hex(0x0B1A2B))):
-                        imgui.push_style_color(col.value, _u32(*rgb))
-                    if imgui.button(label):
+            imgui.set_cursor_pos_x(max(x, imgui.get_cursor_pos_x()))
+            if feedback:
+                with filled(FEEDBACK):
+                    if imgui.button(_label(ICON.COMMENT_DOTS, "Feedback") if "words" in parts
+                                    else f"{ICON.COMMENT_DOTS or '?'}##feedback"):
                         feedback()
-                    imgui.pop_style_color(4)
-                    if imgui.is_item_hovered():
-                        imgui.set_tooltip("Tell the developer about a problem or an idea")
-                    imgui.same_line(0, 14 * self.scale)
+                if imgui.is_item_hovered():
+                    imgui.set_tooltip("Tell the developer about a problem or an idea")
+                imgui.same_line(0, gap)
+            self._theme_button()
+            if "fps" in parts:
+                imgui.same_line(0, gap)
+                at = imgui.get_cursor_pos_x()
                 self._colored(TEXT_FAINT, fps, wrap=False)
-                imgui.same_line(0, 14 * self.scale)
+                imgui.same_line(at + fps_w)
+            if "badge" in parts:
+                imgui.same_line(0, gap)
                 imgui.push_font(self.font_bold, self.font_size * 0.8)
                 box_h = imgui.get_text_line_height() + 4.0 * self.scale
                 imgui.pop_font()
@@ -857,14 +1078,14 @@ class StudioUI:
     def _status_bar(self, view: View, info: FrameInfo, w: float, h: float) -> float:
         from imgui_bundle import imgui
 
-        bar_h = imgui.get_frame_height() + 6 * self.scale
+        bar_h = math.ceil(imgui.get_frame_height() + 6 * self.scale)    # Whole pixels: no gap above it.
         W = imgui.WindowFlags_
         flags = (W.no_decoration.value | W.no_move.value | W.no_saved_settings.value
                  | W.no_focus_on_appearing.value | W.no_bring_to_front_on_focus.value
                  | W.no_nav.value | W.no_scroll_with_mouse.value)
         imgui.set_next_window_pos(imgui.ImVec2(0, h - bar_h))
         imgui.set_next_window_size(imgui.ImVec2(w, bar_h))
-        imgui.push_style_color(imgui.Col_.window_bg.value, _u32(*_hex(0x17191D)))
+        imgui.push_style_color(imgui.Col_.window_bg.value, _u32(*GROUND))
         imgui.push_style_var(imgui.StyleVar_.window_padding.value,
                              imgui.ImVec2(12 * self.scale, 3 * self.scale))
         if imgui.begin("##statusbar", None, flags)[0]:
@@ -907,10 +1128,13 @@ class StudioUI:
                              + (f" ({pct}%)" if pct != 100 else ""))
             if info.fps:
                 parts.append(f"{info.fps:.0f} FPS  {info.frame_ms:.1f} ms")
+            least = imgui.get_item_rect_max().x + 20 * self.scale
             right = "     ".join(parts)
+            while parts and w - imgui.calc_text_size(right).x - 14 * self.scale < least:
+                parts.pop(0)
+                right = "     ".join(parts)
             rw = imgui.calc_text_size(right).x
-            imgui.same_line(max(imgui.get_cursor_pos_x() + 20 * self.scale,
-                                imgui.get_window_width() - rw - 14 * self.scale))
+            imgui.same_line(w - rw - 14 * self.scale)
             self._colored(TEXT_DIM, right, wrap=False)
         imgui.end()
         imgui.pop_style_var()
@@ -972,7 +1196,7 @@ class StudioUI:
         if survey is not None and survey.running and survey.step == "alignment":
             badge, color, subtitle = "ALIGNING", AMBER, "aligning the photos"
 
-        imgui.push_style_color(imgui.Col_.child_bg.value, _u32(*_hex(0x1A1C21)))
+        imgui.push_style_color(imgui.Col_.child_bg.value, _u32(*INSET))
         imgui.push_style_var(imgui.StyleVar_.window_padding.value,
                              imgui.ImVec2(12 * self.scale, 10 * self.scale))
         child = imgui.ChildFlags_
@@ -1057,19 +1281,19 @@ class StudioUI:
             imgui.spacing()
             if not view.has_result:
                 if self._primary_button(_label(ICON.PLAY, "Start training"),
-                                        enabled=view.can_start_training, color=GREEN):
+                                        enabled=view.can_start_training, color=GREEN_FILL):
                     a.start_training()
             if view.next_run_setup:
                 label = "Discard model and train again" if view.unexported else "Train again"
                 if self._primary_button(_label(ICON.ARROWS_ROTATE, label),
-                                        enabled=view.can_restart_training, color=GREEN):
+                                        enabled=view.can_restart_training, color=GREEN_FILL):
                     a.restart_training()
                 if self._button(_label(ICON.ARROW_LEFT, "Back to trained model")):
                     a.back_to_result()
         elif not self._hub and state == TrainingState.IDLE:
             self._dim("Ready to train." if view.trainable else "Waiting for the scene...")
             if self._primary_button(_label(ICON.PLAY, "Start training"),
-                                    enabled=view.can_start_training, color=GREEN):
+                                    enabled=view.can_start_training, color=GREEN_FILL):
                 a.start_training()
 
         if view.training_live:
@@ -1087,14 +1311,9 @@ class StudioUI:
         color = BADGE_COLORS.get(view.status_badge, ACCENT)
         if view.activity.active:
             self._colored(TEXT_DIM, view.activity.caption())
-            imgui.push_style_color(imgui.Col_.plot_histogram.value, _u32(*color))
-            imgui.progress_bar(float(view.activity.fraction or 0.0), imgui.ImVec2(-1, 0), "")
-            imgui.pop_style_color()
+            progress_bar(view.activity.fraction or 0.0, (-1, 0), "", color)
         elif stats.total > 0:
-            imgui.push_style_color(imgui.Col_.plot_histogram.value, _u32(*color))
-            imgui.progress_bar(stats.fraction, imgui.ImVec2(-1, 0),
-                               f"{stats.step:,} / {stats.total:,}   ({stats.percent:.1f}%)")
-            imgui.pop_style_color()
+            progress_bar(stats.fraction, (-1, 0), f"{stats.step:,} / {stats.total:,}   ({stats.percent:.1f}%)", color)
         else:
             self._dim(f"Iteration {stats.step:,}" if stats.step else "Starting...")
 
@@ -1260,8 +1479,8 @@ class StudioUI:
         ys = np.array([float(v) for _, v in history], dtype=np.float64)
         P, A = implot.Flags_, implot.AxisFlags_
         implot.push_style_color(implot.Col_.frame_bg.value, _rgba(0, 0, 0, 0))
-        implot.push_style_color(implot.Col_.plot_bg.value, _rgba(*_hex(0x1A1C21)))
-        implot.push_style_color(implot.Col_.plot_border.value, _rgba(*_hex(0x30343D)))
+        implot.push_style_color(implot.Col_.plot_bg.value, _rgba(*INSET))
+        implot.push_style_color(implot.Col_.plot_border.value, _rgba(*BORDER))
         if implot.begin_plot("##loss", imgui.ImVec2(-1, 150 * self.scale),
                              P.no_legend.value | P.no_menus.value | P.no_box_select.value
                              | P.no_mouse_text.value):
@@ -1403,7 +1622,7 @@ class StudioUI:
         if changed:
             self._log_autoscroll = v
         imgui.push_font(self.font_mono, self.font_size * 0.95)
-        imgui.push_style_color(imgui.Col_.child_bg.value, _u32(*_hex(0x141519)))
+        imgui.push_style_color(imgui.Col_.child_bg.value, _u32(*INSET))
         if imgui.begin_child("##log", imgui.ImVec2(0, 220 * self.scale),
                              imgui.ChildFlags_.borders.value,
                              imgui.WindowFlags_.horizontal_scrollbar.value):
@@ -1439,7 +1658,7 @@ class StudioUI:
             self._confirm_open = True
         vp = imgui.get_main_viewport()
         imgui.set_next_window_pos(vp.get_center(), imgui.Cond_.appearing.value, imgui.ImVec2(0.5, 0.5))
-        imgui.set_next_window_size(imgui.ImVec2(440 * self.scale, 0))
+        imgui.set_next_window_size(imgui.ImVec2(min(440 * self.scale, vp.size.x - 16 * self.scale), 0))
         W = imgui.WindowFlags_
         if imgui.begin_popup_modal(name, None, W.no_title_bar.value | W.always_auto_resize.value
                                    | W.no_move.value)[0]:
@@ -1447,7 +1666,7 @@ class StudioUI:
             self._colored(AMBER, f"{ICON.TRIANGLE_EXCLAMATION}  {confirm.title}")
             imgui.pop_font()
             imgui.spacing()
-            imgui.push_text_wrap_pos(420 * self.scale)
+            imgui.push_text_wrap_pos(0.0)
             imgui.text_wrapped(confirm.body)
             imgui.pop_text_wrap_pos()
             imgui.spacing()
@@ -1513,6 +1732,9 @@ class StudioUI:
 
         vp = imgui.get_main_viewport()
         imgui.set_next_window_pos(vp.get_center(), imgui.Cond_.appearing.value, imgui.ImVec2(0.5, 0.5))
+        room, sc = vp.work_size, self.scale
+        width = min(760 * sc, room.x - 16 * sc)
+        imgui.set_next_window_size_constraints(imgui.ImVec2(width, 0), imgui.ImVec2(width, room.y - 16 * sc))
         opened, keep = imgui.begin("About###about", True,
                                    imgui.WindowFlags_.always_auto_resize.value
                                    | imgui.WindowFlags_.no_collapse.value)
@@ -1547,11 +1769,15 @@ class StudioUI:
         if not info.has_data:
             self._empty_state(view, draw)
         y = vp.y + pad
-        if s.show_stats and info.has_data:
+        crowded = False     # The timeline of the camera path needs the whole of a small view.
+        if self.scene_tools is not None:
+            y += self.scene_tools.toolbar_inset()
+            crowded = self.scene_tools.ws.path.shown and vp.h < 360 * sc
+        if s.show_stats and info.has_data and not crowded:
             y += self._stats_chip(draw, info, vp.x + pad, y) + 6 * sc
             if self._stats_open:
                 y += self._view_options(vp.x + pad, y) + 6 * sc
-        if info.has_data:
+        if info.has_data and not crowded and y + 34 * sc < vp.y + vp.h:
             self._camera_chip(draw, vp.x + pad, y)
         if s.show_gizmo and info.has_data:
             radius = 38 * sc
@@ -1563,7 +1789,6 @@ class StudioUI:
             self._hint_bar(draw, info)
         if view.training_live:
             self._training_hud(draw, view)
-        self._toasts(view)
 
     def _chip(self, draw, x: float, y: float, lines: Sequence[tuple[str, tuple]], *,
               mono: bool = False) -> tuple[float, float]:
@@ -1577,7 +1802,7 @@ class StudioUI:
         w = max(widths, default=0) + 20 * sc
         h = line_h * len(lines) + 12 * sc
         draw.add_rect_filled(imgui.ImVec2(x, y), imgui.ImVec2(x + w, y + h),
-                             _u32(0.07, 0.075, 0.09, 0.72), 6 * sc)
+                             _u32(*CHIP), 6 * sc)
         draw.add_rect(imgui.ImVec2(x, y), imgui.ImVec2(x + w, y + h),
                       _u32(1, 1, 1, 0.07), 6 * sc)
         for i, (text, color) in enumerate(lines):
@@ -1635,6 +1860,8 @@ class StudioUI:
         ws, sc = self.scene_tools.ws, self.scale
         rows = 3 if self.settings.sky else 2
         h = rows * (imgui.get_frame_height_with_spacing() + imgui.get_text_line_height_with_spacing()) + 14 * sc
+        if self._viewport.h > h:
+            y = min(y, self._viewport.y + self._viewport.h - h - 6 * sc)
         with self._floating("##view_options", x, y, 250 * sc, h, background=0.85, pad=8 * sc):
             self._dim("Splats drawn, at most (fewer: faster)", wrap=False)
             imgui.set_next_item_width(-1)
@@ -1730,12 +1957,12 @@ class StudioUI:
             return
         draw.add_rect_filled(imgui.ImVec2(x - 12 * sc, y - 6 * sc),
                              imgui.ImVec2(x + total + 12 * sc, y + line_h + 6 * sc),
-                             _u32(0.07, 0.075, 0.09, 0.62), (line_h + 12 * sc) * 0.5)
+                             _u32(*CHIP), (line_h + 12 * sc) * 0.5)
         for key, button, action, kw, aw in parts:
             on = key == active
-            key_col = ACCENT if on else (0.3, 0.32, 0.37)
+            key_col = ACCENT_FILL if on else (0.3, 0.32, 0.37)
             draw.add_rect_filled(imgui.ImVec2(x, y - 1 * sc), imgui.ImVec2(x + kw, y + line_h + 1 * sc),
-                                 _u32(*key_col[:3], 0.9 if on else 0.75), 4 * sc)
+                                 _u32(*key_col[:3], 0.95 if on else 0.75), 4 * sc)
             draw.add_text(imgui.ImVec2(x + 5 * sc, y), _u32(1, 1, 1, 0.95), button)
             x += kw + 5 * sc
             draw.add_text(imgui.ImVec2(x, y), _u32(*(TEXT if on else TEXT_DIM)), action)
@@ -1764,7 +1991,7 @@ class StudioUI:
         x = vp.x + (vp.w - w) * 0.5
         y = vp.y + 12 * sc
         draw.add_rect_filled(imgui.ImVec2(x, y), imgui.ImVec2(x + w, y + h),
-                             _u32(0.07, 0.075, 0.09, 0.78), 8 * sc)
+                             _u32(*CHIP), 8 * sc)
         if frac is not None:
             draw.add_rect_filled(imgui.ImVec2(x + 6 * sc, y + h - 5 * sc),
                                  imgui.ImVec2(x + w - 6 * sc, y + h - 3 * sc),
@@ -1789,8 +2016,10 @@ class StudioUI:
             sub_text = "Or a COLMAP scene or a .perfgs project."
         sub = (sub_text if self._hub and not busy
                else view.activity.detail if busy else "")
-        bw, bh = 420 * sc, 190 * sc
+        bw, bh = min(420 * sc, vp.w - 12 * sc), 190 * sc
         x0, y0 = cx - bw * 0.5, cy - bh * 0.5
+        if sum(BACKGROUNDS[min(self.settings.background, len(BACKGROUNDS) - 1)][1]) > 1.0:
+            draw.add_rect_filled(imgui.ImVec2(x0, y0), imgui.ImVec2(x0 + bw, y0 + bh), _u32(*CHIP), 14 * sc)
         dash = _u32(1, 1, 1, 0.16)
         draw.add_rect(imgui.ImVec2(x0, y0), imgui.ImVec2(x0 + bw, y0 + bh), dash, 14 * sc, 1.5 * sc)
         imgui.push_font(self.font_regular, self.font_size * 3.0)
@@ -1837,6 +2066,40 @@ class StudioUI:
             imgui.end()
             imgui.pop_style_color()
             imgui.pop_style_var(2)
+
+
+def system_theme() -> str | None:
+    """The theme of the system's own windows; None where it cannot be read."""
+    try:
+        if sys.platform == "win32":
+            import winreg
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                                r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize") as key:
+                return palette.LIGHT if winreg.QueryValueEx(key, "AppsUseLightTheme")[0] else palette.DARK
+        if sys.platform == "darwin":
+            from Foundation import NSUserDefaults
+            found = NSUserDefaults.standardUserDefaults().stringForKey_("AppleInterfaceStyle")
+            return palette.DARK if str(found) == "Dark" else palette.LIGHT
+    except Exception:  # noqa: BLE001 - then there is only Dark and Light to choose from
+        pass
+    return None
+
+
+def _layout_key() -> int | None:
+    """+, - or 0 of the keyboard's own layout, pressed now: key codes name the places of a US keyboard."""
+    try:
+        if sys.platform == "win32":
+            import ctypes
+            for key, by in ((0xBB, 1), (0xBD, -1)):    # VK_OEM_PLUS, VK_OEM_MINUS
+                if ctypes.windll.user32.GetKeyState(key) & 0x8000:
+                    return by
+        elif sys.platform == "darwin":
+            import AppKit
+            typed = AppKit.NSApplication.sharedApplication().currentEvent().charactersIgnoringModifiers()
+            return {"+": 1, "-": -1, "0": 0}.get(str(typed))
+    except Exception:  # noqa: BLE001 - the US places still work
+        pass
+    return None
 
 
 def sky_source(settings: ViewportSettings) -> str | None:
