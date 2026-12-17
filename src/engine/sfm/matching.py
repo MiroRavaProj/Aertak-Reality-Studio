@@ -31,7 +31,8 @@ _SHADER = "sfm/match.slang"
 ROWS = 64
 MATCH_GROUP = 256
 VERIFY_GROUP = 128
-BLOCK = 1024
+BLOCK = 1024  # Pairs in one submission.
+METAL_BLOCK = 64  # macOS stops work that keeps a slow graphics chip busy for too long.
 DEGENERATE, UNCALIBRATED, PLANAR_OR_PANORAMIC = 1, 3, 6
 NONE = 0xFFFFFFFF
 DIST_NORM = np.float32(1.0 / (512.0 * 512.0))  # As the shader: descriptors have norm 512.
@@ -187,9 +188,10 @@ class Matcher:
             self.b["rays"].write(np.concatenate([directions(f.keypoints, *size, sheet) for f, size, sheet
                                                  in zip(features, sizes, sheets)]).astype(np.float32))
         out = []
-        for start in range(0, len(pairs), BLOCK):
-            out += self._block(features, counts, kp_offset, sizes, pairs[start:start + BLOCK],
-                               keys[start:start + BLOCK], sheets)
+        block = METAL_BLOCK if self.device.info.type == spy.DeviceType.metal else BLOCK
+        for start in range(0, len(pairs), block):
+            out += self._block(features, counts, kp_offset, sizes, pairs[start:start + block],
+                               keys[start:start + block], sheets)
         return out
 
     def _verifier(self, rays: bool):
