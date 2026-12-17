@@ -11,7 +11,8 @@ import numpy as np
 
 from aertak.client import Client, ServiceError
 from aertak.projects import MODEL
-from engine.frontend.viewer.ui.studio import ACCENT, ICON, TEXT, TEXT_DIM, _hex, _label, _u32, spinner
+from engine.frontend.viewer.ui.palette import ACCENT, CHIP, FRAME, GROUND, PANEL, TEXT, TEXT_DIM
+from engine.frontend.viewer.ui.studio import ICON, _label, _u32, button_width, filled, spinner
 
 THREE, PHOTOS = "3d", "photos"
 MAPS = {"orthophoto": "ortho", "surface": "dsm"}
@@ -199,22 +200,23 @@ class FlatViews:
         imgui.push_style_var(V.window_padding.value, imgui.ImVec2(8 * sc, 6 * sc))
         imgui.push_style_var(V.window_border_size.value, 0.0)
         imgui.push_style_var(V.window_min_size.value, imgui.ImVec2(1, 1))
-        imgui.push_style_color(imgui.Col_.window_bg.value, _u32(*_hex(0x202329)))
+        imgui.push_style_color(imgui.Col_.window_bg.value, _u32(*PANEL))
         imgui.begin("##views", None, W.no_decoration.value | W.no_move.value | W.no_saved_settings.value
                     | W.no_bring_to_front_on_focus.value)
         icons = {THREE: ICON.CUBE, "orthophoto": ICON.MAP, "surface": ICON.MOUNTAIN, PHOTOS: ICON.IMAGES}
+        wide = sum(button_width(_label(icons[mode], title)) + 6 * sc for mode, title in TITLES.items())
+        words = wide <= width - 10 * sc or not ICON.CUBE
         for k, (mode, title) in enumerate(TITLES.items()):
             if k:
                 imgui.same_line(0, 6 * sc)
             why = self._missing(mode, chunk, model)
-            on = mode == self.mode
             imgui.begin_disabled(bool(why))
-            imgui.push_style_color(imgui.Col_.button.value, _u32(*ACCENT[:3], 0.9) if on else _u32(*_hex(0x2A2E36)))
-            if imgui.button(f"{_label(icons[mode], title)}###view_{mode}"):
+            with filled(on=mode == self.mode):
+                clicked = imgui.button(f"{_label(icons[mode], title) if words else icons[mode]}###view_{mode}")
+            if clicked:
                 self.mode = mode
-            imgui.pop_style_color()
             imgui.end_disabled()
-            self.panels._tip(why)
+            self.panels._tip(why or ("" if words else title))
         imgui.end()
         imgui.pop_style_color()
         imgui.pop_style_var(3)
@@ -231,7 +233,7 @@ class FlatViews:
         imgui.set_next_window_size(imgui.ImVec2(vp.w, vp.h))
         imgui.push_style_var(V.window_padding.value, imgui.ImVec2(0, 0))
         imgui.push_style_var(V.window_border_size.value, 0.0)
-        imgui.push_style_color(imgui.Col_.window_bg.value, _u32(*_hex(0x1A1B1E)))
+        imgui.push_style_color(imgui.Col_.window_bg.value, _u32(*GROUND))
         imgui.begin("##flat", None, W.no_decoration.value | W.no_move.value | W.no_saved_settings.value
                     | W.no_bring_to_front_on_focus.value | W.no_scroll_with_mouse.value)
         imgui.pop_style_color()
@@ -261,7 +263,7 @@ class FlatViews:
             x -= size.x + 2 * pad
         draw = imgui.get_window_draw_list()
         draw.add_rect_filled(imgui.ImVec2(x, y - size.y - pad), imgui.ImVec2(x + size.x + 2 * pad, y),
-                             _u32(0.1, 0.11, 0.12, 0.8), 4 * st.scale)
+                             _u32(*CHIP), 4 * st.scale)
         draw.add_text(imgui.ImVec2(x + pad, y - size.y - pad / 2), _u32(*TEXT), text)
 
     # the maps
@@ -358,7 +360,7 @@ class FlatViews:
         if ground:
             words.append(ground["attribution"])
         if not placed:
-            words.append("Not georeferenced (no GPS)")
+            words.append("Not georeferenced (no usable GPS)")
         if words:
             self._chip(st, right, vp.y + vp.h - 10 * sc, "    ".join(words), True)
 
@@ -504,7 +506,7 @@ class FlatViews:
         from slangpy.ui import imgui_bundle as bridge
         sc = st.scale
         imgui.set_cursor_screen_pos(imgui.ImVec2(vp.x, vp.y + vp.h - strip))
-        imgui.push_style_color(imgui.Col_.child_bg.value, _u32(*_hex(0x202329)))
+        imgui.push_style_color(imgui.Col_.child_bg.value, _u32(*PANEL))
         imgui.begin_child("##strip", imgui.ImVec2(vp.w, strip), 0,
                           imgui.WindowFlags_.horizontal_scrollbar.value)
         tile, pad = strip - 22 * sc, 5 * sc
@@ -533,7 +535,7 @@ class FlatViews:
                 draw.add_image(bridge.texture_ref(found[0]), a, b, imgui.ImVec2(side, cut),
                                imgui.ImVec2(1 - side, 1 - cut))
             else:
-                draw.add_rect_filled(a, b, _u32(*_hex(0x2A2E36)))
+                draw.add_rect_filled(a, b, _u32(*FRAME))
             if n == self.photo:
                 draw.add_rect(a, b, _u32(*ACCENT), 0.0, 3 * sc)
         imgui.set_cursor_screen_pos(origin)

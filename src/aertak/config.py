@@ -23,6 +23,8 @@ DEFAULTS = {
     "gpu": "",  # The GPU's name; empty: a dedicated GPU before an integrated one.
     "live_view": "",  # Show the model while it trains, "on" or "off"; empty: on, but a small GPU asks first.
     "update_check": True,  # Look for a newer version on opening and offer to install it.
+    "text_size": 100,  # Percent of the display scale, 80 to 200, for Studio's whole interface.
+    "theme": "dark",  # Studio's colours: "dark", "light", or "system".
     "tutorial_seen": False,  # The tour opens by itself until it is finished or skipped.
 }
 GPU_APIS = ("vulkan", "d3d12", "metal")

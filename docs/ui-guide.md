@@ -8,11 +8,12 @@ This guide describes the desktop Studio window and the matching project pages in
 
 - **File**: open the project explorer, create a project, open an existing project or result, and open Preferences when the service is ready. It also exports measurements, an orthophoto and videos of the open scene, compares it with another model, saves the current frame as a PNG, and quits.
 - **Workflow** (not shown in a project): **Add photo folders...**, **Align photos**, **Train model** and **Orthophoto + DSM**, for photos or a survey opened directly in the viewer.
-- **View**: show or hide the inspector, statistics, axis gizmo, orbit pivot, navigation hints, adaptive resolution, and choose the background: a color, one of five skies, or your own 360-degree image (equirectangular, twice as wide as high; JPG, PNG or HDR). A click on the statistics at the view's top left has the same choice, with a slider that turns the sky. Only the view shows it, not the exports.
+- **View**: show or hide the inspector, statistics, axis gizmo, orbit pivot, navigation hints, adaptive resolution, and change the **Text size**, and choose the background: a color, one of five skies, or your own 360-degree image (equirectangular, twice as wide as high; JPG, PNG or HDR). A click on the statistics at the view's top left has the same choice, with a slider that turns the sky. Only the view shows it, not the exports.
 - **Camera**: frame the scene, orbit around its centre, reset the view, level the horizon, step through dataset cameras, or switch to free-fly navigation.
 - **Tools**: viewer tools supplied by the open scene, such as measurements, saved views, camera paths, and reconstruction-region controls when applicable.
 - **Help**: start or replay the guided tour, open this documentation, check for updates, show controls and shortcuts, open error logs, and read About.
 - **Feedback**: send a report or idea. **It is posted publicly on GitHub**, with the pictures, logs and computer description you include. Only your email stays private. Untick what you do not want to send, and leave out photos and places you do not want to share.
+- **Sun or moon**: switch between the dark and the light theme. The 3D view, maps and photos keep a dark surround in both, because soft edges and stray splats of a model show better on it.
 
 The top bar also shows the current run status and frame rate. The viewer's inspector can be toggled from View or with **F1**.
 
@@ -20,7 +21,7 @@ The top bar also shows the current run status and frame rate. The viewer's inspe
 
 The explorer is the starting page. **New project** asks for a project name, folder, and photos or videos: **Choose folders...** takes whole folders, **Choose photos or videos...** a group of files (on a Mac both windows take either). **Open...** opens an Aertak project, older `.perfgs` survey, or supported 3D model. The page lists projects and their activity; use the project menu for open, process, show in folder, remove from the list, or delete actions. Dragging a photo folder, some photos, a video, or a folder of videos into Studio is another way to start.
 
-When videos are chosen, photos are taken from them, each the sharpest frame of its moment. **Follow the camera** (on by default) takes more where the camera moves fast, about 2 to 8 a second. Off, **Photos per second of video** (0.5–10) sets an even number, and the line below says how many photos that gives. **Also use the videos in the photo folder** appears when a folder holds both; it is off by default.
+When videos are chosen, photos are taken from them, each the sharpest frame of its moment. **Follow the camera** (on by default) takes more where the camera moves fast, about 2 to 8 a second. Off, **Photos per second of video** (0.5–10) sets an even number, and the line below says how many photos that gives. From 360° videos (stitched, or `.insv` files) it takes 360° photos, at most 4 a second. **Also use the videos in the photo folder** appears when a folder holds both; it is off by default.
 
 The side panel shows the **Queue** and **Local network** sections. Queue lists running and waiting work, lets you change the order of queued runs or stop them, and offers a resume action for stopped or failed runs. Local network controls whether browser pages are available, displays the address, sets the admin password, and makes access keys for programs. It also contains the network projects folder, GPU API and GPU selection, and the **Free noise pattern only** licensing option.
 
@@ -92,7 +93,12 @@ The **Viewer tools** section below the project panel contains sections that appe
 
 ## Preferences and settings
 
-Open **File > Preferences** to change the reconstruction-region percentage used for new alignments and automatic update checks. Existing project regions are not changed by the percentage preference.
+**File > Preferences** has two settings for reading comfortably. Both apply at once and are remembered:
+
+- **Text size**, from 80% to 200%, scales the whole interface: text, buttons, panels and dialogs. It multiplies the display scale of the system. **Ctrl** and **+** or **-** change it anywhere, **Ctrl+0** goes back to 100% (**Cmd** on a Mac). In a small window a large size is limited so that everything stays in reach; 200% needs a window of about 1280 x 720 at a display scale of 100%.
+- **Theme**: Dark, Light, or Same as the system (Windows and Mac).
+
+The same page changes the reconstruction-region percentage used for new alignments and automatic update checks. Existing project regions are not changed by the percentage preference.
 
 The explorer's **Local network** section holds shared server settings: the projects folder for network-created projects, processing API (**Automatic**, **Vulkan**, or **Direct3D 12**), GPU selection, and **Free noise pattern only**. The server can be turned on after creating the admin password. The background map selector is shown in map view when GPS coordinates are available.
 

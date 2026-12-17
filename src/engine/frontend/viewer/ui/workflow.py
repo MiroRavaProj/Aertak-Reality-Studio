@@ -225,7 +225,7 @@ class WorkflowUI:
         opened = self.open == i or st.expand_all
         draw, hover = imgui.get_window_draw_list(), imgui.is_item_hovered()
         corner = imgui.ImVec2(pos.x + w, pos.y + h)
-        draw.add_rect_filled(pos, corner, S._u32(1, 1, 1, 0.09 if hover else 0.065 if opened
+        draw.add_rect_filled(pos, corner, S._u32(*S.TEXT, 0.09 if hover else 0.065 if opened
                                                  else 0.035), 6 * sc)
         if opened:
             draw.add_rect_filled(pos, imgui.ImVec2(pos.x + 3 * sc, pos.y + h), S._u32(*color),
@@ -279,11 +279,8 @@ class WorkflowUI:
         imgui.pop_font()
 
     def _bar(self, fraction: float, text: str, color) -> None:
-        from imgui_bundle import imgui
-        from engine.frontend.viewer.ui.studio import _u32
-        imgui.push_style_color(imgui.Col_.plot_histogram.value, _u32(*color))
-        imgui.progress_bar(float(min(1.0, max(0.0, fraction))), imgui.ImVec2(-1, 0), text)
-        imgui.pop_style_color()
+        from engine.frontend.viewer.ui.studio import progress_bar
+        progress_bar(fraction, (-1, 0), text, color)
 
     def _load(self, view) -> None:
         from imgui_bundle import imgui
@@ -383,7 +380,7 @@ class WorkflowUI:
             if pending:
                 st._dim(f"Saved in {out}")
             if st._primary_button(S._label(self._icon("PLAY"), "Align photos"),
-                                  enabled=self._can_align(view), color=S.GREEN):
+                                  enabled=self._can_align(view), color=S.GREEN_FILL):
                 self._start_align(view)
             if pending and st._button("Clear the list", enabled=self._idle(view)):
                 self._request("survey_cancel")
@@ -569,7 +566,7 @@ class WorkflowUI:
                           enabled=self._can_train(view)):
                 self._start_train(view)
         elif st._primary_button(S._label(self._icon("PLAY"), "Train model"),
-                                enabled=self._can_train(view), color=S.GREEN):
+                                enabled=self._can_train(view), color=S.GREEN_FILL):
             self._start_train(view)
         if view.has_result:
             st._result_body(view)
@@ -613,5 +610,5 @@ class WorkflowUI:
                           enabled=self._can_ortho(view)):
                 self._start_ortho(view)
         elif st._primary_button(S._label(self._icon("MAP"), "Create orthophoto + DSM"),
-                                enabled=self._can_ortho(view), color=S.GREEN):
+                                enabled=self._can_ortho(view), color=S.GREEN_FILL):
             self._start_ortho(view)

@@ -270,12 +270,12 @@ def sources(path: Path, videos: bool | None = None) -> list[Path]:
     """What to add for a dropped or chosen ``path``: a folder of photos, and each video by itself.
     Photo folders often hold a few clips too: those are only taken when ``videos`` says so; None takes
     them when the folder has no photos."""
-    from engine.survey.video import is_video, list_videos
+    from engine.survey.video import is_video, list_videos, recordings
     path = Path(path)
     if path.is_file():
         if not is_video(path):
             raise ValueError(f"{path.name} is not a photo or a video")
-        return [path]
+        return recordings([path])
     out = [path] if photo_files(path) else []
     if videos or (videos is None and not out):
         out += list_videos(path)

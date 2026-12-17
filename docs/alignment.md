@@ -51,8 +51,9 @@ onto the GPS there is. Photos that also know their gimbal angles still start fro
 others take their start from the matches. At the end the model is fitted to the GPS of those that have it.
 
 Relative poses need the focal length. Where EXIF lacks it (video frames), it is the length at which
-most pairs' fundamental matrices make valid essential matrices; when they do not single one out
-(flat ground seen straight down), 1.2 image widths. Parts placed apart are joined only when at least
+most pairs' fundamental matrices make valid essential matrices. It counts only when random halves
+of the photos agree on it, and not below 0.35 image widths (wider than 110 degrees). Else (flat ground
+seen straight down, too little motion) the start is 1.2 image widths, and the log says so. Parts placed apart are joined only when at least
 a fifth of the pairs between them agree.
 
 ## 360° panoramas
@@ -63,6 +64,7 @@ survey mixes panoramas with ordinary photos.
 - A photo is a panorama when its file says so (GPano). Without that: when it is exactly twice as wide as
   high, records no focal length, and its left and right edges continue each other. Panoramas that do not
   cover the whole sphere are left out, with a line in the log.
+- Photos from 360° videos carry that mark. Files with two lenses are stitched first (`src/engine/survey/insta360.py`).
 - Features are found on the six faces of a cube, each with a margin of a sixteenth so that none is lost at
   an edge; each face is an ideal 90° pinhole camera. A feature belongs to the face its direction falls on.
   Up to 2,000 features a face, at most 3,000.

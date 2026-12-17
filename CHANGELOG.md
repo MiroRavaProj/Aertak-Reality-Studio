@@ -2,6 +2,25 @@
 
 Each release's section here is the top of its release page on GitHub.
 
+## 0.5.0
+
+**New**
+- Text size: make the whole of Studio larger or smaller, from 80% to 200%, under **File > Preferences**, under **View > Text size**, or with Ctrl (Cmd on a Mac) and +, - and 0. It comes on top of the display scale of the system, applies at once and is remembered.
+- A light theme: the sun or moon button after **Feedback** switches between dark and light, and **File > Preferences** can also follow the system, on Windows and Mac. The window's title bar follows too. The 3D view, maps and photos keep their dark surround, on which models are easier to judge.
+- 360° videos: add one like any other video, and its photos are 360° photos. Stitched videos (twice as wide as high) of any camera work, and so do `.insv` files with two lenses, without the maker's software: tried with the Insta360 X3 and the Antigravity A1. Files of other Insta360 cameras are read the same way, but none was tried yet. Aertak checks that the two lenses fit together, and says how to export the video when they do not. New photos are taken as the camera moves on, not while it stands or turns on the spot.
+
+**Better**
+- Grey and red text in the dark theme is a little lighter, so that it reads better. The labels on the 3D view have a less transparent background, and the list of the weakest photos shows each score's colour as a dot.
+- In small windows the top bar, the tools over the 3D view and the camera path's timeline use more than one row or fewer words, instead of being cut off.
+
+**Fixed**
+- Photos with wrong GPS, such as phone photos taken indoors, no longer stop the alignment. When the photos do not fit their GPS, Aertak says so and aligns them again without it; the model then has no coordinates and no real size. A GPS position of exactly 0, 0 counts as none.
+- The alignment of videos, and of photos that do not record their focal length, no longer starts from a wrong one, which could stretch the model (#34). When the photos do not tell it, the log says so.
+- On slower Macs, macOS could stop the photo matching because it kept the graphics chip busy for too long. Aertak now gives it smaller pieces of work there.
+
+**Known problem**
+- On a Mac, training a large project or opening some models made from videos can still stop with "Insufficient Memory" (#34). The fix is being tested.
+
 ## 0.4.0
 
 **New**
