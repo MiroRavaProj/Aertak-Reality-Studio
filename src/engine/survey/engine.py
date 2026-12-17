@@ -212,14 +212,18 @@ class SurveyEngine(threading.Thread):
         if missing:
             self.log(f"{len(missing):,} of {len(names):,} photos gave no features "
                      f"({', '.join(missing[:3])}...)")
+        self._match_pairs(found, names)
+        models = None
         try:
-            models = self._models(found, names)
+            models = self._models(names)
         except (RuntimeError, ValueError) as error:
             if self._cancel.is_set() or self.frame.local:
                 raise
             self.log(f"{error}: aligning again without GPS, so the model will have no coordinates and no real size")
+        if models is None:  # Not in the except: the error keeps the first try's GPU memory.
             self._forget_gps()
-            models = self._models(found, names)
+            self._match_pairs(found, names)
+            models = self._models(names)
         self._step("undistorting", lambda: self._undistort(models, gpu))
         tiles, info = self._step("tiling", self._tile)
         self.result = self._describe()
@@ -229,8 +233,7 @@ class SurveyEngine(threading.Thread):
         self.log(f"aligned in {sum(self.timings.values()):.0f} s: "
                  + ", ".join(f"{k} {v:.0f} s" for k, v in self.timings.items()))
 
-    def _models(self, found: Correspondences, names: list[str]) -> list[tuple[Path, A.Fit]]:
-        """The photos matched and aligned: the placed models."""
+    def _match_pairs(self, found: Correspondences, names: list[str]) -> None:
         pairs = self.photos.pairs()
         unlocated = self._unlocated(names)
         if unlocated and len(names) > ALL_PAIRS_UP_TO:
@@ -243,6 +246,9 @@ class SurveyEngine(threading.Thread):
         self.log(f"{len(pairs):,} photo pairs to match ({len(pairs) / len(names):.1f} per photo)")
         self._step("matching", lambda: self._match(found, names, pairs))
         found.close()
+
+    def _models(self, names: list[str]) -> list[tuple[Path, A.Fit]]:
+        """The matched photos aligned: the placed models."""
         sparse = self.work / "sparse"
         shutil.rmtree(sparse, ignore_errors=True)
         if self.frame.local:

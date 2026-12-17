@@ -39,7 +39,8 @@ def _engine(tmp_path, monkeypatch, models, log):
         e.photos.add(photos)
     monkeypatch.setattr(E, "Correspondences", Found)
     for name, work in {"_read": read, "_shrink": lambda *_a: None, "_undistort": lambda *_a: None,
-                       "_tile": lambda: ([], {}), "_describe": dict, "_models": lambda _f, names: models(e, names)}.items():
+                       "_tile": lambda: ([], {}), "_describe": dict, "_models": lambda names: models(e, names),
+                       "_match_pairs": lambda *_a: None}.items():
         monkeypatch.setattr(e, name, work)
     return e
 
@@ -99,3 +100,13 @@ def test_the_studio_follows_a_change_of_frame(tmp_path):
     for frame in (E.SiteFrame.around(45.0, 10.0, 0.0), E.SiteFrame.unplaced()):
         p._apply(state | {"frame": frame.to_json()})
         assert p.frame.local is frame.local
+
+
+def test_a_failure_before_the_alignment_does_not_cost_the_gps(tmp_path, monkeypatch):
+    def fails(*_a):
+        raise RuntimeError("out of memory")
+    e = _engine(tmp_path, monkeypatch, lambda _e, _names: [], lambda _line: None)
+    monkeypatch.setattr(e, "_match_pairs", fails)
+    with pytest.raises(RuntimeError, match="out of memory"):
+        e._align(None)
+    assert not e.frame.local
