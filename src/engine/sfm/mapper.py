@@ -49,11 +49,12 @@ STACKED, STACKED_SHARE = 1e-3, 0.05  # more than 5% of the photos within 1e-3 of
 
 
 class BadGps(RuntimeError):
-    """The photos fit together but not onto the GPS of ``photos``: start again without that."""
+    """The photos fit together but not onto the GPS of ``photos``: start again without that. They are in the
+    ``groups`` of photos that match; ``fits`` when the GPS of another group is good."""
 
-    def __init__(self, photos) -> None:
+    def __init__(self, photos, groups=(), fits: bool = False) -> None:
         super().__init__(f"the GPS of {len(photos):,} photos does not fit what they show")
-        self.photos = list(photos)
+        self.photos, self.groups, self.fits = list(photos), list(groups), fits
 
 
 @dataclass
@@ -723,10 +724,11 @@ def start(sv, gps: np.ndarray | None = None, say: Callable[[str], None] = print,
     """(rotations, centres, registered) of every photo of ``sv``; the centres are the GPS ones
     when given, else in an arbitrary frame and scale. Photos whose GPS is NaN are placed among
     the others (:func:`place_among`), as are all when the GPS does not show how they moved.
-    ``sv.gps_off`` is then how far off it is, in the largest group (:func:`compare_with_gps`)."""
+    ``sv.gps_off`` then has (photos, degrees, metres) of each group: how far off its GPS is
+    (:func:`compare_with_gps`)."""
     from engine.survey import align
     n = len(sv.names)
-    sv.gps_off, largest, wrong = (0.0, 0.0), 0, []
+    sv.gps_off, wrong, groups, fits = [], [], [], False
     rot, pos, registered = np.tile(np.eye(3), (n, 1, 1)), np.zeros((n, 3)), np.zeros(n, bool)
     for photos in sv.groups:
         edges = relative_poses(sv, photos, stopped, gpu, say)
@@ -749,18 +751,20 @@ def start(sv, gps: np.ndarray | None = None, say: Callable[[str], None] = print,
             known = np.isfinite(gps).all(1)
             both = kept & np.array([known[e.i] and known[e.j] for e in edges])
             turned, off = compare_with_gps(R, edges, both, gps) if both.any() else (R, (0.0, 0.0))
-            if len(group) > largest:
-                largest, sv.gps_off = len(group), off
+            sv.gps_off.append((group, *off))
             among = not known[group].all() or off[0] > GPS_DEGREES
             if not among and len(strayed := lone_strays(turned, edges, kept, gps, 2 * align.tolerance_of(gps[group]))):
                 wrong += list(strayed)
+                groups.append(group)
                 continue
         if among:
             try:
-                group, turned, centres = place_among(sv, group, R, edges, kept, gps, say, stopped)
+                placed, turned, centres = place_among(sv, group, R, edges, kept, gps, say, stopped)
             except BadGps as error:
                 wrong += error.photos
+                groups.append(group)
                 continue
+            group = placed
             if not len(group):
                 continue
             rot[group], pos[group] = turned, centres
@@ -773,6 +777,7 @@ def start(sv, gps: np.ndarray | None = None, say: Callable[[str], None] = print,
                 continue
             rot[group], pos[group] = turned, centres
         registered[group] = True
+        fits |= gps is not None and len(group) >= MIN_CORE and off[0] <= GPS_DEGREES
     if wrong:
-        raise BadGps(sorted(int(p) for p in wrong))
+        raise BadGps(sorted(int(p) for p in wrong), groups, fits)
     return rot, pos, registered

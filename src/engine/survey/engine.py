@@ -65,6 +65,16 @@ LOCAL_SPACING = 5.0  # photos without GPS: their median spacing, in the frame's 
 
 
 @dataclass
+class First:
+    """An alignment that some photos' GPS may have misled, kept in case the one from the matches is no better."""
+    models: list[tuple[Path, A.Fit]]
+    right: int  # photos placed near their GPS
+    state: dict
+    photos: dict[str, tuple]
+    look: dict
+
+
+@dataclass
 class SurveyOptions:
     image_size: int = 1600
     video_stride: int = 2
@@ -106,7 +116,11 @@ class SurveyEngine(threading.Thread):
         self.photo_count = 0
         self.unusable = 0
         self.pair_count = 0
-        self.forgotten = self.rounds = 0  # photos whose GPS is not used, as it is wrong; and how often some were found
+        self.forgotten: set[str] = set()  # photos whose GPS is not used, as it is wrong,
+        self.rounds = 0  # how often some were found,
+        self.cut_off = False  # and whether a whole group lost its GPS while another keeps it
+        self.strayed = 0  # placed, but far from their GPS
+        self.first: First | None = None
         self.aligner = aligner_of(options.aligner)
         self.count = (0, 0)
         self.sites: list[dict] = []
@@ -218,18 +232,9 @@ class SurveyEngine(threading.Thread):
         if missing:
             self.log(f"{len(missing):,} of {len(names):,} photos gave no features "
                      f"({', '.join(missing[:3])}...)")
-        sparse = self.work / "sparse"
-        while True:
-            pairs = self._choose_pairs(names)
-            self._step("matching", lambda: self._match(found, names, pairs))
-            found.close()
-            shutil.rmtree(sparse, ignore_errors=True)
-            try:
-                models = self._align_matched(names, sparse)
-                break
-            except K.BadGps as error:
-                self._forget_gps(error)
+        models = self._align_rounds(found, names)
         self._step("undistorting", lambda: self._undistort(models, gpu))
+        shutil.rmtree(self.work / "sparse_first", ignore_errors=True)
         tiles, info = self._step("tiling", self._tile)
         self.result = self._describe()
         self.result["tiles"] = [t.to_json() for t in tiles]
@@ -237,6 +242,30 @@ class SurveyEngine(threading.Thread):
         (self.work / "alignment.json").write_text(json.dumps(self.result, indent=1))
         self.log(f"aligned in {sum(self.timings.values()):.0f} s: "
                  + ", ".join(f"{k} {v:.0f} s" for k, v in self.timings.items()))
+
+    def _align_rounds(self, found: Correspondences, names: list[str]) -> list[tuple[Path, A.Fit]]:
+        """The placed models: again without the GPS that turns out to be wrong, until what is left fits."""
+        sparse = self.work / "sparse"
+        while True:
+            try:
+                pairs = self._choose_pairs(names)
+                self._step("matching", lambda: self._match(found, names, pairs))
+                found.close()
+                shutil.rmtree(sparse, ignore_errors=True)
+                models = self._align_matched(names, sparse)
+                if self.first and len(self.placed_names) < self.first.right:
+                    return self._back_to_first(f"it places only {len(self.placed_names):,} photos")
+                return models
+            except K.BadGps as error:
+                self._forget_gps(error)
+            except (RuntimeError, OSError, ValueError, KeyError) as error:
+                if self._cancel.is_set():
+                    raise
+                if self.first:
+                    return self._back_to_first(error)
+                if self.frame.local or not self.cut_off:
+                    raise
+                self._forget_gps(K.BadGps(names, str(error)))  # What is left is no place for the others.
 
     def _choose_pairs(self, names: list[str]) -> list[tuple[str, str]]:
         pairs = self.photos.pairs()
@@ -263,18 +292,25 @@ class SurveyEngine(threading.Thread):
         return models
 
     def _forget_gps(self, error: K.BadGps) -> None:
-        """Go on as if the photos ``error`` names had no GPS; as if none had, when they are most of
-        those that had it."""
-        located = [p for p in self.photos.photos.values() if p.located]
-        wrong = set(error.names)
+        """Go on as if the photos ``error`` names had no GPS; as if none of their group had, when they are
+        most of those in it that had. A group whose GPS is good keeps it; without one, none is used."""
+        located = {n: p for n, p in self.photos.photos.items() if p.located}
+        wrong, keeps = set(error.names) & located.keys(), error.fits
         self.rounds += 1
-        dropped = self.forgotten + sum(p.name in wrong for p in located)
-        every = self.rounds >= FORGET_ROUNDS or dropped >= 0.5 * (self.forgotten + len(located))
-        for p in located:
-            if every or p.name in wrong:
-                p.lat = p.lon = p.alt = math.nan
-                p.xyz = None
-                self.forgotten += 1
+        for group in error.groups:
+            had = set(group) & (located.keys() | self.forgotten)
+            if self.rounds >= FORGET_ROUNDS or len(had & (wrong | self.forgotten)) >= 0.5 * len(had):
+                wrong |= had & located.keys()
+                self.cut_off = True
+            else:
+                keeps = True
+        if not keeps or not wrong:
+            wrong = set(located)
+        for n in wrong:
+            p = located[n]
+            p.lat = p.lon = p.alt = math.nan
+            p.xyz = None
+        self.forgotten = self.forgotten | wrong
         self._clear()
         self._locate(list(self.photos.photos.values()))
         self.photos.find_looks()
@@ -282,8 +318,10 @@ class SurveyEngine(threading.Thread):
             self.log(f"the photos' GPS is not used: {error}. Aligning from the matches alone: the model will have "
                      "its own units and no coordinate system")
         else:
-            self.log(f"the GPS of {self.forgotten:,} of the photos is not used: it does not fit what they show. "
-                     "They are placed by their matches with the others")
+            self.log(f"the GPS of {len(self.forgotten):,} of the photos is not used: it does not fit what they show. "
+                     "They are placed by their matches with the others"
+                     + ("; those that share nothing with them are left out: align them in a chunk of their own"
+                        if self.cut_off else ""))
         self.on_change()
 
     def _clear(self) -> None:
@@ -291,6 +329,28 @@ class SurveyEngine(threading.Thread):
         self.sites, self.placed_names = [], []
         self.eyes, self.dirs = np.zeros((0, 3)), np.zeros((0, 3))
         self.site_of = np.zeros(0, dtype=int)
+        self.strayed = 0
+
+    def _keep_first(self, models: list[tuple[Path, A.Fit]], sparse: Path) -> None:
+        """Set the placed ``models`` aside, to start from the matches instead."""
+        aside = self.work / "sparse_first"
+        shutil.rmtree(aside, ignore_errors=True)
+        shutil.copytree(sparse, aside)
+        self.first = First([(aside / d.name, fit) for d, fit in models], len(self.placed_names) - self.strayed,
+                           {k: getattr(self, k) for k in ("frame", "aligner", "sites", "placed_names", "eyes", "dirs",
+                                                          "site_of", "forgotten")},
+                           {n: (p.lat, p.lon, p.alt, p.xyz) for n, p in self.photos.photos.items()}, dict(self.photos.look))
+
+    def _back_to_first(self, why) -> list[tuple[Path, A.Fit]]:
+        self.log(f"the alignment from the matches is no better ({why}): the one from the photos' poses is used")
+        for k, v in self.first.state.items():
+            setattr(self, k, v)
+        for n, (lat, lon, alt, xyz) in self.first.photos.items():
+            p = self.photos.photos[n]
+            p.lat, p.lon, p.alt, p.xyz = lat, lon, alt, xyz
+        self.photos.look = self.first.look
+        self.on_change()
+        return self.first.models
 
     def _match(self, found: Correspondences, names: list[str], pairs: list[tuple[str, str]]) -> None:
         found.match(pairs)
@@ -397,7 +457,11 @@ class SurveyEngine(threading.Thread):
             got, rots, centres = self._step("mapping", poses)
             looks = self._looks(got, centres)
             self._step("refining", lambda: self.adjuster.refine(got, rots, centres, looks, sparse))
-            return self._step("placing", lambda: self._place(sparse))
+            models = self._step("placing", lambda: self._place(sparse))
+            if not self.strayed:
+                return models
+            self._keep_first(models, sparse)
+            raise RuntimeError(f"{self.strayed:,} photos are far from their GPS")
         except K.BadGps:
             raise
         except (RuntimeError, OSError, ValueError, KeyError) as error:
@@ -444,16 +508,19 @@ class SurveyEngine(threading.Thread):
     def _align_global(self, names: list[str], sparse: Path):
         """The placed models from poses found from the matches alone: rotations averaged over the
         pairs and turned into the GPS frame, positions from GPS, then the refinement rounds. When that
-        fails and the pairs' directions do not fit the GPS either, the GPS is to blame, not the alignment."""
+        fails and the pairs' directions do not fit a group's GPS either, that GPS is to blame, not the alignment."""
         gps = dict(zip(names, self._gps(names)))
         got, rots, centres = self._step("mapping", lambda: self.adjuster.start_from_matches(names, gps))
         looks = self._looks(got, centres)
         try:
             self._step("refining", lambda: self.adjuster.refine(got, rots, centres, looks, sparse))
         except (RuntimeError, ValueError) as error:
-            if self._cancel.is_set() or self.adjuster.gps_off[0] <= DOUBTFUL_DEGREES:
+            doubtful = [group for group, degrees, _ in self.adjuster.gps_off if degrees > DOUBTFUL_DEGREES]
+            if self._cancel.is_set() or not doubtful:
                 raise
-            raise K.BadGps(names, f"{error}, starting from it") from error
+            fits = any(len(group) >= MIN_MODEL and degrees <= DOUBTFUL_DEGREES
+                       for group, degrees, _ in self.adjuster.gps_off)
+            raise K.BadGps(sum(doubtful, []), f"{error}, starting from it", doubtful, fits) from error
         return self._step("placing", lambda: self._place(sparse))
 
     def _align_local(self, names: list[str], sparse: Path):
@@ -471,15 +538,22 @@ class SurveyEngine(threading.Thread):
         whole = np.array([self.photos.photos[n].panorama for n in names], bool)
         return np.where(whole[:, None, None], cube.looking_down(rotations), rotations)
 
+    def _gps_off(self, names: list[str]) -> tuple[float, float]:
+        """(degrees, metres) the GPS is off between neighbours in the group of photos ``names`` come from."""
+        _, degrees, metres = max(self.adjuster.gps_off, key=lambda g: len(set(names).intersection(g[0])),
+                                 default=((), 0.0, 0.0))
+        return degrees, metres
+
     def _place(self, sparse: Path) -> list[tuple[Path, A.Fit]]:
         """Every sub-model the mapper returned that agrees with its GPS, with its placement.
 
-        When most photos are in models that do not, either the alignment is wrong or the GPS. The pairs
-        tell: each shows the direction between its two photos by itself, whatever the alignment made of them.
-        Where the GPS misses those directions by about as much as it misses the model, it is the GPS
-        (:class:`engine.survey.aligner.BadGps`). Good GPS agrees with the pairs, also when a model is bent or
-        has parts in the wrong place: that stays an error."""
-        placed, apart, blamed = [], 0, 0
+        When one does not, either the alignment is wrong or the GPS. The pairs tell: each shows the
+        direction between its two photos by itself, whatever the alignment made of them. Where the GPS misses
+        those directions by as much as it misses the model, it is the GPS. Good GPS agrees with the pairs, also
+        when a model is bent or has parts in the wrong place: that stays an error. A site with good GPS keeps
+        its coordinates, and those with poor GPS are left out; without one, all are aligned without GPS
+        (:class:`engine.survey.aligner.BadGps`)."""
+        placed, apart, blamed, good = [], 0, 0, False
         dirs = sorted(p for p in sparse.iterdir() if p.is_dir() and (p / "images.bin").exists())
         for d in dirs:
             model = io.read_model(d)
@@ -504,25 +578,29 @@ class SurveyEngine(threading.Thread):
                 self.log(f"{len(model.names)} photos aligned together do not agree with their GPS "
                          f"({fit.summary()}); left out")
                 apart += len(model.names)
-                degrees, metres = self.adjuster.gps_off
-                if degrees > GPS_DEGREES or A.misfit(model.centres, gps) <= 2.0 * metres:
+                degrees, metres = self._gps_off(model.names)
+                if degrees > GPS_DEGREES or A.misfit(model.centres, gps) <= metres:
                     blamed += len(model.names)
                 continue
             if self.aligner == "gps":
                 away = A.gps_error(fit.apply(model.centres), gps) > 2.0 * fit.tolerance  # False without GPS.
                 if away.sum() >= max(3, STRAY_SHARE * len(away)):
-                    raise RuntimeError(f"{away.sum():,} photos are far from their GPS")
+                    self.strayed += int(away.sum())
+            good |= self._gps_off(model.names)[0] <= GPS_DEGREES
             self.sites.append({"label": label, "photos": len(model.names), "fit": fit.summary(),
                                "used": fit.used})
             placed.append((d, fit))
             self._add_placed(model, fit)
         if not placed and not apart:
             raise RuntimeError("too few photos could be aligned together: they share too little")
-        if blamed > len(self.placed_names):
+        if blamed > (math.inf if good else len(self.placed_names)):
             raise K.BadGps(self.photos.kept, "the photos fit together, but not onto their GPS, which is off between "
                                              "neighbours too")
         if not placed:
             raise RuntimeError("the alignment does not agree with the photos' GPS")
+        if blamed:
+            self.log(f"the GPS of {blamed:,} photos left out is off, so their place beside the others is not known. "
+                     "Align them in a chunk of their own for a model without coordinates")
         return placed
 
     def _add_placed(self, model, fit: A.Fit) -> None:
@@ -596,7 +674,7 @@ class SurveyEngine(threading.Thread):
                 "points": len(model.points), "sites": self.sites, "pairs": self.pair_count,
                 "zrange": (lo - pad, hi + pad), "gsd": height / fx, "height": height,
                 "frame": self.frame.to_json(), "timings": self.timings,
-                "aligner": self.aligner, "gps_not_used": self.forgotten}
+                "aligner": self.aligner, "gps_not_used": len(self.forgotten)}
 
 
 class EngineProcess:

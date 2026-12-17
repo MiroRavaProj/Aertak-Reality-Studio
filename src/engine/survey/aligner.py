@@ -31,11 +31,13 @@ class AlignError(RuntimeError):
 
 
 class BadGps(AlignError):
-    """The GPS of the photos ``names`` does not fit what they show: align again without it."""
+    """The GPS of the photos ``names`` does not fit what they show: align again without it. They are in the
+    ``groups`` of photos that match (one, when not given); ``fits`` when the GPS of another group is good."""
 
-    def __init__(self, names: list[str], why: str) -> None:
+    def __init__(self, names: list[str], why: str, groups: list[list[str]] | None = None, fits: bool = False) -> None:
         super().__init__(why)
-        self.names = list(names)
+        self.names, self.fits = list(names), fits
+        self.groups = [self.names] if groups is None else groups
 
 
 def can_start(photos: list[Photo]) -> bool:
@@ -68,7 +70,8 @@ class Aligner:
         self.chunk_photos, self.memory_gb, self.backend = chunk_photos, memory_gb, backend
         self.cg_precision = cg_precision
         self.gpu: Gpu | None = None  # The survey's, else one of its own per alignment.
-        self.gps_off = (0.0, 0.0)  # engine.sfm.mapper.compare_with_gps, of the last start from the matches
+        # (names, degrees, metres) of each group in the last start from the matches: how far off its GPS is.
+        self.gps_off: list[tuple[list[str], float, float]] = []
         self._stop = threading.Event()
 
     def stop(self) -> None:
@@ -94,10 +97,11 @@ class Aligner:
         try:
             rot, pos, ok = mapper.start(sv, where, self.log, self._stop.is_set, self.gpu)
         except mapper.BadGps as error:
-            raise BadGps([sv.names[k] for k in error.photos], str(error)) from None
+            raise BadGps([sv.names[k] for k in error.photos], str(error),
+                         [[sv.names[k] for k in group] for group in error.groups], error.fits) from None
         finally:
             shutil.rmtree(out, ignore_errors=True)
-        self.gps_off = sv.gps_off
+        self.gps_off = [([sv.names[k] for k in group], *off) for group, *off in sv.gps_off]
         if ok.sum() < 3:
             raise AlignError("the photos do not overlap enough, or were all taken from the same place: "
                              "their matches do not join enough of them")

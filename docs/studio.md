@@ -123,10 +123,11 @@ as usual, but **not georeferenced**:
   two on top of each other.
 - The views have no background map, and **Share** gives no map tile links, as there is no place to show them.
 
-**When the GPS is wrong**, as indoors, it is left out: GPS of 0, 0, out of range or marked invalid counts as none, and
-the rest is checked against what the photos show. If only some of it is wrong, those photos are placed like the ones
-without GPS. If most is, none is used and the model has no coordinates, as above; the alignment's log says why. When
-the GPS is good and the alignment does not fit it, the alignment stops, as it is then the alignment that is wrong.
+**When the GPS is wrong**, as indoors, it is left out: GPS of 0, 0 or out of range counts as none, and the rest is
+checked against what the photos show. If only some of it is wrong, those photos are placed like the ones without GPS.
+If most is, none is used and the model has no coordinates, as above; the alignment's log says why. Of separate sites in
+one chunk, those with good GPS keep it and the others are left out: align them in a chunk of their own. When the GPS is
+good and the alignment does not fit it, the alignment stops, as it is then the alignment that is wrong.
 
 ## Reconstruction region
 

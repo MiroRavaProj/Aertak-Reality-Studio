@@ -55,16 +55,21 @@ direction between its two photos whatever the alignment makes of them, so `compa
 misses those directions, in degrees and metres, for the median pair:
 
 - More than 30° off: the GPS does not show how the photos moved. They are placed from the tracks (`place_among`) and
-  fitted onto the GPS. If at least half agrees, only the GPS of the others is dropped; else all of it.
+  fitted onto the GPS. If most agrees, only the GPS of the others is dropped; else that of the whole site.
 - A few photos whose pairs disagree with their GPS, and agree on another place (`lone_strays`): theirs is dropped.
-- A finished model that misses the GPS: if it does so by no more than twice what the GPS misses between neighbours, or
-  the GPS was over 30° off, the GPS is to blame and is dropped. Good GPS agrees with the pairs even when a model is bent
-  or has parts in the wrong place, so that stays an error.
+- A finished model that misses the GPS: if it does so by no more than the GPS misses between neighbours, or the GPS was
+  over 30° off, the GPS is to blame and is dropped. Random GPS noise gives about 0.7 of that. Good GPS agrees with the
+  pairs even when a model is bent or has parts in the wrong place, so that stays an error.
 - A fit also needs the GPS to move with the photos: what is left over must be under 0.7 of the GPS's own spread.
+
+This is judged for each separate site. One with good GPS keeps its coordinates; one with poor GPS beside it is left out,
+as its place is not known, and can be aligned in a chunk of its own. When no site has good GPS, all are aligned without.
 
 After GPS is dropped the pairs are chosen again, as for photos without it, since nearness by a wrong GPS finds photos
 that share nothing. The GPS-guided start only compares the result: when over 5% of the photos end far from their GPS, it
-starts again from the matches, where the checks above apply.
+starts again from the matches, where the checks above apply. The first result is kept, and used when the second start
+fails or places fewer photos than the first had near their GPS. GPS that the camera marked void (`GPSStatus` V) is used
+and checked like any other, as it can be right.
 
 Relative poses need the focal length. Where EXIF lacks it (video frames), it is the length at which
 most pairs' fundamental matrices make valid essential matrices; when they do not single one out

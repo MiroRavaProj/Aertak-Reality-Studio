@@ -7,7 +7,7 @@ Each release's section here is the top of its release page on GitHub.
 **Fixed**
 - Photos with poor GPS, such as phone photos taken indoors, no longer stop with "the alignment does not agree with the photos' GPS". When the photos fit together and it is the GPS that is off, they are aligned without it, and the log says so: the model is then level, in its own units and without coordinates.
 - When only some of the photos have wrong GPS, theirs is ignored and they are placed by what they share with the others. Before, they could pull cameras to wrong places without a word.
-- GPS of 0, 0, out of range or marked as invalid by the camera counts as no GPS.
+- GPS of 0, 0 or out of range counts as no GPS.
 
 ## 0.4.0
 

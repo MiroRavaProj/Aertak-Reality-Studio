@@ -62,14 +62,13 @@ def _dms(value) -> float:
 
 def _position(gps) -> tuple[float, float, float] | None:
     """(latitude, longitude, height) of an EXIF GPS block; None when it names no place: missing, not a
-    number, out of range, marked void, or the 0, 0 that cameras without a fix write."""
+    number, out of range, or the 0, 0 that cameras without a fix write. One marked void counts: it can be
+    right, and the alignment finds out when it is not."""
     try:
         lat, lon = _dms(gps[2]), _dms(gps[4])
     except (KeyError, TypeError, ValueError, ZeroDivisionError):
         return None
     if not (abs(lat) <= 90.0 and abs(lon) <= 180.0) or lat == lon == 0.0:
-        return None
-    if str(gps.get(9, "A")).upper().startswith("V"):
         return None
     if str(gps.get(1, "N")).upper().startswith("S"):
         lat = -lat
