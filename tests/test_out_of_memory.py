@@ -5,6 +5,7 @@ import os
 import subprocess
 import sys
 import threading
+from importlib.metadata import version
 from types import SimpleNamespace
 
 import numpy as np
@@ -176,7 +177,8 @@ def test_the_same_work_without_a_failure(gpu_device):
 @pytest.mark.gpu
 @pytest.mark.skipif(sys.platform != "darwin", reason="Metal")
 def test_a_failed_metal_command_is_an_error_and_the_next_one_works():
-    import slangpy as spy
-    if spy.__version__.endswith(("aertak.1", "aertak.2", "aertak.3")) or "aertak" not in spy.__version__:
+    # slangpy.__version__ leaves out the part after the plus sign.
+    build = version("slangpy").partition("+aertak.")[2]
+    if not build.isdigit() or int(build) < 4:
         pytest.skip("this SlangPy lacks patches/slang-rhi-metal-command-errors.patch")
     _run_script("metal", "pretend")
