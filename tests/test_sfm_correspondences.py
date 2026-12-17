@@ -94,6 +94,22 @@ def test_every_route_gives_the_same_matches(gpu, monkeypatch, route):
         assert np.array_equal(e.matches, g.matches) and np.array_equal(e.inliers, g.inliers)
 
 
+def test_the_size_of_the_submissions_changes_nothing(gpu, monkeypatch):
+    """Macs get smaller ones."""
+    sift = Sift(gpu.commands, gpu.kernels)
+    features = [sift.extract(x.astype(np.float32) / 255) for x in pair_of_views()]
+    sizes, pairs = np.array([[W, H], [W, H]], float), np.array([[0, 1], [1, 0]] * 3)
+    found = []
+    for size in (1024, 1):
+        monkeypatch.setattr(matching, "BLOCK", size)
+        monkeypatch.setattr(matching, "METAL_BLOCK", size)
+        found.append(Matcher(gpu.commands, gpu.kernels).match(features, sizes, pairs))
+    for e, g in zip(*found):
+        assert len(e.inliers) >= 100
+        assert np.array_equal(e.matches, g.matches) and np.array_equal(e.inliers, g.inliers)
+        assert np.array_equal(e.F, g.F) and np.array_equal(e.H, g.H)
+
+
 def test_unrelated_photos_do_not_match(gpu):
     sift = Sift(gpu.commands, gpu.kernels)
     features = [sift.extract(texture(seed)[:H, :W].astype(np.float32) / 255) for seed in (1, 2)]

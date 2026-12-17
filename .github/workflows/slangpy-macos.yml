@@ -22,7 +22,7 @@ env:
 
 jobs:
   wheel:
-    runs-on: avrea-macos-latest-8-vcpu
+    runs-on: macos-26
     timeout-minutes: 120
     strategy:
       fail-fast: false
@@ -83,7 +83,7 @@ jobs:
   # GitHub's Macs have a virtual graphics card, so a pass here does not replace a test on a real one.
   metal:
     needs: wheel
-    runs-on: avrea-macos-latest-8-vcpu
+    runs-on: macos-26
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v5
