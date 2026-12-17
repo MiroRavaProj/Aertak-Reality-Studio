@@ -43,7 +43,7 @@ no CUDA. Use it in a window, from the command line or from a browser on your net
 same projects and queue.
 
 **Contents:** [How it works](#how-it-works) · [Tools](#measure-the-twin-not-the-site) · [Speed](#minutes-not-hours) ·
-[Features](#features) · [Install](#install) · [Command line](#command-line) · [Documentation](#documentation) ·
+[Features](#features) · [Install](#install) · [Command line](#command-line) · [Datasets](#datasets) · [Documentation](#documentation) ·
 [Contributing](#contributing) · [Licence](#licence)
 
 ## How it works
@@ -219,6 +219,18 @@ From a source folder, on the same projects and queue as Studio:
 .\aertak run "Temple" --preset balanced --wait
 .\aertak --help
 ```
+
+## Datasets
+
+Pictures to try it with, the ones behind the films above:
+
+| | Pictures | Download |
+|---|---|---|
+| **Paestum** | A Greek temple: 116 frames of drone video, 3840 x 2160, without GPS | [paestum-116-v1.zip](https://studio.aertak.com/datasets/paestum-116-v1.zip) (2.1 GB) |
+| **San Gimignano** | A medieval town: 373 frames of drone video, 3840 x 2160, without GPS | [san-gimignano-373-v1.zip](https://studio.aertak.com/datasets/san-gimignano-373-v1.zip) (6.5 GB) |
+
+The pictures are © Miro Rava, free for non-commercial use under
+[CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/). The licence and a checksum for each file are in the zip.
 
 ## Documentation
 
