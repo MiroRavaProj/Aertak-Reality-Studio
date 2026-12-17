@@ -50,6 +50,22 @@ When only some photos have GPS, `place_among` places all from the tracks, then m
 onto the GPS there is. Photos that also know their gimbal angles still start from those, and only the
 others take their start from the matches. At the end the model is fitted to the GPS of those that have it.
 
+GPS can be wrong: metres off indoors, one fix for every photo, or far off in a few. Each pair's relative pose shows the
+direction between its two photos whatever the alignment makes of them, so `compare_with_gps` measures how far the GPS
+misses those directions, in degrees and metres, for the median pair:
+
+- More than 30° off: the GPS does not show how the photos moved. They are placed from the tracks (`place_among`) and
+  fitted onto the GPS. If at least half agrees, only the GPS of the others is dropped; else all of it.
+- A few photos whose pairs disagree with their GPS, and agree on another place (`lone_strays`): theirs is dropped.
+- A finished model that misses the GPS: if it does so by no more than twice what the GPS misses between neighbours, or
+  the GPS was over 30° off, the GPS is to blame and is dropped. Good GPS agrees with the pairs even when a model is bent
+  or has parts in the wrong place, so that stays an error.
+- A fit also needs the GPS to move with the photos: what is left over must be under 0.7 of the GPS's own spread.
+
+After GPS is dropped the pairs are chosen again, as for photos without it, since nearness by a wrong GPS finds photos
+that share nothing. The GPS-guided start only compares the result: when over 5% of the photos end far from their GPS, it
+starts again from the matches, where the checks above apply.
+
 Relative poses need the focal length. Where EXIF lacks it (video frames), it is the length at which
 most pairs' fundamental matrices make valid essential matrices; when they do not single one out
 (flat ground seen straight down), 1.2 image widths. Parts placed apart are joined only when at least

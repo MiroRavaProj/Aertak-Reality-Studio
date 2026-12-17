@@ -45,7 +45,8 @@ photos ─► read GPS/XMP ─► site frame (UTM) ─► working copies ─► 
    rounds.
 7. **Placement**: every aligned model (one per separate site) gets a similarity to
    GPS, fitted on the cameras that agree (RANSAC). GPS only places the model and gives it its
-   CRS: every registered photo is kept. Models that do not agree as a whole are left out.
+   CRS: every registered photo is kept. Models that do not agree as a whole are left out,
+   unless the GPS is to blame: then it is dropped ([details](alignment.md#start)).
 8. **Undistort** at the training size (`--survey-image-size`, 1600) and merge into one scene.
 9. **Tiles** (more than 250 photos): the cameras are halved across the longer side of their
    look points until each tile has at most 250, so tiles are about square and balanced and

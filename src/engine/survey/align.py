@@ -19,6 +19,7 @@ from dataclasses import dataclass
 import numpy as np
 
 ANCHOR_WEIGHT = 10.0
+MOST_UNEXPLAINED = 0.7  # of the GPS's own spread: with more left over, the GPS says little of where the photos were
 
 
 @dataclass
@@ -35,10 +36,14 @@ class Fit:
     tolerance: float = 0.0
     local: bool = False  # levelled only: no GPS
     located: int | None = None  # photos with GPS, when not all have it
+    spread: float = float("inf")  # of the GPS of the photos used, measured as gps_rms is
 
     @property
     def trusted(self) -> bool:
-        """Most photos agree with their GPS under one similarity, within the tolerance."""
+        """Most photos agree with their GPS under one similarity, within the tolerance, and the GPS
+        moves with them: in a room, any GPS is within a few metres of any photo."""
+        if not self.gps_rms < MOST_UNEXPLAINED * self.spread:
+            return False
         if self.located is not None:
             return self.used >= max(min(6, self.located), 0.5 * self.located) and self.gps_rms <= self.tolerance
         n = len(self.inliers) if self.inliers is not None else self.used
@@ -143,6 +148,21 @@ def gps_error(placed: np.ndarray, gps: np.ndarray) -> np.ndarray:
     return np.linalg.norm((placed - gps) * VERTICAL, axis=1)
 
 
+def tolerance_of(gps: np.ndarray) -> float:
+    """How far, in metres, photos at ``gps`` may be from it (root mean square) to agree with it."""
+    extent = float(np.sqrt(np.mean(np.sum((gps - gps.mean(0)) ** 2, axis=1))))
+    # A few fixes from far away must not make it large.
+    extent = min(extent, 2.0 * float(np.median(np.linalg.norm(gps - np.median(gps, axis=0), axis=1))))
+    return max(4.0, 0.03 * extent)
+
+
+def misfit(centres: np.ndarray, gps: np.ndarray) -> float:
+    """How far, in metres, the middle photo is from its GPS when all have the same say in the fit."""
+    there = np.isfinite(gps).all(axis=1)
+    s, r, t = umeyama(centres[there], gps[there], np.ones(int(there.sum())))
+    return float(np.median(gps_error(s * centres[there] @ r.T + t, gps[there])))
+
+
 def consensus(centres: np.ndarray, gps: np.ndarray, tol: float, tries: int = 400,
               seed: int = 0) -> np.ndarray:
     """The largest set of cameras one similarity puts within ``tol`` of their GPS (RANSAC):
@@ -191,8 +211,7 @@ def fit(centres: np.ndarray, rotations: np.ndarray, gps: np.ndarray,
         return found
     anchors = anchors or {}
     n = len(centres)
-    extent = float(np.sqrt(np.mean(np.sum((gps - gps.mean(0)) ** 2, axis=1))))
-    tol = max(4.0, 0.03 * extent)
+    tol = tolerance_of(gps)
     keep = consensus(centres, gps, 2.0 * tol)
     if keep.sum() < 3:
         keep = np.ones(n, dtype=bool)
@@ -232,4 +251,5 @@ def fit(centres: np.ndarray, rotations: np.ndarray, gps: np.ndarray,
             (placed[idx] - np.array([anchors[i] for i in idx])) ** 2, axis=1))))
     return Fit(scale=s, rotation=r, shift=t, gps_rms=float(np.sqrt(np.mean(resid[keep] ** 2))),
                anchor_rms=anchor_rms, used=int(keep.sum()), anchors=len(anchors),
-               degenerate=bool(degenerate), inliers=np.ones(n, dtype=bool), tolerance=tol)
+               degenerate=bool(degenerate), inliers=np.ones(n, dtype=bool), tolerance=tol,
+               spread=float(np.sqrt(np.mean(gps_error(gps[keep], gps[keep].mean(axis=0)) ** 2))))

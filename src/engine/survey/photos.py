@@ -60,6 +60,30 @@ def _dms(value) -> float:
     return d + m / 60.0 + s / 3600.0
 
 
+def _position(gps) -> tuple[float, float, float] | None:
+    """(latitude, longitude, height) of an EXIF GPS block; None when it names no place: missing, not a
+    number, out of range, marked void, or the 0, 0 that cameras without a fix write."""
+    try:
+        lat, lon = _dms(gps[2]), _dms(gps[4])
+    except (KeyError, TypeError, ValueError, ZeroDivisionError):
+        return None
+    if not (abs(lat) <= 90.0 and abs(lon) <= 180.0) or lat == lon == 0.0:
+        return None
+    if str(gps.get(9, "A")).upper().startswith("V"):
+        return None
+    if str(gps.get(1, "N")).upper().startswith("S"):
+        lat = -lat
+    if str(gps.get(3, "E")).upper().startswith("W"):
+        lon = -lon
+    try:
+        alt = float(gps.get(6, 0.0) or 0.0)
+    except (TypeError, ValueError, ZeroDivisionError):
+        alt = 0.0
+    if not math.isfinite(alt):
+        alt = 0.0
+    return lat, lon, -alt if gps.get(5) in (b"\x01", 1) else alt
+
+
 def _timestamp(text: str | None, subsec: str | None) -> float | None:
     if not text:
         return None
@@ -118,20 +142,10 @@ def read_photo(path: Path, root: Path | None = None, label: str = "", need_gps: 
             sub = exif.get_ifd(0x8769)
     except OSError:
         return None
-    try:
-        located = bool(gps) and 2 in gps and 4 in gps and math.isfinite(_dms(gps[2]) + _dms(gps[4]))
-    except (TypeError, ValueError, ZeroDivisionError):
-        located = False
-    if not located and need_gps:
+    place = _position(gps)
+    if place is None and need_gps:
         return None
-    lat, lon = (_dms(gps[2]), _dms(gps[4])) if located else (math.nan, math.nan)
-    if str(gps.get(1, "N")).upper().startswith("S"):
-        lat = -lat
-    if str(gps.get(3, "E")).upper().startswith("W"):
-        lon = -lon
-    alt = float(gps.get(6, 0.0) or 0.0) if located else math.nan
-    if located and gps.get(5) in (b"\x01", 1):
-        alt = -alt
+    lat, lon, alt = place or (math.nan,) * 3
     with path.open("rb") as f:
         head = f.read(131072)
     xmp = {k: (float(m[1]) if (m := rx.search(head)) else None) for k, rx in _XMP.items()}

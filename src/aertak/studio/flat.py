@@ -358,7 +358,7 @@ class FlatViews:
         if ground:
             words.append(ground["attribution"])
         if not placed:
-            words.append("Not georeferenced (no GPS)")
+            words.append("Not georeferenced (no usable GPS)")
         if words:
             self._chip(st, right, vp.y + vp.h - 10 * sc, "    ".join(words), True)
 

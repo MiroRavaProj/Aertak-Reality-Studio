@@ -30,6 +30,14 @@ class AlignError(RuntimeError):
     pass
 
 
+class BadGps(AlignError):
+    """The GPS of the photos ``names`` does not fit what they show: align again without it."""
+
+    def __init__(self, names: list[str], why: str) -> None:
+        super().__init__(why)
+        self.names = list(names)
+
+
 def can_start(photos: list[Photo]) -> bool:
     """Whether every photo says where it was and which way it looked."""
     return all(p.yaw is not None and p.pitch is not None for p in photos)
@@ -60,6 +68,7 @@ class Aligner:
         self.chunk_photos, self.memory_gb, self.backend = chunk_photos, memory_gb, backend
         self.cg_precision = cg_precision
         self.gpu: Gpu | None = None  # The survey's, else one of its own per alignment.
+        self.gps_off = (0.0, 0.0)  # engine.sfm.mapper.compare_with_gps, of the last start from the matches
         self._stop = threading.Event()
 
     def stop(self) -> None:
@@ -82,8 +91,13 @@ class Aligner:
         for guess, found in sv.focals:
             self.log(f"focal length not recorded: {found:,.0f} px from the matches (the usual guess is {guess:,.0f})")
         where = None if gps is None else np.array([gps[name] for name in sv.names], float)
-        rot, pos, ok = mapper.start(sv, where, self.log, self._stop.is_set, self.gpu)
-        shutil.rmtree(out, ignore_errors=True)
+        try:
+            rot, pos, ok = mapper.start(sv, where, self.log, self._stop.is_set, self.gpu)
+        except mapper.BadGps as error:
+            raise BadGps([sv.names[k] for k in error.photos], str(error)) from None
+        finally:
+            shutil.rmtree(out, ignore_errors=True)
+        self.gps_off = sv.gps_off
         if ok.sum() < 3:
             raise AlignError("the photos do not overlap enough, or were all taken from the same place: "
                              "their matches do not join enough of them")

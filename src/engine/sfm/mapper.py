@@ -44,7 +44,16 @@ MIN_PARALLAX = np.radians(1.0)  # widest angle between a point's rays for it to 
 MIN_JOIN = 6  # pairs between two parts that must agree to join them,
 JOIN_SHARE = 0.2  # and their share of all the pairs between them: fewer agree by chance
 JOIN_DEGREES = 3.0  # how far a joining pair's direction may be off
+GPS_DEGREES = 30.0  # the median pair's direction further off in the GPS: it does not show how the photos moved
 STACKED, STACKED_SHARE = 1e-3, 0.05  # more than 5% of the photos within 1e-3 of the scale of another
+
+
+class BadGps(RuntimeError):
+    """The photos fit together but not onto the GPS of ``photos``: start again without that."""
+
+    def __init__(self, photos) -> None:
+        super().__init__(f"the GPS of {len(photos):,} photos does not fit what they show")
+        self.photos = list(photos)
 
 
 @dataclass
@@ -186,22 +195,88 @@ def average_rotations(n: int, edges: list[Edge], iterations: int = 30) -> tuple[
     return R, reached, use & good
 
 
-def align_to_gps(R: np.ndarray, edges: list[Edge], kept: np.ndarray, gps: np.ndarray) -> np.ndarray:
-    """The averaged rotations turned into the GPS frame: the world rotation that best takes the
-    pairs' baseline directions to the GPS ones (long baselines only)."""
+def gps_directions(R: np.ndarray, edges: list[Edge], kept: np.ndarray, gps: np.ndarray):
+    """(d, g, long) of each kept pair: the direction between its photos by the matches, the way from one
+    to the other by the GPS, in metres, and whether that is a long one."""
     ii = np.array([e.i for e in edges])[kept]
     jj = np.array([e.j for e in edges])[kept]
     d = np.einsum("nba,nb->na", R[jj], np.stack([e.direction for e in edges])[kept])
     g = gps[ii] - gps[jj]
     length = np.linalg.norm(g, axis=1)
-    w = (length > np.percentile(length, 25)).astype(float)
-    g = g / np.maximum(length, 1e-9)[:, None]
+    return d, g, length > np.percentile(length, 25)
+
+
+def _degrees(d: np.ndarray, g: np.ndarray) -> np.ndarray:
+    """Angles between unit vectors d and vectors g; 90 where g is 0."""
+    return np.degrees(np.arccos(np.clip(np.einsum("na,na->n", d, g) / np.maximum(np.linalg.norm(g, axis=1), 1e-9), -1, 1)))
+
+
+def compare_with_gps(R: np.ndarray, edges: list[Edge], kept: np.ndarray,
+                     gps: np.ndarray) -> tuple[np.ndarray, tuple[float, float]]:
+    """The averaged rotations turned into the GPS frame: the world rotation that best takes the
+    pairs' baseline directions to the GPS ones (long baselines only). And how far off the GPS then is
+    between the two photos of the median pair, however the photos are placed: its direction in degrees
+    (near 0 for good GPS, 60 or more for GPS that has nothing to do with the photos), and metres."""
+    d, way, long = gps_directions(R, edges, kept, gps)
+    if not long.any():  # One place for (nearly) all photos.
+        return R, (90.0, 0.0)
+    g = way / np.maximum(np.linalg.norm(way, axis=1), 1e-9)[:, None]
+    w = long.astype(float)
     for _ in range(4):
         u, _, vt = np.linalg.svd((g * w[:, None]).T @ d)
         G = u @ np.diag([1, 1, np.sign(np.linalg.det(u @ vt))]) @ vt
         err = np.degrees(np.arccos(np.clip(np.einsum("na,na->n", d @ G.T, g), -1, 1)))
         w = w * (err < max(10.0, 3 * np.median(err[w > 0])))
-    return np.einsum("nab,cb->nac", R, G)  # R_k G^T
+    aside = np.linalg.norm(np.cross(d @ G.T, way), axis=1)
+    return np.einsum("nab,cb->nac", R, G), (float(np.median(err[long])), float(np.median(aside[long])))  # R_k G^T
+
+
+def align_to_gps(R: np.ndarray, edges: list[Edge], kept: np.ndarray, gps: np.ndarray) -> np.ndarray:
+    """The averaged rotations turned into the GPS frame (:func:`compare_with_gps`)."""
+    return compare_with_gps(R, edges, kept, gps)[0]
+
+
+def strays(R: np.ndarray, edges: list[Edge], kept: np.ndarray, gps: np.ndarray, off: np.ndarray) -> np.ndarray:
+    """Which of the photos that stand far ``off`` their GPS have a wrong one: those whose pairs' directions
+    it does not give either. One whose GPS agrees with its neighbours was itself placed wrongly."""
+    err = _degrees(*gps_directions(R, edges, kept, gps)[:2])
+    ends = np.array([(e.i, e.j) for e, k in zip(edges, kept) if k])
+    return np.array([p for p in off if (own := (ends == p).any(1)).any() and np.median(err[own]) > GPS_DEGREES], int)
+
+
+def lone_strays(R: np.ndarray, edges: list[Edge], kept: np.ndarray, gps: np.ndarray, far: float) -> np.ndarray:
+    """Photos with a wrong GPS among photos with a good one: the directions of their pairs disagree with it,
+    and agree on another place, more than ``far`` metres away, seen from where the others stand."""
+    from engine.survey.align import gps_error
+    d, g, _ = gps_directions(R, edges, kept, gps)  # From the pair's second photo to its first.
+    err = _degrees(d, g)
+    ends = np.array([(e.i, e.j) for e, k in zip(edges, kept) if k])
+    both = np.r_[ends[:, 0], ends[:, 1]]
+    order = np.lexsort((np.r_[err, err], both))
+    photos, first, count = np.unique(both[order], return_index=True, return_counts=True)
+    middle = np.r_[err, err][order][first + count // 2]
+    odd = np.zeros(len(gps), bool)
+    odd[photos[(middle > GPS_DEGREES) & (count >= 3)]] = True
+    out = []
+    for p in np.flatnonzero(odd):
+        i, j = ends.T
+        mine = ((i == p) & ~odd[j]) | ((j == p) & ~odd[i])
+        if mine.sum() < 3:
+            continue
+        here = i[mine] == p
+        way = np.where(here[:, None], d[mine], -d[mine])            # from the other photo to this one,
+        other = gps[np.where(here, j[mine], i[mine])]
+        S, w = _skew(way), np.ones(len(way))
+        rhs = np.einsum("nij,nj->ni", S, other - gps[p])
+        for _ in range(10):                                         # so way x (gps + move - other) = 0.
+            move = np.linalg.lstsq((w[:, None, None] * S).reshape(-1, 3), (w[:, None] * rhs).reshape(-1), rcond=1e-6)[0]
+            w = 1 / np.sqrt(np.linalg.norm(np.einsum("nij,j->ni", S, move) - rhs, axis=1) + 1e-3)
+        v = gps[p] + move - other
+        cos = np.einsum("na,na->n", v, way) / np.maximum(np.linalg.norm(v, axis=1), 1e-9)
+        agree = int((cos > np.cos(np.radians(GPS_DEGREES / 2))).sum())
+        if agree >= max(3, 0.5 * len(way)) and gps_error(move[None], np.zeros(3))[0] > far:
+            out.append(p)
+    return np.array(out, int)
 
 
 def _skew(v: np.ndarray) -> np.ndarray:
@@ -599,13 +674,15 @@ def place_among(sv, group: np.ndarray, R: np.ndarray, edges: list[Edge], kept: n
                 say: Callable[[str], None] = print,
                 stopped: Callable[[], bool] = lambda: False) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """(photos, rotations, centres) in the GPS frame of a ``group`` in which some photos have no
-    GPS (NaN): all placed from the tracks, then moved as one onto the GPS of those that have it.
+    GPS (NaN) or a wrong one: all placed from the tracks, then moved as one onto the GPS of those that
+    have it. :class:`BadGps` names the photos whose GPS is then wrong, when there are any.
     What the tracks do not place stands at its GPS, or is placed from the points the others see.
     Where the tracks and the GPS do not agree, the photos with GPS stand at it and the others
     are placed from the points those see."""
     from engine.survey import align
     known = np.isfinite(gps).all(1)
     photos, turned, centres = place(sv, group, R, edges, kept, say, stopped)
+    both = kept & np.array([known[e.i] and known[e.j] for e in edges])
     fit = None
     if known[photos].sum() >= 3:
         whole = sv.cubes[sv.cameras[photos]]
@@ -614,12 +691,19 @@ def place_among(sv, group: np.ndarray, R: np.ndarray, edges: list[Edge], kept: n
         R = R @ fit.rotation.T
         R[photos] = turned @ fit.rotation.T
         pos = {int(p): c for p, c in zip(photos, fit.apply(centres))}
+        there = photos[known[photos]]
+        away = align.gps_error(np.array([pos[int(p)] for p in there]), gps[there]) > 2 * fit.tolerance
+        if away.any() and both.any() and len(wrong := strays(R, edges, both, gps, there[away])):
+            raise BadGps(wrong)
     else:
-        both = kept & np.array([known[e.i] and known[e.j] for e in edges])
         if both.sum() < 3:
+            if fit is not None:
+                raise BadGps(group[known[group]])
             say(f"too few of these {len(group):,} photos have GPS to say where they are")
             return np.zeros(0, int), np.zeros((0, 3, 3)), np.zeros((0, 3))
-        R, pos = align_to_gps(R, edges, both, gps), {}
+        (R, (degrees, _)), pos = compare_with_gps(R, edges, both, gps), {}
+        if degrees > GPS_DEGREES and len(photos) >= 0.5 * len(group):
+            raise BadGps(group[known[group]])
     for p in group[known[group]]:
         pos.setdefault(int(p), gps[p])
     if len(pos) < len(group):
@@ -628,8 +712,9 @@ def place_among(sv, group: np.ndarray, R: np.ndarray, edges: list[Edge], kept: n
                                      pose_tracks(sv, edges, kept), GPS_ANGLE)
         pos = {int(p): c for p, c in zip(photos, centres)}
     photos = np.array(sorted(pos))
-    say(f"{int((~known[photos]).sum()):,} of {int((~known[group]).sum()):,} photos without GPS "
-        "placed among those with it")
+    if not known[group].all():
+        say(f"{int((~known[photos]).sum()):,} of {int((~known[group]).sum()):,} photos without GPS "
+            "placed among those with it")
     return photos, R[photos], np.array([pos[p] for p in photos])
 
 
@@ -637,8 +722,11 @@ def start(sv, gps: np.ndarray | None = None, say: Callable[[str], None] = print,
           stopped: Callable[[], bool] = lambda: False, gpu=None) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """(rotations, centres, registered) of every photo of ``sv``; the centres are the GPS ones
     when given, else in an arbitrary frame and scale. Photos whose GPS is NaN are placed among
-    the others (:func:`place_among`)."""
+    the others (:func:`place_among`), as are all when the GPS does not show how they moved.
+    ``sv.gps_off`` is then how far off it is, in the largest group (:func:`compare_with_gps`)."""
+    from engine.survey import align
     n = len(sv.names)
+    sv.gps_off, largest, wrong = (0.0, 0.0), 0, []
     rot, pos, registered = np.tile(np.eye(3), (n, 1, 1)), np.zeros((n, 3)), np.zeros(n, bool)
     for photos in sv.groups:
         edges = relative_poses(sv, photos, stopped, gpu, say)
@@ -656,14 +744,28 @@ def start(sv, gps: np.ndarray | None = None, say: Callable[[str], None] = print,
         if len(group) < 3:
             continue
         say(f"rotations of {len(group):,} photos from {int(kept.sum()):,} pairs")
-        if gps is not None and not np.isfinite(gps[group]).all():
-            group, turned, centres = place_among(sv, group, R, edges, kept, gps, say, stopped)
+        among = False
+        if gps is not None:
+            known = np.isfinite(gps).all(1)
+            both = kept & np.array([known[e.i] and known[e.j] for e in edges])
+            turned, off = compare_with_gps(R, edges, both, gps) if both.any() else (R, (0.0, 0.0))
+            if len(group) > largest:
+                largest, sv.gps_off = len(group), off
+            among = not known[group].all() or off[0] > GPS_DEGREES
+            if not among and len(strayed := lone_strays(turned, edges, kept, gps, 2 * align.tolerance_of(gps[group]))):
+                wrong += list(strayed)
+                continue
+        if among:
+            try:
+                group, turned, centres = place_among(sv, group, R, edges, kept, gps, say, stopped)
+            except BadGps as error:
+                wrong += error.photos
+                continue
             if not len(group):
                 continue
             rot[group], pos[group] = turned, centres
         elif gps is not None:
-            rot[group] = align_to_gps(R, edges, kept, gps)[group]
-            pos[group] = gps[group]
+            rot[group], pos[group] = turned[group], gps[group]
         else:
             group, turned, centres = place(sv, group, R, edges, kept, say, stopped)
             if not len(group):
@@ -671,4 +773,6 @@ def start(sv, gps: np.ndarray | None = None, say: Callable[[str], None] = print,
                 continue
             rot[group], pos[group] = turned, centres
         registered[group] = True
+    if wrong:
+        raise BadGps(sorted(int(p) for p in wrong))
     return rot, pos, registered

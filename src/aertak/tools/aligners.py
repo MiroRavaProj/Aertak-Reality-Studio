@@ -45,6 +45,6 @@ TOOLS = (
          about="Fastest: starts from the photos' GPS and camera angles and adjusts them on the GPU.",
          licence="MIT (Keystone), BSD-3-Clause (COLMAP). " + sky.LICENCE, gpu_gb=lambda facts: 8.0),
     Tool(name="global", title="Alignment from the matches", step=ALIGN, run=_run("global"), settings=SETTINGS,
-         about="For photos that do not record the camera's angles: starts from the matches and GPS.",
+         about="For photos that do not record the camera's angles: starts from the matches, and from the GPS where it fits them.",
          licence="MIT (Keystone), BSD-3-Clause (COLMAP). " + sky.LICENCE, gpu_gb=lambda facts: 8.0),
 )

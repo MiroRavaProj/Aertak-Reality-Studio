@@ -64,11 +64,15 @@ class PhotoSet:
                 self.skipped += 1
                 continue
             self.photos[p.name] = p
-            if p.xyz is not None:
-                self.look[p.name] = look_point(p.xyz, p.rel_alt, p.pitch, p.yaw)
             self.kept.append(p.name)
             kept.append(p)
+        self.find_looks()
         return kept
+
+    def find_looks(self) -> None:
+        """The look point of every photo with a position: again, when those have changed."""
+        self.look = {n: look_point(p.xyz, p.rel_alt, p.pitch, p.yaw)
+                     for n, p in self.photos.items() if p.xyz is not None}
 
     def _xy(self, names=None) -> np.ndarray:
         names = [n for n in self.kept if n in self.look] if names is None else names
