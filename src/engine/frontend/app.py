@@ -21,7 +21,8 @@ import slangpy as spy
 
 from engine.backend.densify.morton import morton_bounds
 from engine.backend.densify.structure_tensor import StructureTensor
-from engine.backend.memory.budget import GIB, allocated_bytes, available_bytes, fit_capacity, host_memory_bytes
+from engine.backend.memory.budget import (
+    GIB, allocated_bytes, available_bytes, fit_capacity, host_memory_bytes, in_use)
 from engine.backend.platform import query_video_memory
 from engine.backend.render.pipeline import (
     TrainingPipeline,
@@ -78,6 +79,7 @@ from engine.sfm.cube import hidden_in, split_name
 # t0 for the run report's process_wall_s; trails the true process start by the import cost.
 PLENTY = 0.6  # "auto" keeps the photos on the GPU when they and the splats take up to this share of its free memory.
 _PROCESS_STARTED_AT = time.time()
+MEMORY_LOG_EVERY = 500  # iterations between [memory] lines
 
 
 @dataclass(frozen=True)
@@ -1274,6 +1276,8 @@ class TrainingLoop:
 
     def _produce_observations(self, context: IterationContext) -> bool:
         self.runtime.viewer.checkpoint()
+        if context.step_number % MEMORY_LOG_EVERY == 0:     # does it grow during a run?
+            print(f"[memory] iter {context.step_number}: {in_use(self.runtime.pipeline.device.info.adapter_name)}", flush=True)
         self.runtime.reporter.report_throughput(context)
 
         if context.step_number > 1 and (context.events.log or context.events.preview):

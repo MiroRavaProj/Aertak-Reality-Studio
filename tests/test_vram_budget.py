@@ -317,3 +317,13 @@ def test_streamed_training_matches_resident(gpu_device, tmp_path, monkeypatch) -
     resident = _train_scene(gpu_device, tmp_path, monkeypatch, "gpu")
     streamed = _train_scene(gpu_device, tmp_path, monkeypatch, "stream")
     np.testing.assert_array_equal(resident, streamed)
+
+
+def test_the_memory_in_use_is_told(monkeypatch) -> None:
+    """The [memory] line of a training every 500 iterations, and of a step that failed."""
+    monkeypatch.setattr(budget, "query_video_memory", lambda _name: (16 * GIB, 3 * GIB))
+    text = budget.in_use()
+    assert text.startswith("in use by this program: 3.00 GiB on the graphics card, of 16.00 GiB")
+    assert text.endswith(" GiB resident") and float(text.split(", ")[-1].split()[0]) > 0
+    monkeypatch.setattr(budget, "query_video_memory", lambda _name: None)
+    assert ", " not in budget.in_use() and budget.in_use().endswith(" GiB resident")

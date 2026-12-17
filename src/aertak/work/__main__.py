@@ -25,11 +25,12 @@ def in_words(error: BaseException) -> str:
 
 
 def memory_note() -> str:
-    """The graphics memory at this moment, for the log of a step that ran out of it."""
-    from engine.backend.platform import query_video_memory
-    measured = query_video_memory("")
-    return "" if measured is None else (f"[memory] {measured[1] / 2 ** 30:.2f} GiB in use by this program, of "
-                                        f"{measured[0] / 2 ** 30:.2f} GiB it can have now")
+    """The memory at this moment, for the log of a step that failed."""
+    try:
+        from engine.backend.memory.budget import in_use
+        return f"[memory] {in_use()}"
+    except Exception:          # noqa: BLE001 - only for the log
+        return ""
 
 
 def main() -> int:
@@ -45,8 +46,7 @@ def main() -> int:
         return 2
     except Exception as error:                         # noqa: BLE001 - reported to the service
         traceback.print_exc()
-        if out_of_memory(str(error)):
-            print(memory_note(), flush=True)
+        print(memory_note(), flush=True)
         job.emit("error", message=in_words(error))
         return 1
     return 0
