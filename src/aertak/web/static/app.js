@@ -542,7 +542,7 @@ function showProject(id) {
     const align = now.items.find(i => i.id === (t && t.alignment || now.base.alignment));
     basis.textContent = (t && now.items.filter(i => i.kind === "model").length > 1
       ? `Refine, orthophoto and surface model start from ${t.name}. Click another model in Objects to change it. ` : "")
-      + (align && align.crs === "local" ? "These photos have no GPS: the orthophoto and the surface model are level but not georeferenced, "
+      + (align && align.crs === "local" ? "No usable GPS in the photos: the orthophoto and the surface model are level but not georeferenced, "
         + "and are measured in the model's own units, not metres." : "");
     const seen = items.find(i => i.chunk + "/" + i.id === viewed);
     const raster = seen ? JSON.stringify([viewed, seen.files, seen.ortho_seconds, seen.dsm_seconds]) : "";
@@ -587,7 +587,7 @@ function showProject(id) {
     if (picked !== item.chunk + "/" + item.id) return;
     const facts = model ? [["Preset", presetTitle(item.preset)], ["Splats", item.splats ? item.splats.toLocaleString() : ""],
       ["Refined from", item.refined_from], ["Alignment", item.alignment]]
-      : [["Photos", `${item.registered ?? "?"} of ${item.photo_count ?? "?"}`], ["Made with", item.aligner], ["Coordinates", item.crs === "local" ? "None (no GPS)" : item.crs], ["Tiles", item.tiles]];
+      : [["Photos", `${item.registered ?? "?"} of ${item.photo_count ?? "?"}`], ["Made with", item.aligner], ["Coordinates", item.crs === "local" ? "None (no usable GPS)" : item.crs], ["Tiles", item.tiles]];
     const times = item.steps.filter(s => s.seconds).map(s => [STEP[s.step] || s.step, clock(s.seconds)]);
     if (times.length) times.push(["Total time", clock(total(item))]);
     detail.replaceChildren(el("hr"), el("h2", {}, item.name),

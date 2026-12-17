@@ -17,6 +17,7 @@ becomes the six faces of a cube (:mod:`engine.sfm.cube`)."""
 from __future__ import annotations
 
 import json
+import math
 import shutil
 import subprocess
 import sys
@@ -38,7 +39,7 @@ from engine.sfm.undistort import undistort_model
 from engine.survey import align as A
 from engine.survey import colmap_io as io
 from engine.survey import aligner as K
-from engine.survey.frame import SiteFrame
+from engine.survey.frame import SiteFrame, look_point
 from engine.survey.pairs import ALL_PAIRS_UP_TO, PhotoSet
 from engine.survey.photos import labelled, list_photos, read_photo
 from engine.survey.retrieval import matched_with, pairs_between, similar_pairs
@@ -150,7 +151,7 @@ class SurveyEngine(threading.Thread):
         self.on_change()
         started = time.perf_counter()
         out = work()
-        self.timings[stage] = round(time.perf_counter() - started, 1)
+        self.timings[stage] = round(self.timings.get(stage, 0.0) + time.perf_counter() - started, 1)
         self.on_change()
         return out
 
@@ -211,6 +212,28 @@ class SurveyEngine(threading.Thread):
         if missing:
             self.log(f"{len(missing):,} of {len(names):,} photos gave no features "
                      f"({', '.join(missing[:3])}...)")
+        self._match_pairs(found, names)
+        models = None
+        try:
+            models = self._models(names)
+        except (RuntimeError, ValueError) as error:
+            if self._cancel.is_set() or self.frame.local:
+                raise
+            self.log(f"{error}: aligning again without GPS, so the model will have no coordinates and no real size")
+        if models is None:  # Not in the except: the error keeps the first try's GPU memory.
+            self._forget_gps()
+            self._match_pairs(found, names)
+            models = self._models(names)
+        self._step("undistorting", lambda: self._undistort(models, gpu))
+        tiles, info = self._step("tiling", self._tile)
+        self.result = self._describe()
+        self.result["tiles"] = [t.to_json() for t in tiles]
+        self.result["tiling"] = info
+        (self.work / "alignment.json").write_text(json.dumps(self.result, indent=1))
+        self.log(f"aligned in {sum(self.timings.values()):.0f} s: "
+                 + ", ".join(f"{k} {v:.0f} s" for k, v in self.timings.items()))
+
+    def _match_pairs(self, found: Correspondences, names: list[str]) -> None:
         pairs = self.photos.pairs()
         unlocated = self._unlocated(names)
         if unlocated and len(names) > ALL_PAIRS_UP_TO:
@@ -223,6 +246,9 @@ class SurveyEngine(threading.Thread):
         self.log(f"{len(pairs):,} photo pairs to match ({len(pairs) / len(names):.1f} per photo)")
         self._step("matching", lambda: self._match(found, names, pairs))
         found.close()
+
+    def _models(self, names: list[str]) -> list[tuple[Path, A.Fit]]:
+        """The matched photos aligned: the placed models."""
         sparse = self.work / "sparse"
         shutil.rmtree(sparse, ignore_errors=True)
         if self.frame.local:
@@ -233,14 +259,22 @@ class SurveyEngine(threading.Thread):
         if models is None:
             self.aligner = "global"
             models = self._align_global(names, sparse)
-        self._step("undistorting", lambda: self._undistort(models, gpu))
-        tiles, info = self._step("tiling", self._tile)
-        self.result = self._describe()
-        self.result["tiles"] = [t.to_json() for t in tiles]
-        self.result["tiling"] = info
-        (self.work / "alignment.json").write_text(json.dumps(self.result, indent=1))
-        self.log(f"aligned in {sum(self.timings.values()):.0f} s: "
-                 + ", ".join(f"{k} {v:.0f} s" for k, v in self.timings.items()))
+        return models
+
+    def _forget_gps(self) -> None:
+        """Go on as if no photo had GPS."""
+        self.frame = SiteFrame.unplaced()
+        for p in self.photos.photos.values():
+            p.lat = p.lon = p.alt = math.nan
+            p.xyz = (0.0, 0.0, 0.0)
+        self.photos.look = {n: look_point(p.xyz, p.rel_alt, p.pitch, p.yaw) for n, p in self.photos.photos.items()}
+        self._clear()
+
+    def _clear(self) -> None:
+        """Forget the models placed so far."""
+        self.sites, self.placed_names = [], []
+        self.eyes, self.dirs = np.zeros((0, 3)), np.zeros((0, 3))
+        self.site_of = np.zeros(0, dtype=int)
 
     def _match(self, found: Correspondences, names: list[str], pairs: list[tuple[str, str]]) -> None:
         found.match(pairs)
@@ -349,9 +383,7 @@ class SurveyEngine(threading.Thread):
                 raise
             self.log(f"could not align these photos from their poses ({error}): "
                      "starting from the matches")
-            self.sites, self.placed_names = [], []
-            self.eyes, self.dirs = np.zeros((0, 3)), np.zeros((0, 3))
-            self.site_of = np.zeros(0, dtype=int)
+            self._clear()
             shutil.rmtree(sparse, ignore_errors=True)
             return None
 
@@ -611,7 +643,7 @@ class EngineProcess:
         for key in ("stage", "timings", "photo_count", "unusable", "used", "pair_count", "result",
                     "aligner", "count"):
             setattr(self, key, st[key])
-        if st["frame"] and self.frame is None:
+        if st["frame"]:  # It changes when the GPS turns out to be wrong.
             self.frame = SiteFrame.from_json(st["frame"])
         if st["error"]:
             self.error = RuntimeError(st["error"])

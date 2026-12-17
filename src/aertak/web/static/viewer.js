@@ -302,7 +302,7 @@ function mapView(parts, map, place, keep, ground) {
   if (placed) tools.append(select);
   tools.append(button("+", "Zoom in", () => zoomAt(width / 2, height / 2, 1)),
     button("−", "Zoom out", () => zoomAt(width / 2, height / 2, -1)), button("Fit", "Show all of it", fit));
-  hint.textContent = "Drag to move, scroll to zoom" + (placed ? "" : ". Not georeferenced: the photos have no GPS.");
+  hint.textContent = "Drag to move, scroll to zoom" + (placed ? "" : ". Not georeferenced: the photos have no usable GPS.");
   const size = new ResizeObserver(() => {
     width = layer.clientWidth || 1;
     height = layer.clientHeight || 1;

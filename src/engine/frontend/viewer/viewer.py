@@ -114,18 +114,53 @@ def _set_window_icon(path) -> None:
     big, small = load(user32.GetSystemMetrics(11)), load(user32.GetSystemMetrics(49))
     if not big:
         return
-    me = ctypes.windll.kernel32.GetCurrentProcessId()
+    for hwnd in _own_windows():
+        user32.SendMessageW(hwnd, 0x80, 1, big)            # WM_SETICON, ICON_BIG
+        user32.SendMessageW(hwnd, 0x80, 0, small or big)   # ICON_SMALL
+
+
+def _title_bar(dark: bool) -> None:
+    """A dark or a light title bar for this process's windows: an attribute of Windows 10 and 11, the app's look on a Mac."""
+    try:
+        if sys.platform == "darwin":
+            import AppKit
+            name = "NSAppearanceNameDarkAqua" if dark else "NSAppearanceNameAqua"
+            AppKit.NSApplication.sharedApplication().setAppearance_(AppKit.NSAppearance.appearanceNamed_(name))
+            return
+        if sys.platform != "win32":
+            return
+        import ctypes
+        from ctypes import wintypes
+        user32, value = ctypes.windll.user32, ctypes.c_int(dark)
+        user32.SendMessageW.argtypes = [wintypes.HWND, ctypes.c_uint, wintypes.WPARAM, wintypes.LPARAM]
+        user32.GetForegroundWindow.restype = wintypes.HWND
+        for hwnd in _own_windows():
+            for attribute in (20, 19):  # DWMWA_USE_IMMERSIVE_DARK_MODE; its number before Windows 10 2004
+                if ctypes.windll.dwmapi.DwmSetWindowAttribute(wintypes.HWND(hwnd), attribute, ctypes.byref(value), 4) == 0:
+                    break
+            active = user32.GetForegroundWindow() == hwnd
+            for on in (not active, active):     # Windows 10 draws the bar again only when this changes.
+                user32.SendMessageW(hwnd, 0x86, on, 0)      # WM_NCACTIVATE
+    except Exception:       # noqa: BLE001 - a title bar is a nicety, never fatal
+        pass
+
+
+def _own_windows() -> list[int]:
+    """The windows of this process (Windows only)."""
+    import ctypes
+    from ctypes import wintypes
+    user32, me, found = ctypes.windll.user32, ctypes.windll.kernel32.GetCurrentProcessId(), []
 
     @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
     def each(hwnd, _):
         pid = wintypes.DWORD()
-        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        user32.GetWindowThreadProcessId(wintypes.HWND(hwnd), ctypes.byref(pid))
         if pid.value == me:
-            user32.SendMessageW(hwnd, 0x80, 1, big)            # WM_SETICON, ICON_BIG
-            user32.SendMessageW(hwnd, 0x80, 0, small or big)   # ICON_SMALL
+            found.append(hwnd)
         return True
 
     user32.EnumWindows(each, 0)
+    return found
 
 
 def _copy_splats(encoder, src, dst, count: int, capacity: int) -> None:
@@ -1346,6 +1381,7 @@ class Viewer:
                 .document("K", "add the current view to the camera path")
                 .document("Space", "play / pause the camera path")
                 .document("Delete", "remove the selected keyframe of the camera path")
+                .document(f"{studio.CTRL} with + or -", f"larger or smaller text ({studio.CTRL}+0: 100%)")
                 .document("F1", "show / hide panel")
                 .document("F2", "controls and shortcuts"))
 
@@ -1426,6 +1462,7 @@ class Viewer:
                 focus_center=self._rig.focus_center,
                 reset_view=self._rig.reset_view,
                 invalidate=self.invalidate_scene,
+                title_bar=_title_bar,
                 shortcuts=tuple(keys.describe()),
             ),
             settings=self.view_settings, scale=display_scale(),

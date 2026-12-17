@@ -159,8 +159,22 @@ class StudioLink:
     def panel(self, st, view) -> None:
         self.ui.panel(st, view)
 
-    def tabs(self, st) -> None:
-        self.ui.tabs(st)
+    def tabs(self, st, room: float) -> None:
+        self.ui.tabs(st, room)
+
+    def tabs_width(self, st) -> tuple[float, float]:
+        return self.ui.tabs_width(st)
+
+    def look(self) -> tuple[float, str]:
+        """The text size, 1.0 for 100%, and the theme, as saved."""
+        from aertak import config
+        saved = config.settings()
+        size = saved["text_size"]
+        return size / 100 if isinstance(size, (int, float)) else 1.0, saved["theme"]
+
+    def keep_look(self, size: float, theme: str) -> None:
+        from aertak import config
+        self.ask(lambda _client: config.change(text_size=round(size * 100), theme=theme))
 
     def overlays(self, st, info) -> None:
         self.ui.overlays(st, info)
