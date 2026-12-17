@@ -63,6 +63,7 @@ survey mixes panoramas with ordinary photos.
 - A photo is a panorama when its file says so (GPano). Without that: when it is exactly twice as wide as
   high, records no focal length, and its left and right edges continue each other. Panoramas that do not
   cover the whole sphere are left out, with a line in the log.
+- Photos from 360° videos carry that mark. Files with two lenses are stitched first (`src/engine/survey/insta360.py`).
 - Features are found on the six faces of a cube, each with a margin of a sixteenth so that none is lost at
   an edge; each face is an ideal 90° pinhole camera. A feature belongs to the face its direction falls on.
   Up to 2,000 features a face, at most 3,000.

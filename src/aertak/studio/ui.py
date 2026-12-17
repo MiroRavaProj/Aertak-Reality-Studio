@@ -11,7 +11,7 @@ from aertak.projects import MODEL, photo_files
 from aertak.tools import STEP_TITLES, STEPS
 from aertak.trash import BIN
 from engine.survey.photos import PHOTO_SUFFIXES, is_photo
-from engine.survey.video import AUTO, is_video, list_videos, probe
+from engine.survey.video import AUTO, is_video, list_videos, probe, recordings
 from engine.frontend.viewer.session import format_count
 from engine.frontend.viewer.ui.studio import (
     ACCENT,
@@ -52,6 +52,11 @@ def chosen(paths: list[str]) -> list[tuple[str, list[str]]]:
         else:
             out[path, False] = []
     return [(path, single) for (path, _), single in out.items()]
+
+
+def _whole(paths: list[str]) -> list[str]:
+    """The paths, a 360° recording of two files once."""
+    return [str(p) for p in recordings([Path(p) for p in paths])]
 
 
 def seconds_of(step: dict) -> float:
@@ -620,11 +625,11 @@ class StudioPanels:
         s = self.link.settings
         first = Path(photos[0]) if photos else Path()
         name = first.stem if is_video(first) else first.parent.name if is_photo(first) else first.name
-        self._dialog = {"kind": "new", "name": name, "photos": list(photos), "keep": False, **self._video_choices(),
+        self._dialog = {"kind": "new", "name": name, "photos": _whole(photos), "keep": False, **self._video_choices(),
                         "folder": s.get("last_folder") or s.get("projects", "")}
 
     def ask_add(self, photos: list[str], chunk: str = "") -> None:
-        self._dialog = {"kind": "add", "photos": list(photos), "chunk": chunk or self.chunk, "keep": False,
+        self._dialog = {"kind": "add", "photos": _whole(photos), "chunk": chunk or self.chunk, "keep": False,
                         **self._video_choices()}
 
     @staticmethod
@@ -740,7 +745,7 @@ class StudioPanels:
 
         def add(paths: list[str]) -> None:
             there = set(d["photos"])
-            d["photos"].extend(f for f in paths if f not in there)
+            d["photos"].extend(f for f in _whole(paths) if f not in there)
         half = (imgui.get_content_region_avail().x - imgui.get_style().item_spacing.x) / 2
         if st._button(_label(ICON.FOLDER_PLUS, "Choose folders..."), width=half):
             self.link.pick_folders("Choose folders of photos or videos", add)
@@ -769,12 +774,17 @@ class StudioPanels:
         if not videos:
             return
         imgui.spacing()
-        some = f"{len(videos):,} video{'s' if len(videos) > 1 else ''}"
+        around = sum(v.panorama for v in videos)
+        some = (f"{len(videos):,}{' 360°' if around == len(videos) else ''} video{'s' if len(videos) > 1 else ''}")
         _, d["auto"] = imgui.checkbox("Follow the camera", d["auto"])
         self._tip("Takes more photos where the camera moves or turns fast, so that they still overlap, and fewer "
                   "where it is slow. Each is the sharpest frame of its moment.")
+        if around:
+            st._dim("360°: its photos are panoramas. To leave out who or what carries the camera, set Hide below a 360° "
+                    "camera in the alignment step's advanced settings.")
         if d["auto"]:
-            st._dim(f"Photos are taken from {some}, about 2 to 8 a second. They are saved in the project.")
+            how = ("as the camera moves on, at most 4 a second" if around == len(videos) else "about 2 to 8 a second")
+            st._dim(f"Photos are taken from {some}, {how}. They are saved in the project.")
             return
         imgui.text_unformatted("Photos per second of video")
         imgui.set_next_item_width(-1)

@@ -11,6 +11,11 @@ hand) every frame is looked at; while it does not (a steady drone) most are pass
 a 4K frame costs as much as decoding it. The stretches are measured on the video's own clock, so the parts
 make the same photos as one pass would.
 
+A 360° video (:mod:`engine.survey.video360`, and :mod:`engine.survey.insta360` for a camera's own files) gives
+panoramas, and other rules hold: one sees all around, so turning asks for no more photos, and standing still for hardly
+any. Of at most ``MOST_360`` a second the sharpest is taken each time the camera has travelled far enough that the
+things around it moved by ``SHIFT_360``.
+
 The photos are called ``frame_<n>.jpg``, not ``<clip>_frame_<n>.jpg``: those the alignment thins out
 (``video_stride``), and these are chosen already. A video's GPS track is not read."""
 from __future__ import annotations
@@ -27,11 +32,21 @@ from pathlib import Path
 from typing import Callable
 
 from engine.processes import kill_tree
+from engine.survey import insta360, video360
 
-VIDEO_SUFFIXES = (".mp4", ".mov", ".m4v", ".mkv", ".webm", ".avi", ".mts", ".m2ts", ".3gp", ".wmv")
+VIDEO_SUFFIXES = (".mp4", ".mov", ".m4v", ".mkv", ".webm", ".avi", ".mts", ".m2ts", ".3gp", ".wmv", insta360.SUFFIX,
+                  ".lrv", ".360", ".osv")
+EXPORT_FIRST = {  # Only taken to say what to do instead.
+    ".lrv": "is only the small preview of a recording: add the recording itself",
+    ".360": "is a GoPro's own 360° file, which Aertak cannot read: export it as a 360° video (twice as wide as high) "
+            "with GoPro Player, and add that",
+    ".osv": "is a DJI camera's own 360° file, which Aertak cannot read: export it as a 360° video (twice as wide as "
+            "high) with DJI Studio, and add that"}
 AUTO = 0.0  # The rate that follows the camera.
 LEAST, MOST = 1.5, 8.0  # Photos per second it stays between; a steady video gives about 2.
 SHIFT = 0.1  # Of the picture's longest side, from one photo to the next. At 0.15 a walk through a room came apart.
+LEAST_360, MOST_360 = 0.25, 4.0
+SHIFT_360 = math.radians(4.0)  # What the things around move by, from one panorama to the next.
 SMALL_PX = 320  # The size the movement is measured at.
 MIN_RATE, MAX_RATE = 0.1, 30.0
 LOOK_PX = 1600  # Sharpness is judged at the size the model trains on.
@@ -47,6 +62,11 @@ class Video:
     fps: float
     width: int
     height: int
+    panorama: bool = False  # Its photos are 360° panoramas of this size.
+
+    @property
+    def most(self) -> float:
+        return MOST_360 if self.panorama else MOST
 
     def photos(self, rate: float) -> int:
         """About how many photos it gives at so many per second."""
@@ -62,35 +82,50 @@ def is_video(path: Path) -> bool:
     return Path(path).suffix.lower() in VIDEO_SUFFIXES and Path(path).is_file()
 
 
+def recordings(paths: list[Path]) -> list[Path]:
+    """The files without those that hold the second lens of a 360° recording whose first is there."""
+    return list(dict.fromkeys(insta360.main_file(p) for p in paths))
+
+
 def list_videos(root: Path) -> list[Path]:
     """Every video below ``root``, or ``root`` itself."""
     root = Path(root)
     if is_video(root):
-        return [root]
+        return recordings([root])
     out = []
     for folder, folders, names in os.walk(root):
         folders[:] = [f for f in folders if f != "_survey"]
         out += [Path(folder, n) for n in names if Path(n).suffix.lower() in VIDEO_SUFFIXES
-                and not n.startswith("._")]
-    return sorted(out)
+                and not n.startswith("._") and Path(n).suffix.lower() != ".lrv"]
+    return recordings(sorted(out))
 
 
 def _open(path: Path, threads: int = 0):
     import cv2
+    if Path(path).suffix.lower() == insta360.SUFFIX:
+        return insta360.Two(path, threads)
     return cv2.VideoCapture(str(path), cv2.CAP_FFMPEG, [cv2.CAP_PROP_N_THREADS, threads] if threads else [])
 
 
 def probe(path: Path) -> Video:
     """ValueError when it is not a video that can be read."""
     import cv2
+    path = Path(path)
+    if advice := EXPORT_FIRST.get(path.suffix.lower()):
+        raise ValueError(f"{path.name} {advice}")
     video = _open(path)
     try:
         if not video.isOpened() or not video.grab():
-            raise ValueError(f"{Path(path).name} cannot be read as a video")
+            raise ValueError(f"{path.name} cannot be read as a video")
         fps, frames = video.get(cv2.CAP_PROP_FPS), video.get(cv2.CAP_PROP_FRAME_COUNT)
         fps = fps if math.isfinite(fps) and 0 < fps <= 1000 else 30.0
-        return Video(max(0.0, frames / fps) if math.isfinite(frames) else 0.0, fps,
-                     int(video.get(cv2.CAP_PROP_FRAME_WIDTH)), int(video.get(cv2.CAP_PROP_FRAME_HEIGHT)))
+        wide, high = int(video.get(cv2.CAP_PROP_FRAME_WIDTH)), int(video.get(cv2.CAP_PROP_FRAME_HEIGHT))
+        if isinstance(video, insta360.Two):
+            insta360.check(path)
+            panorama = True
+        else:
+            panorama = video360.is_360(path, video, wide, high, frames)
+        return Video(max(0.0, frames / fps) if math.isfinite(frames) else 0.0, fps, wide, high, panorama)
     finally:
         video.release()
 
@@ -132,11 +167,11 @@ def _small(picture):
                         cv2.COLOR_BGR2GRAY)
 
 
-def _part(job: tuple[str, str, float, float, int, int | None, int]) -> list[tuple]:
+def _part(job: tuple) -> list[tuple]:
     """Save the sharpest frame of each stretch from ``first`` up to ``last`` (None: to the end); the file,
-    time, sharpness and a small copy of each."""
+    time, sharpness and a small copy of each. ``whole``: what makes panoramas of the frames of a 360° video."""
     import cv2
-    path, folder, rate, fps, first, last, threads = job
+    path, folder, rate, fps, first, last, threads, whole = job
     cv2.setNumThreads(1)
     now, best, picture, when, saved = first, -1.0, None, 0.0, []
     before, same, skip = 0.0, 1, 0
@@ -144,14 +179,18 @@ def _part(job: tuple[str, str, float, float, int, int | None, int]) -> list[tupl
     def save() -> None:
         if picture is None:
             return
-        done, data = cv2.imencode(".jpg", picture, [cv2.IMWRITE_JPEG_QUALITY, JPEG_QUALITY])
+        photo = whole.photo(picture) if whole else picture
+        done, data = cv2.imencode(".jpg", photo, [cv2.IMWRITE_JPEG_QUALITY, JPEG_QUALITY])
         if not done:
             raise OSError("a frame could not be saved")
+        data = data.tobytes()
+        if whole:
+            data = video360.marked(data, photo.shape[1], photo.shape[0])
         target = Path(folder) / f"frame_{round(when * fps):06d}.jpg"
         part = target.with_suffix(".part")
         part.write_bytes(data)
         part.replace(target)
-        saved.append((target.name, when, best, _small(picture)))
+        saved.append((target.name, when, best, video360.small(photo) if whole else _small(photo)))
 
     for video, at in _frames(Path(path), first / rate, threads):
         stretch = int(at * rate + 1e-6)
@@ -167,7 +206,8 @@ def _part(job: tuple[str, str, float, float, int, int | None, int]) -> list[tupl
         found, seen = video.retrieve()
         if not found:
             continue
-        score = sharpness(cv2.cvtColor(seen, cv2.COLOR_BGR2GRAY))
+        score = (float(cv2.Laplacian(whole.look(seen), cv2.CV_32F).var()) if whole
+                 else sharpness(cv2.cvtColor(seen, cv2.COLOR_BGR2GRAY)))
         same = same + 1 if abs(score - before) < STEADY * before else 1
         if same >= LOOKS:
             skip = SKIP
@@ -204,15 +244,17 @@ def moved(before, after) -> float:
     return float(np.median(np.linalg.norm(there - points, axis=-1).ravel()[good])) / max(before.shape)
 
 
-def choose(times: list[float], scores: list[float], moves: list[float]) -> list[int]:
+def choose(times: list[float], scores: list[float], moves: list[float] | Callable[[int, int], float], shift: float = SHIFT,
+           rate: float = LEAST) -> list[int]:
     """Which photos to keep: from each kept one the sharpest of the later half of those still within
-    ``SHIFT`` and ``1 / LEAST`` seconds of it, or the next one when none is. ``moves[k]``: from k to k+1."""
+    ``shift`` and ``1 / rate`` seconds of it, or the next one when none is. ``moves[k]``: from k to k+1; or
+    ``moves(a, b)``: from a to b."""
+    far_from = moves if callable(moves) else lambda a, b: sum(moves[a:b])
     kept, last = [0], len(times) - 1
     while kept[-1] < last:
-        here, way, near = kept[-1], 0.0, []
+        here, near = kept[-1], []
         for k in range(here + 1, last + 1):
-            way += moves[k - 1]
-            part = max(way / SHIFT, (times[k] - times[here]) * LEAST)
+            part = max(far_from(here, k) / shift, (times[k] - times[here]) * rate)
             if part > 1.0 + 1e-6:
                 break
             near.append((k, part))
@@ -224,13 +266,15 @@ def choose(times: list[float], scores: list[float], moves: list[float]) -> list[
 def extract(path: Path, folder: Path, rate: float = AUTO) -> int:
     """Write the photos of the video at ``path`` into ``folder``; returns how many."""
     video, auto = probe(path), rate == AUTO
-    rate = rate or MOST
+    rate = rate or video.most
+    whole = (None if not video.panorama else insta360.Pictures(insta360.fit(path))
+             if path.suffix.lower() == insta360.SUFFIX else video360.Panoramas())
     folder.mkdir(parents=True, exist_ok=True)
     count = video.photos(rate)
     workers = min(_workers(video), max(1, int(video.seconds // 4)))
     threads = max(1, (os.cpu_count() or 4) // workers) if workers > 1 else 0
     cuts = [count * k // workers for k in range(workers)] + [None]
-    jobs = [(str(path), str(folder), rate, video.fps, a, b, min(threads, 16)) for a, b in zip(cuts, cuts[1:])]
+    jobs = [(str(path), str(folder), rate, video.fps, a, b, min(threads, 16), whole) for a, b in zip(cuts, cuts[1:])]
     if workers == 1:
         photos = _part(jobs[0])
     else:
@@ -239,7 +283,11 @@ def extract(path: Path, folder: Path, rate: float = AUTO) -> int:
     if not auto or not photos:
         return len(photos)
     files, times, scores, small = zip(*photos)
-    kept = {files[k] for k in choose(times, scores, [moved(a, b) for a, b in zip(small, small[1:])])}
+    if whole:
+        chosen = choose(times, scores, video360.follow(small), SHIFT_360, LEAST_360)
+    else:
+        chosen = choose(times, scores, [moved(a, b) for a, b in zip(small, small[1:])])
+    kept = {files[k] for k in chosen}
     for name in set(files) - kept:
         (folder / name).unlink()
     return len(kept)
@@ -251,7 +299,7 @@ def extract_apart(path: Path, folder: Path, rate: float = AUTO,
     path, folder = Path(path), Path(folder)
     check_rate(rate)
     video = probe(path)
-    total = video.photos(rate or MOST)
+    total = video.photos(rate or video.most)
     folder.mkdir(parents=True, exist_ok=True)
     if any(folder.iterdir()):
         raise ValueError(f"{folder} is not empty")
@@ -290,7 +338,10 @@ def _count(folder: Path) -> int:
 
 
 def main() -> None:
-    extract(Path(sys.argv[1]), Path(sys.argv[2]), float(sys.argv[3]))
+    try:
+        extract(Path(sys.argv[1]), Path(sys.argv[2]), float(sys.argv[3]))
+    except ValueError as error:
+        sys.exit(str(error))  # Written to be read, without where in the program it was.
 
 
 if __name__ == "__main__":

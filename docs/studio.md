@@ -60,9 +60,27 @@ stretches, and the sharpest frame of each becomes a photo.
 - The photos are saved in the project, also with **Leave the photos where they are**. The video is only read.
 - A folder of videos adds them all, each with a lens of its own. In a folder that also holds photos the videos are
   left out, unless you tick **Also use the videos**.
-- MP4, MOV, M4V, MKV, WebM, AVI, MTS, M2TS, 3GP and WMV are taken, if the video inside is of a common kind.
+- MP4, MOV, M4V, MKV, WebM, AVI, MTS, M2TS, 3GP, WMV and INSV are taken, if the video inside is of a common kind.
 - GPS stored with a video is not read, so the model has no scale or place until you measure a known distance.
 - Videos are added in Studio or with the command line, not yet through the web pages.
+
+## From a 360° video
+
+Add it like any other video; its photos are [360° photos](#360-photos). Walk or fly slowly: what counts is where the
+camera goes, not where it looks.
+
+- **Stitched videos**, twice as wide as high, work from any camera. Export them from the camera's software as 360°
+  video, not reframed, and as large as it offers: 8K, or 5.7K for older cameras. 3D videos (one picture for each
+  eye) are not taken.
+- **`.insv` files** work as the camera wrote them: the X3, and the Antigravity A1 drone, were tested. If the camera wrote
+  two files (`_00_` and `_10_`), keep both in one folder. Aertak puts the two lenses together with the calibration in
+  the file, checks that they agree where they meet, and otherwise asks for an export.
+- What is within about a metre of the camera can be cut or doubled where the two lenses meet. `.insv` files are not
+  steadied, and their GPS and motion sensors are not read.
+- GoPro's `.360` and DJI's `.osv` files have to be exported first.
+- **Follow the camera** takes a photo each time the surroundings have shifted by about 4 degrees, at most 4 a second
+  and at least one in 4 seconds. Standing still or turning on the spot adds hardly any.
+- To leave out who or what carries the camera, set **Hide below a 360° camera** in the alignment step's advanced settings.
 
 ## Camera path
 
@@ -100,7 +118,8 @@ Older `.perfgs` projects and survey folders open with **Open...**.
 Photos from 360° cameras work like any others, alone or mixed with ordinary ones, with or without GPS. Export
 them from the camera's software as stitched equirectangular pictures, twice as wide as high. They are
 recognized by themselves; if yours are not, set **360° panoramas** to **Every 2:1 photo** in the alignment
-step's advanced settings. Two raw fisheye circles side by side are not supported.
+step's advanced settings. Photos of two raw fisheye circles side by side are not
+supported.
 
 **Hide below a 360° camera** leaves out the person, pole or drone under the camera: 30 degrees hides a person who
 holds it overhead. The ground there comes from the other panoramas; where none shows it from the side, as under a

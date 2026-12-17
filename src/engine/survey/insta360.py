@@ -1,0 +1,438 @@
+"""The cameras' own 360° files (``.insv``: Insta360, and the Antigravity A1) as panoramas, without the maker's software.
+
+A recording is two fisheye pictures of 190 degrees or more, back to back: two video tracks of one file, or
+(ONE X, X2, X3) two files, ``VID_<date>_<time>_00_<n>.insv`` and ``..._10_...``. At the end of the first
+file is what the factory measured of the two lenses, as a line of numbers: a sphere projected from a second
+centre (Mei's model) with lens distortion, each lens's turn, and how far apart they are. The layout of that part is
+known from telemetry-parser (https://github.com/AdrianEddy/telemetry-parser); no code is taken from it.
+
+Whether the numbers were understood is not assumed but looked at (:func:`fit`): where both lenses see the same thing,
+they have to agree along the seam. Across it near things move, as the lenses sit about 3 cm apart; that also says how
+far away most things are, and the pictures are put together for that distance.
+
+The gyro and GPS are not read: the panoramas turn as the camera did, with its stick below. The A1's lenses look down
+and up: its panoramas are upright, tilted only as the drone was, and the seam is about the horizon."""
+from __future__ import annotations
+
+import io
+import math
+import re
+import struct
+from dataclasses import dataclass, replace
+from pathlib import Path
+from typing import Iterator
+
+import cv2
+import numpy as np
+
+from engine.survey.video360 import boxes
+
+SUFFIX = ".insv"
+_MAGIC = b"8db42d694ccc418790edff439fe026bf"
+_NAME = re.compile(r"^(?P<a>.+_)(?P<lens>[01])0(?P<b>_\d+)$")
+_NUMBERS = re.compile(rb"2(?:_-?[\d.]+(?:e-?\d+)?)+")
+_MODEL, _WINDOW = 2, 27  # The fields of the camera's name, and of the part of the sensor that was recorded.
+_LEVEL = "Antigravity"  # Cameras whose first lens looks down.
+EXPORT = ("export it as a 360° video (twice as wide as high) with Insta360 Studio or Antigravity Studio, and add "
+          "that")
+FEATHER = math.radians(2.0)  # How wide the two pictures run into each other.
+BAND = math.radians(6.0)  # To either side of the seam, where the two are compared.
+BAND_WIDTH = 4096
+STEP = 8  # Where the panorama's pixels are in the pictures is worked out for one in so many, and in between taken as even.
+FITS = math.radians(0.1)  # They agree along the seam: 0.05 degrees on an X3, 0.02 on an A1, 0.15 with its lenses swapped.
+NEAREST, BEHIND = math.radians(1.5), math.radians(-0.3)  # Across it: things about 1 m away, and what cannot be.
+ENOUGH = 40  # Points to compare.
+
+
+@dataclass(frozen=True)
+class Lens:
+    """One fisheye lens. A direction d of the camera (z to where the first lens looks, whose picture has x to the right
+    and y down) is ``turn @ d`` in it."""
+    focal: tuple[float, float]  # Pixels of the calibrated picture.
+    centre: tuple[float, float]
+    side: float  # Of that (square) picture.
+    turn: np.ndarray
+    xi: float  # How far the second centre is behind the sphere's.
+    radial: tuple[float, ...]
+    tangential: tuple[float, float]
+    prism: tuple[float, float, float, float] = (0.0, 0.0, 0.0, 0.0)
+
+    def project(self, d: np.ndarray, side: int) -> tuple[np.ndarray, np.ndarray]:
+        """Where directions (..., 3) are in a picture of ``side`` pixels."""
+        x, y, z = np.moveaxis(d @ self.turn.T, -1, 0)
+        behind = z + self.xi * np.sqrt(x * x + y * y + z * z)
+        x, y = x / behind, y / behind
+        r = x * x + y * y
+        grow = sum(k * r ** (n + 1) for n, k in enumerate(self.radial)) + 1.0
+        (p1, p2), (s1, s2, s3, s4) = self.tangential, self.prism
+        u = x * grow + 2 * p1 * x * y + p2 * (r + 2 * x * x) + s1 * r + s2 * r * r
+        v = y * grow + p1 * (r + 2 * y * y) + 2 * p2 * x * y + s3 * r + s4 * r * r
+        scale = side / self.side
+        return ((self.focal[0] * u + self.centre[0] + 0.5) * scale - 0.5,
+                (self.focal[1] * v + self.centre[1] + 0.5) * scale - 0.5)
+
+
+@dataclass(frozen=True)
+class Rig:
+    lenses: tuple[Lens, Lens]
+    apart: float  # Metres between the two.
+    swapped: bool = False  # The second picture is the first lens's.
+    distance: float = math.inf  # Metres to where the two pictures meet.
+    level: bool = False  # The first lens looks down: in the panorama that is below.
+
+    def seen_from(self, lens: int, d: np.ndarray) -> np.ndarray:
+        """The directions from one lens to what lies at ``distance`` in the directions d from the camera's middle."""
+        if not math.isfinite(self.distance):
+            return d
+        return d - np.array([0.0, 0.0, (0.5 - lens) * self.apart / self.distance])
+
+
+def _fields(data: bytes) -> Iterator[tuple[int, int | bytes]]:
+    """The (number, value) pairs of a protocol buffers message."""
+    at = 0
+
+    def whole() -> int:
+        nonlocal at
+        value = shift = 0
+        while True:
+            byte = data[at]
+            at += 1
+            value |= (byte & 127) << shift
+            shift += 7
+            if byte < 128:
+                return value
+    while at < len(data):
+        key = whole()
+        if key & 7 == 0:
+            yield key >> 3, whole()
+            continue
+        size = {1: 8, 5: 4}.get(key & 7)
+        if size is None:
+            if key & 7 != 2:
+                raise ValueError("not a message")
+            size = whole()
+        yield key >> 3, data[at:at + size]
+        at += size
+
+
+def _described(path: Path) -> bytes:
+    """The message about the camera at the end of a file; empty when there is none."""
+    with path.open("rb") as file:
+        file.seek(0, 2)
+        size = file.tell()
+        if size < 78:
+            return b""
+        file.seek(size - 78)
+        end = file.read(78)
+        _, kind, length, whole = struct.unpack("<BBI32xI", end[:42])
+        if end[-32:] != _MAGIC or not 78 + length <= whole <= size:
+            return b""
+        file.seek(size - 78 - length)
+        last = file.read(length)
+        if kind:
+            return last if kind == 1 else b""
+        for k in range(0, length - 9, 10):  # Newer files end with a table of their parts.
+            kind, _, length, start = struct.unpack("<BBII", last[k:k + 10])
+            if kind == 1 and start + length <= whole:
+                file.seek(size - whole + start)
+                return file.read(length)
+    return b""
+
+
+def _turn(yaw: float, pitch: float, roll: float, first: bool) -> np.ndarray:
+    (cy, sy), (cp, sp), (cr, sr) = ((math.cos(a), math.sin(a)) for a in (yaw, pitch + math.pi / 2, roll))
+    turn = (np.array([[cp, 0, sp], [0, 1, 0], [-sp, 0, cp]]) @ np.array([[cy, -sy, 0], [sy, cy, 0], [0, 0, 1]])
+            @ np.array([[1, 0, 0], [0, cr, -sr], [0, sr, cr]]))
+    return turn @ np.diag([-1.0, -1.0, 1.0]) if first else turn
+
+
+def _rig(text: str, window: dict[int, int]) -> Rig | None:
+    """The two lenses a calibration describes; None for a kind that is not known (older ones have no distortion)."""
+    numbers = [float(n) for n in text.split("_")]
+    kind = int(numbers[-1]) >> 16
+    terms = {3: 5, 6: 13}.get(kind)
+    if terms is None or len(numbers) != 2 + 2 * (14 + terms) or not all(map(math.isfinite, numbers)):
+        return None
+    lenses, places = [], []
+    for n in range(2):
+        xi, fx, fy, cx, cy, yaw, pitch, roll, *rest = numbers[1 + n * (14 + terms):][:14 + terms]
+        places.append(np.array(rest[:3]))
+        d, (wide, high) = rest[3:3 + terms], rest[3 + terms:5 + terms]
+        if min(fx, fy, wide, high) <= 0 or abs(wide - 2 * high) > 2:
+            return None
+        side, cx = high, cx - n * wide / 2
+        if window.get(1) == window.get(2) == side and window.get(3) == window.get(4) and window.get(3):
+            side = float(window[3])  # Only this much of the sensor was recorded.
+            cx, cy = (c - (high - side) / 2 - _signed(window.get(k, 0)) for c, k in ((cx, 5), (cy, 6)))
+        radial, tangential, prism = ((d[:3], d[3:5], (0.0,) * 4) if terms == 5 else (d[:4], d[4:6], d[6:10]))
+        turn = _turn(*map(math.radians, (yaw, pitch, roll)), n == 0)
+        turn = turn @ lenses[0].turn.T if n else turn
+        lenses.append(Lens((fx, fy), (cx, cy), side, turn, xi, tuple(radial), tuple(tangential), tuple(prism)))
+    lenses[0] = replace(lenses[0], turn=np.eye(3))  # Only how one is turned against the other counts.
+    return Rig((lenses[0], lenses[1]), float(np.linalg.norm(places[1] - places[0])))
+
+
+def _signed(value: int) -> int:
+    return value - (1 << 64) if value >> 63 else value
+
+
+def calibration(path: Path) -> list[Rig]:
+    """What the file says of its two lenses, the newest way of saying it first."""
+    found: dict[str, None] = {}
+    window: dict[int, int] = {}
+    model = b""
+    try:
+        for number, value in _fields(_described(path)):
+            if not isinstance(value, bytes):
+                continue
+            if number == _MODEL:
+                model = value
+            elif number == _WINDOW:
+                window = {k: v for k, v in _fields(value) if isinstance(v, int)}
+            elif _NUMBERS.fullmatch(value):
+                found[value.decode()] = None
+            elif len(value) < 4096:  # Or inside a message of its own, with a number for its kind.
+                found.update((t.decode(), None) for t in _NUMBERS.findall(value) if t.count(b"_") > 30)
+        rigs = [(int(text.rpartition("_")[2]) >> 16, rig) for text in found if (rig := _rig(text, window))]
+    except (ValueError, IndexError, OverflowError):
+        return []
+    level = model.startswith(_LEVEL.encode())
+    return [replace(rig, level=level) for _, rig in sorted(rigs, key=lambda r: -r[0])]
+
+
+def main_file(path: Path) -> Path:
+    """The file that stands for the recording: of two files with a lens each, the first."""
+    path = Path(path)
+    name = _NAME.match(path.stem) if path.suffix.lower() == SUFFIX else None
+    if name and name["lens"] == "1":
+        first = path.with_name(f"{name['a']}00{name['b']}{path.suffix}")
+        return first if first.is_file() else path
+    return path
+
+
+def _tracks(path: Path) -> list[int]:
+    """Where each video track of the file starts."""
+    tracks = []
+    with path.open("rb") as file:
+        file.seek(0, 2)
+        start = 0
+        for kind, at, inside, _ in boxes(file, 0, file.tell()):
+            if kind == b"trak":
+                start = at
+            elif kind == b"mdia":
+                for part, _, where, _ in boxes(file, inside, inside + 256):
+                    if part == b"hdlr":
+                        file.seek(where + 8)
+                        if file.read(4) == b"vide":
+                            tracks.append(start)
+                        break
+    return tracks
+
+
+class _OneTrack(io.BufferedIOBase):
+    """A file that seems to have none of the video tracks at ``hide``: OpenCV only reads the first one."""
+
+    def __init__(self, path: Path, hide: list[int]) -> None:
+        self.file, self.hide = path.open("rb"), [at + 4 for at in hide]
+
+    def read(self, size: int = -1) -> bytes:
+        at = self.file.tell()
+        data = self.file.read(size)
+        for where in self.hide:
+            if at - 4 < where < at + len(data):
+                changed = bytearray(data)
+                for k, byte in enumerate(b"free", where - at):
+                    if 0 <= k < len(changed):
+                        changed[k] = byte
+                data = bytes(changed)
+        return data
+
+    def seek(self, offset: int, whence: int = 0) -> int:
+        return self.file.seek(offset, whence)
+
+    def close(self) -> None:
+        self.file.close()
+        super().close()
+
+
+class Two:
+    """The two lenses' videos read together, as far as ``cv2.VideoCapture`` is used; a frame is the two side by side."""
+
+    def __init__(self, path: Path, threads: int = 0) -> None:
+        self.readers: list[_OneTrack] = []
+        path, how = Path(path), [cv2.CAP_PROP_N_THREADS, max(1, threads // 2)] if threads else []
+        tracks, name = _tracks(path), _NAME.match(path.stem)
+        if len(tracks) == 2:
+            self.readers = [_OneTrack(path, [at for at in tracks if at != mine]) for mine in tracks]
+            self.videos = [cv2.VideoCapture(r, cv2.CAP_FFMPEG, how) for r in self.readers]
+            return
+        if not tracks:
+            raise ValueError(f"{path.name} cannot be read as a video")
+        second = name and path.with_name(f"{name['a']}10{name['b']}{path.suffix}")
+        if not second or second == path or not second.is_file():
+            raise ValueError(f"{path.name} holds the picture of one lens only. If the camera wrote a second file, "
+                             "the same name with _00_ or _10_, put both in one folder; otherwise "
+                             f"{EXPORT}")
+        self.videos = [cv2.VideoCapture(str(p), cv2.CAP_FFMPEG, how) for p in (path, second)]
+
+    def isOpened(self) -> bool:
+        return all(v.isOpened() for v in self.videos)
+
+    def grab(self) -> bool:
+        if not all([v.grab() for v in self.videos]):
+            return False
+        late = 500.0 / (self.videos[0].get(cv2.CAP_PROP_FPS) or 30.0)
+        for _ in range(1000):  # After a jump one may be behind.
+            a, b = (v.get(cv2.CAP_PROP_POS_MSEC) for v in self.videos)
+            if abs(a - b) < late:
+                return True
+            if not self.videos[0 if a < b else 1].grab():
+                return False
+        return False
+
+    def retrieve(self) -> tuple[bool, np.ndarray | None]:
+        (a, left), (b, right) = (v.retrieve() for v in self.videos)
+        return (True, np.hstack([left, right])) if a and b and left.shape == right.shape else (False, None)
+
+    def get(self, key: int) -> float:
+        value = self.videos[0].get(key)
+        if key == cv2.CAP_PROP_FRAME_WIDTH:
+            return 2 * value
+        return min(value, self.videos[1].get(key)) if key == cv2.CAP_PROP_FRAME_COUNT else value
+
+    def set(self, key: int, value: float) -> bool:
+        return all([v.set(key, value) for v in self.videos])
+
+    def release(self) -> None:
+        for one in (*self.videos, *self.readers):
+            one.release() if isinstance(one, cv2.VideoCapture) else one.close()
+
+
+def check(path: Path) -> None:
+    """ValueError when it can be said at once that the file cannot be used."""
+    if not calibration(path):
+        raise ValueError(f"{path.name} does not say how its two lenses belong together, or in a way Aertak does not know "
+                         f"yet: {EXPORT}")
+
+
+def _band(side: int, lens: int, rig: Rig) -> tuple[np.ndarray, np.ndarray]:
+    """Where a lens sees the band around the seam: once round it, and from the second lens's side to the first's."""
+    rows = round(BAND_WIDTH * 2 * BAND / (2 * math.pi))
+    along, across = np.meshgrid((np.arange(BAND_WIDTH) + 0.5) / BAND_WIDTH * 2 * math.pi, np.linspace(-BAND, BAND, rows))
+    d = np.stack([np.cos(along) * np.cos(across), np.sin(along) * np.cos(across), np.sin(across)], -1)
+    u, v = rig.lenses[lens].project(d, side)
+    return u.astype(np.float32), v.astype(np.float32)
+
+
+def _compared(frame: np.ndarray, maps: list) -> np.ndarray:
+    """(n, 2) radians: how much further along and across the seam the second lens sees what the first does."""
+    side = frame.shape[0]
+    even = cv2.createCLAHE(3.0, (64, 4))
+    a, b = (even.apply(cv2.cvtColor(cv2.remap(frame[:, k * side:(k + 1) * side], *maps[n], cv2.INTER_LINEAR),
+                                    cv2.COLOR_BGR2GRAY)) for n, k in enumerate(maps[2]))
+    inner = np.zeros_like(a)
+    inner[len(a) // 6:-(len(a) // 6)] = 255
+    points = cv2.goodFeaturesToTrack(a, 1500, 0.01, 8, mask=inner)
+    if points is None:
+        return np.zeros((0, 2))
+    how = dict(winSize=(31, 31), maxLevel=3)
+    there, found, _ = cv2.calcOpticalFlowPyrLK(a, b, points, None, **how)
+    back, again, _ = cv2.calcOpticalFlowPyrLK(b, a, there, None, **how)
+    good = (found.ravel() == 1) & (again.ravel() == 1) & (np.linalg.norm(back - points, axis=-1).ravel() < 0.5)
+    return (there - points).reshape(-1, 2)[good] * (2 * math.pi / BAND_WIDTH)
+
+
+def fit(path: Path) -> Rig:
+    """The calibration under which the two pictures agree where they meet; ValueError when none does."""
+    video, frames = Two(path), []
+    try:
+        count = video.get(cv2.CAP_PROP_FRAME_COUNT)
+        for part in (0.1, 0.3, 0.5, 0.7, 0.9):
+            if count > 10:
+                video.set(cv2.CAP_PROP_POS_FRAMES, int(count * part))
+            found, frame = video.retrieve() if video.grab() else (False, None)
+            if found:
+                frames.append(frame)
+    finally:
+        video.release()
+    best, least = None, FITS
+    for rig in calibration(path):
+        for order in ((0, 1), (1, 0)) if frames else ():
+            maps = [*(_band(frames[0].shape[0], n, rig) for n in range(2)), order]
+            moved = [m for f in frames if len(m := _compared(f, maps)) >= ENOUGH]
+            if not moved:
+                continue
+            # The calmest one: while the camera turns fast the two lenses do not see the same moment.
+            off = min(float(np.percentile(np.abs(m[:, 0]), 75)) for m in moved)
+            near = float(np.median(np.concatenate(moved)[:, 1]))
+            if off < least and BEHIND < near < NEAREST:
+                far = rig.apart / near if near > math.radians(0.1) else math.inf
+                best, least = replace(rig, swapped=order == (1, 0), distance=far), off
+        if best:
+            return best  # An older way of saying the same is not better.
+    raise ValueError(f"{path.name}: the pictures of its two lenses do not fit together where they meet. Please "
+                     f"{EXPORT}")
+
+
+class Pictures:
+    """Panoramas from the frames of :class:`Two`."""
+
+    def __init__(self, rig: Rig) -> None:
+        self.rig, self.maps = rig, {}
+
+    def look(self, frame: np.ndarray) -> np.ndarray:
+        """What sharpness is judged on: the middle of both pictures."""
+        side, edge = frame.shape[0], frame.shape[0] // 4
+        middle = np.hstack([frame[edge:-edge, k * side + edge:(k + 1) * side - edge] for k in range(2)])
+        return cv2.cvtColor(middle, cv2.COLOR_BGR2GRAY)
+
+    def _tables(self, side: int, lens: int) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        """(which columns, or for a level camera rows, of the panorama a lens sees, where each of their pixels is in
+        its picture, and how much of it is used)."""
+        wide, half = 2 * side, math.pi / 2
+        most = 1.0 + 2 * FEATHER / math.pi  # Of half the sphere.
+        if self.rig.level:
+            count = math.ceil(side * most / 2)
+            rows, columns = (0 if lens else side - count, count), (0, wide)
+        else:
+            count = 2 * math.ceil(side * most / 2)
+            rows, columns = (0, side), ((1 + lens) * side - count // 2, count)
+
+        def nodes(start: int, length: int) -> np.ndarray:
+            """The middles of the squares of ``STEP`` pixels, and one more at either end."""
+            return start + (np.arange(-1, -(-length // STEP) + 1) + 0.5) * STEP
+        across, down = (nodes(*columns) / wide - 0.5) * 2 * math.pi, (nodes(*rows) / side - 0.5) * math.pi
+        level = np.cos(down)[:, None]
+        x, y, z = np.broadcast_arrays(np.sin(across) * level, np.sin(down)[:, None], np.cos(across) * level)
+        d = np.stack([x, -z, y] if self.rig.level else [x, y, z], -1)
+        where = [cv2.resize(m.astype(np.float32), None, fx=STEP, fy=STEP, interpolation=cv2.INTER_LINEAR)
+                 [STEP:STEP + rows[1], STEP:STEP + columns[1]]
+                 for m in self.rig.lenses[lens].project(self.rig.seen_from(lens, d), side)]
+        first, count = rows if self.rig.level else columns
+        seen = np.arange(first, first + count)
+        if self.rig.level:
+            away = np.abs((seen + 0.5) / side * math.pi - (1 - lens) * math.pi)
+        else:
+            away = np.abs((seen + 0.5) / wide * 2 * math.pi - (1 + lens) * math.pi)
+        share = np.clip((half + FEATHER - away) / (2 * FEATHER), 0, 1).astype(np.float32)
+        return (seen % (side if self.rig.level else wide), *cv2.convertMaps(*where, cv2.CV_16SC2), share)
+
+    def photo(self, frame: np.ndarray) -> np.ndarray:
+        side = frame.shape[0]
+        if side not in self.maps:
+            self.maps[side] = [self._tables(side, lens) for lens in range(2)]
+        out = np.zeros((side, 2 * side, 3), np.uint8)
+        for lens, (places, where, fine, share) in enumerate(self.maps[side]):
+            k = lens ^ self.rig.swapped
+            seen = cv2.remap(frame[:, k * side:(k + 1) * side], where, fine, cv2.INTER_CUBIC)
+            for whole in (True, False):
+                mine = (share == 1) == whole
+                at, part = places[mine], seen[mine] if self.rig.level else seen[:, mine]
+                if not whole:  # Both lenses add their share.
+                    much = share[mine][:, None, None] if self.rig.level else share[mine][None, :, None]
+                    part = np.round(part * much).astype(np.uint8)
+                if self.rig.level:
+                    out[at] = part if whole else cv2.add(out[at], part)
+                else:
+                    out[:, at] = part if whole else cv2.add(out[:, at], part)
+        return out

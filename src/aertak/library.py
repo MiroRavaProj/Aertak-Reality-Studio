@@ -15,7 +15,7 @@ from aertak.projects import (ALIGNMENT, BUSY, DONE, FAILED, MODEL, RUNNING, Proj
 from aertak.queue import Queue, thumbnail
 from aertak.tools import ALIGN, STEPS, TRAIN
 from engine.survey.photos import is_photo
-from engine.survey.video import AUTO, check_rate, is_video
+from engine.survey.video import AUTO, check_rate, is_video, recordings
 
 HIDDEN = {"temp", "cache", "_survey", "levels", "web"}
 
@@ -176,7 +176,7 @@ class Library:
             for p in paths:
                 if is_photo(p):
                     picked.setdefault(p.parent, []).append(p)
-            paths = [p for p in paths if not is_photo(p)]
+            paths = recordings([p for p in paths if not is_photo(p)])
             chunk["adding"] = {"done": 0, "total": 0, "folder": next((p.name for p in [*picked, *paths]), "")}
             chunk.pop("problem", None)
             try:
