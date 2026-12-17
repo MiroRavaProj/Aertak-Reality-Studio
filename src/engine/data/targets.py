@@ -11,8 +11,25 @@ import numpy as np
 from PIL import Image
 
 from engine.common.color import srgb_to_linear
-from engine.data.colmap import ColmapDataset, load_colmap_image
+from engine.data.colmap import ColmapDataset, read_colmap_image, unit_float
 from engine.data.parallel import default_workers_numbers, map_ordered
+
+
+class UnitImages:
+    """Decoded images, read as float32 in [0, 1]; None stays None."""
+
+    def __init__(self, images: list[np.ndarray | None]) -> None:
+        self._images = images
+
+    def __len__(self) -> int:
+        return len(self._images)
+
+    def __getitem__(self, index: int) -> np.ndarray | None:
+        image = self._images[index]
+        return None if image is None else unit_float(image)
+
+    def __iter__(self):
+        return (self[i] for i in range(len(self)))
 
 
 class TargetDataset:
@@ -33,9 +50,10 @@ class TargetDataset:
                    if wanted is None or i in wanted]
         workers = default_workers_numbers(max(1, len(entries)))
         decoded = list(map_ordered(
-            lambda pair: load_colmap_image(
+            lambda pair: read_colmap_image(
                 pair[1], scene.image_dir, width, height, load_alpha=use_alpha),
             entries, workers=workers))
+        # As decoded, not as float32: a run keeps all of them, and float32 took 4 times the memory.
         self._srgb: list[np.ndarray | None] = [None] * len(scene.images)
         for (i, _), image in zip(entries, decoded):
             self._srgb[i] = image
@@ -44,8 +62,9 @@ class TargetDataset:
         self._linear_cache: dict[int, np.ndarray] = {}
 
     @property
-    def srgb(self) -> list[np.ndarray]:
-        return self._srgb
+    def srgb(self) -> "UnitImages":
+        """Each photo as float32 sRGB in [0, 1], made when it is read."""
+        return UnitImages(self._srgb)
 
     def host_image_bytes(self) -> dict[str, int]:
         return {"decoded_images_bytes": sum(image.nbytes for image in self._srgb
@@ -64,7 +83,7 @@ class TargetDataset:
         started = time.time()
         written = sum(map_ordered(
             lambda pair: self._write_ground_truth(cameras_dir, *pair),
-            [(i, image) for i, image in enumerate(self._srgb) if image is not None]))
+            [(i, image) for i, image in enumerate(self.srgb) if image is not None]))
         if written:
             print(f"[data] wrote {written} ground-truth PNGs in "
                   f"{time.time() - started:.1f}s", flush=True)
