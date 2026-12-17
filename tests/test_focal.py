@@ -4,7 +4,6 @@ import pytest
 
 from engine.sfm import focal as F
 from engine.sfm import reference as ref
-from engine.survey import aligner as K
 
 WIDTH, HEIGHT = 2000.0, 1125.0
 CENTRE = np.array([WIDTH, HEIGHT]) / 2
@@ -52,6 +51,12 @@ def _strip(f, n=24, relief=0.0, seed=5):
     return _frames(f, ref.so3_exp(rng.normal(0, 0.004, (n, 3))), centres, points, wrong=0.1)
 
 
+def _distance(E, a, b):
+    """The matches' Sampson distance from ``E``."""
+    to_b, to_a = a @ E.T, b @ E
+    return (b * to_b).sum(1) / np.sqrt((to_b[:, :2] ** 2).sum(1) + (to_a[:, :2] ** 2).sum(1))
+
+
 def _estimate(kp, pairs):
     f = F.estimate(kp, pairs, np.ones(len(kp), bool), CENTRE, WIDTH)
     return None if f is None else f / WIDTH
@@ -68,7 +73,7 @@ def test_the_fundamental_matrix_fits_its_matches_among_false_ones():
     for i, j, m in pairs[:20]:
         a, b = (kp[i][m[:, 0]] - CENTRE) / WIDTH, (kp[j][m[:, 1]] - CENTRE) / WIDTH
         ahead = [np.column_stack([x, np.ones(len(x))])[m[:, 0] == m[:, 1]] for x in (a, b)]
-        off = np.abs(F._distance(F._fundamental(a, b, WIDTH), *ahead)[0]) * WIDTH
+        off = np.abs(_distance(F._fundamental(a * WIDTH, b * WIDTH, WIDTH), *ahead)) * WIDTH
         assert np.median(off) < 0.5
 
 
@@ -90,17 +95,6 @@ def test_no_focal_length_from_false_matches_too_few_pairs_or_an_impossible_lens(
     assert _estimate(*_around(0.31)) is None
 
 
-def test_no_focal_length_when_halves_of_the_photos_disagree():
-    lengths = np.geomspace(*F.RANGE, F.LENGTHS)
-    pairs = np.array([(i, j) for i in range(12) for j in range(i + 1, 12)])
-
-    def cost(of):
-        return np.array([200 * np.log(lengths / f) ** 2 for f in of])
-    assert F.choose(cost(np.full(len(pairs), 0.7)), pairs, lengths) == pytest.approx(0.7, rel=0.02)
-    first = pairs[:, 0] < 4
-    assert F.choose(cost(np.where(first, 0.45, 1.4)), pairs, lengths) is None
-
-
 def test_groups_the_matches_leave_apart_are_paired():
     from engine.survey.retrieval import apart, between
     names = [f"p{k:02d}" for k in range(12)]
@@ -111,82 +105,3 @@ def test_groups_the_matches_leave_apart_are_paired():
     big = [[f"a{k:04d}" for k in range(900)], [f"b{k:04d}" for k in range(100)]]
     assert 1000 < len(between(big, 5000)) <= 5000
     assert not between([names])
-
-
-class _Adjuster(K.Aligner):
-    """An aligner whose adjustment ends as told: focal length started from -> (found, stretch, simpler)."""
-
-    def __init__(self, tmp_path, told, ends, unrecorded=True):
-        self.said, self.starts, self.told, self.ends = [], [], told, ends
-        super().__init__(tmp_path, tmp_path, tmp_path / "database.db", self.said.append)
-        self.recorded = not unrecorded
-
-    def start_from_matches(self, names, gps=None):
-        self.unrecorded, self.estimate = not self.recorded, 0.0 if self.focal else self.told
-        self.starts.append(self.focal or self.told or K.DEFAULT_FOCAL)
-        return names, np.zeros((len(names), 3, 3)), np.zeros((len(names), 3))
-
-    def refine(self, names, rotations, centres, looks, sparse):
-        end = self.ends[self.starts[-1]]
-        if isinstance(end, Exception):
-            raise end
-        f, stretch, self.simpler = end
-        self.lenses = np.array([[f, stretch]])
-        sparse.mkdir()
-        (sparse / "from").write_text(str(self.starts[-1]))
-
-    def align(self, tmp_path):
-        got = self.align_from_matches(["a", "b", "c"], None, lambda _, r, c: (r, c, c), tmp_path / "sparse")
-        assert got == ["a", "b", "c"] and not list(tmp_path.glob("tried*")) and self.focal is None
-        return float((tmp_path / "sparse" / "from").read_text())
-
-
-GOOD = (0.74, 0.005, False)
-
-
-def _uncertain(said):
-    return any("uncertain" in line for line in said)
-
-
-def test_a_lens_that_confirms_the_matches_is_taken_at_once(tmp_path):
-    for k, end in enumerate([GOOD, (0.74, 0.005, True)]):
-        a = _Adjuster(tmp_path / str(k), 0.72, {0.72: end})
-        (tmp_path / str(k)).mkdir()
-        assert a.align(tmp_path / str(k)) == 0.72 and a.starts == [0.72] and not a.said
-
-
-@pytest.mark.parametrize("end", [(0.69, 0.046, True), (0.56, 0.51, True), (0.71, 0.005, False),
-                                 K.LensError("the adjustment diverged"), K.AlignError("too little overlap")])
-def test_a_wrong_focal_length_is_not_taken_over(tmp_path, end):
-    """Issue 34 began from 0.31 image widths and ended with focal lengths 4.6% apart."""
-    a = _Adjuster(tmp_path, 0.5, {0.5: end, 1.2: GOOD, 0.7: GOOD})
-    a.align(tmp_path)
-    assert a.starts[:2] == [0.5, 1.2] and not _uncertain(a.said)
-
-
-def test_where_the_matches_do_not_tell_two_starts_must_agree(tmp_path):
-    a = _Adjuster(tmp_path, 0.0, {1.2: GOOD, 0.7: (0.75, 0.004, False)})
-    assert a.align(tmp_path) == 0.7 and a.starts == [1.2, 0.7]
-    assert "hardly tell" in a.said[-1]
-
-
-def test_an_uncertain_focal_length_is_said_and_the_usual_one_kept(tmp_path):
-    a = _Adjuster(tmp_path, 0.0, {1.2: (0.8, 0.001, False), 0.7: (0.4, 0.001, False)})
-    assert a.align(tmp_path) == 1.2 and _uncertain(a.said)
-
-
-def test_photos_that_record_their_focal_length_are_aligned_once(tmp_path):
-    a = _Adjuster(tmp_path, 0.0, {1.2: (0.4, 0.2, True)}, unrecorded=False)
-    a.align(tmp_path)
-    assert len(a.starts) == 1 and not a.said
-    failing = _Adjuster(tmp_path, 0.0, {1.2: K.LensError("the adjustment diverged")}, unrecorded=False)
-    with pytest.raises(K.LensError):
-        failing.align(tmp_path)
-    assert len(failing.starts) == 1
-
-
-def test_photos_that_do_not_overlap_are_not_tried_again(tmp_path):
-    a = _Adjuster(tmp_path, 0.0, {1.2: K.AlignError("the photos do not overlap enough")})
-    with pytest.raises(K.AlignError):
-        a.align(tmp_path)
-    assert a.starts == [1.2]

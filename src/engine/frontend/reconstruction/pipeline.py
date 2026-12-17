@@ -120,9 +120,9 @@ def reconstruct(dataset_dir: str | Path, out_dir: str | Path, matcher: str = "ex
         aligner = Aligner(work, images, database, progress)
         aligner.gpu = gpu
         try:
-            got = aligner.align_from_matches(
-                names, None, lambda got, rots, centres: (rots, centres, _looks(centres)), sparse)
+            got, rots, centres = aligner.start_from_matches(names)
             progress(f"[recon] {len(got)} of {len(names)} images joined by the matches")
+            aligner.refine(got, rots, centres, _looks(centres), sparse)
         except (AlignError, RuntimeError) as error:
             progress(f"[recon] mapping failed: {error}")
             return None
