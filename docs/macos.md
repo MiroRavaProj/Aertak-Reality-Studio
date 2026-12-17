@@ -117,6 +117,10 @@ The Studio window stays open and draws again with a smaller sort buffer: a few s
 the whole picture can fill gigabytes of it, also in a small model. The log then says how much memory was
 in use. A scene that could not be loaded is not shown, with a message, and opening it again tries again.
 An alignment or a training stops with a message.
+
+So that it does not come to that, the memory a step plans with (`engine/backend/platform/macos.py`) is the
+smaller of what Metal recommends and what the other programs leave, less an eighth of the Mac's memory, and
+never less than half of what Metal recommends. Photos that a training keeps in RAM count too.
 `tests/test_out_of_memory.py` pretends such a failure with `AERTAK_TEST_METAL_FAILURE=1`.
 
 ### Developer note: rebuilding slangpy from source
