@@ -2,7 +2,7 @@
 
 Each release's section here is the top of its release page on GitHub.
 
-## Unreleased
+## 0.5.0
 
 **New**
 - Text size: make the whole of Studio larger or smaller, from 80% to 200%, under **File > Preferences**, under **View > Text size**, or with Ctrl (Cmd on a Mac) and +, - and 0. It comes on top of the display scale of the system, applies at once and is remembered.
@@ -15,6 +15,10 @@ Each release's section here is the top of its release page on GitHub.
 
 **Fixed**
 - Photos with wrong GPS, such as phone photos taken indoors, no longer stop the alignment. When the photos do not fit their GPS, Aertak says so and aligns them again without it; the model then has no coordinates and no real size. A GPS position of exactly 0, 0 counts as none.
+- On slower Macs, macOS could stop the photo matching because it kept the graphics chip busy for too long. Aertak now gives it smaller pieces of work there.
+
+**Known problem**
+- On a Mac, training a large project or opening some models made from videos can still stop with "Insufficient Memory" (#34). The fix is being tested.
 
 ## 0.4.0
 
