@@ -389,19 +389,18 @@ class SurveyEngine(threading.Thread):
         """The placed models from poses found from the matches alone: rotations averaged over the
         pairs and turned into the GPS frame, positions from GPS, then the refinement rounds."""
         gps = dict(zip(names, self._gps(names)))
-        got, rots, centres = self._step("mapping", lambda: self.adjuster.start_from_matches(names, gps))
-        looks = self._looks(got, centres)
-        self._step("refining", lambda: self.adjuster.refine(got, rots, centres, looks, sparse))
+        self.adjuster.align_from_matches(names, gps, lambda got, rots, centres: (rots, centres, self._looks(got, centres)),
+                                         sparse, self._step)
         return self._step("placing", lambda: self._place(sparse))
 
     def _align_local(self, names: list[str], sparse: Path):
         """Photos without GPS: poses from the matches alone, levelled, at a drone-like scale."""
-        got, rots, centres = self._step("mapping", lambda: self.adjuster.start_from_matches(names, None))
-        fit = A.level(centres, self._views(got, rots), LOCAL_SPACING)
-        centres = fit.apply(centres)
-        rots = rots @ fit.rotation.T
-        looks = centres[:, :2]
-        self._step("refining", lambda: self.adjuster.refine(got, rots, centres, looks, sparse))
+        def levelled(got, rots, centres):
+            fit = A.level(centres, self._views(got, rots), LOCAL_SPACING)
+            centres = fit.apply(centres)
+            return rots @ fit.rotation.T, centres, centres[:, :2]
+
+        self.adjuster.align_from_matches(names, None, levelled, sparse, self._step)
         return self._step("placing", lambda: self._place(sparse))
 
     def _views(self, names: list[str], rotations: np.ndarray) -> np.ndarray:

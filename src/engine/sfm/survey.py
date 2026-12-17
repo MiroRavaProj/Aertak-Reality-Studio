@@ -31,11 +31,16 @@ MIN_PHOTOS = 8
 FULL_LENS_PHOTOS = 20
 RATIONAL_TERMS = 9
 MAX_CENTRE_SHIFT = 0.1
+MAX_STRETCH = 0.03  # between the two focal lengths; those of sound alignments differ by less than 0.01
 OVERLAP = 0.3
 
 
 class Stopped(RuntimeError):
     """The aligner was asked to stop."""
+
+
+class LensError(RuntimeError):
+    """The adjustment ended in a lens that cannot be."""
 
 
 def say(message: str) -> None:
@@ -105,17 +110,22 @@ class Survey:
         self.pairs = [(i, j, np.stack([new[i][m[:, 0]], new[j][m[:, 1]]], 1)) for i, j, m in self.pairs]
         self.kp = [k[u] for k, u in zip(self.kp, used)]
         self.faces = [None if f is None else f[u] for f, u in zip(self.faces, used)]
-        self.focals = self._find_focals(np.array([bool(cams[c][3]) for c in ids]))
+        self.unrecorded = np.array([not cams[c][3] and not cams[c][4] for c in ids])  # cameras of unknown focal length
+        self.focals = self._find_focals(job.get("focal"))
         self._tracks()
 
-    def _find_focals(self, known: np.ndarray) -> list[tuple[float, float]]:
-        """Set the focal length of the cameras that do not record it from the matches; (guess, found)
-        of those it was found for."""
+    def _find_focals(self, given: float | None) -> list[tuple[float, float]]:
+        """Set the focal length of the cameras that do not record it, from the matches or to the ``given``
+        one (image widths); (guess, found) of those it was found for."""
         from engine.sfm.focal import estimate
         out = []
-        for c in np.flatnonzero(~known):
+        for c in np.flatnonzero(self.unrecorded):
             photos = self.cameras == c
-            f = estimate(self.kp, self.pairs, photos, self.params[c, 2:4], float(max(self.sizes[photos][0])))
+            width = float(max(self.sizes[photos][0]))
+            if given:
+                self.params[c, :2] = given * width
+                continue
+            f = estimate(self.kp, self.pairs, photos, self.params[c, 2:4], width)
             if f is not None:
                 out.append((float(self.params[c, 0]), f))
                 self.params[c, :2] = f
@@ -280,6 +290,13 @@ class Adjuster(Protocol):
         ...
 
 
+def _lenses(params: np.ndarray, sizes: np.ndarray, which: np.ndarray) -> np.ndarray:
+    """(n, 2) of the cameras ``which``: the focal length in image widths, and how far its two values
+    differ, which is much where the adjustment began from a wrong one."""
+    f = params[which, :2]
+    return np.column_stack([f.mean(1) / sizes[which].max(1), np.abs(f[:, 0] / f[:, 1] - 1)])
+
+
 def run_group(sv: Survey, photos: np.ndarray, gpu: Adjuster, job: dict,
               say: Callable[[str], None] = say) -> dict:
     rot, pos = sv.rot.copy(), sv.pos.copy()
@@ -292,12 +309,14 @@ def run_group(sv: Survey, photos: np.ndarray, gpu: Adjuster, job: dict,
     free = f" ({gpu.free_gb:.1f} GB of GPU memory free)" if gpu.free_gb > 0 else ""
     say(f"adjusting {len(photos):,} photos together on {share * 100:.0f}% of the feature tracks{free}")
     t = time.time()
+    simpler = False
     try:
         r, p, k, used, seen, err = gpu.adjust(sv, photos, rot, pos, sv.params, [(ROUGH, False), (WHOLE, centre)], share)
     except RuntimeError as error:
         if not centre or isinstance(error, (NotImplementedError, Stopped)):
             raise
         say(f"adjusting again with a simpler lens model ({error})")
+        simpler = True
         r, p, k, used, seen, err = gpu.adjust(sv, photos, rot, pos, sv.params, [(ROUGH, False), (WHOLE, False)], share)
     peak = f", {gpu.peak_gb():.1f} GB of GPU memory used" if gpu.peak_gb() > 0 else ""
     by = getattr(gpu, "solved_by", "")
@@ -333,4 +352,5 @@ def run_group(sv: Survey, photos: np.ndarray, gpu: Adjuster, job: dict,
     say(f"{len(xyz):,} points from {obs:,} observations, {err:.2f} px, {time.time() - t:.0f} s")
     sizes = np.array([sv.sizes[np.flatnonzero(sv.cameras == c)[0]][::-1] for c in which])
     return dict(names=np.array([sv.names[i] for i in photos]), rotations=rot[photos], centres=pos[photos],
-                camera=cams, params=full[which], cubes=sv.cubes[which], sizes=sizes, points=xyz, colours=rgb, error=err)
+                camera=cams, params=full[which], lenses=_lenses(full[which], sizes, sv.unrecorded[which]),
+                simpler=simpler, cubes=sv.cubes[which], sizes=sizes, points=xyz, colours=rgb, error=err)

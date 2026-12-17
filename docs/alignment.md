@@ -51,8 +51,14 @@ onto the GPS there is. Photos that also know their gimbal angles still start fro
 others take their start from the matches. At the end the model is fitted to the GPS of those that have it.
 
 Relative poses need the focal length. Where EXIF lacks it (video frames), it is the length at which
-most pairs' fundamental matrices make valid essential matrices; when they do not single one out
-(flat ground seen straight down), 1.2 image widths. Parts placed apart are joined only when at least
+the matches of all pairs fit a relative pose best, in pixels. It counts only when random halves of the
+photos agree on it, and not below 0.35 image widths (wider than 110 degrees); else the start is 1.2 image
+widths. The adjusted lens must then confirm it: one far from what the matches told, with two focal
+lengths more than 3% apart, or reached only with a simpler lens model, is checked by aligning again from 1.2
+and 0.7 image widths. Two starts that end in the same lens settle it, and else the log says that the focal
+length is uncertain. A flat strip flown straight can fit almost any lens, also twice the same wrong one: the
+log says that the matches hardly tell it. Photos that record their focal length are aligned once, as
+before. Parts placed apart are joined only when at least
 a fifth of the pairs between them agree.
 
 ## 360° panoramas

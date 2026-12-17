@@ -122,10 +122,10 @@ class SlangAdjuster:
             r, k = s.rotations.copy(), s.params.copy()
             p = -np.einsum("nji,nj->ni", s.rotations, s.translations)
             if not all(np.isfinite(v).all() for v in (r, p, k)) or bogus_images(tracks).any():
-                raise RuntimeError("the adjustment diverged")
+                raise S.LensError("the adjustment diverged")
             size = sv.sizes[photos][np.unique(cams, return_index=True)[1]][:, ::-1]
             if (np.abs(k[:, 2:4] / size - 0.5) > S.MAX_CENTRE_SHIFT).any():
-                raise RuntimeError("the lens came out unrealistic")
+                raise S.LensError("the lens came out unrealistic")
         point_of = tracks.read_point_of()
         seen = np.bincount(tracks.image_of[point_of >= 0], minlength=len(photos))
         return r, p, k, used, seen, self.error_of(tracks)

@@ -2,6 +2,11 @@
 
 Each release's section here is the top of its release page on GitHub.
 
+## Unreleased
+
+**Fixed**
+- Videos, and photos that do not record their focal length, no longer start from a wrong one that bends the model (#34). It is now found reliably from the photos, the lens is checked at the end, and the alignment tries again by itself when it is not realistic. When the photos cannot tell the focal length, the log says so.
+
 ## 0.4.0
 
 **New**
