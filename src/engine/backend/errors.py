@@ -17,13 +17,6 @@ def out_of_memory(error: BaseException | str) -> bool:
     return any(text in str(e).lower() for e in _chain(error) for text in _OUT_OF_MEMORY)
 
 
-def release(error: BaseException) -> None:
-    """Let go of what the failed call held, such as its buffers: an error keeps it alive. Call it once the
-    error is reported, as its traceback is lost."""
-    for e in _chain(error):
-        e.__traceback__ = None
-
-
 def _chain(error) -> list:
     """``error`` and the errors behind it."""
     out = []

@@ -89,20 +89,6 @@ def test_one_file_adds_a_tool(lib, tmp_path):
     assert "hello from the dummy" in lib.log(project, "chunk-1", run["alignment"])["text"]
 
 
-def test_a_finished_alignment_shows_on_the_card(lib, tmp_path):
-    from aertak.studio.ui import state_text
-    project = ready(lib, tmp_path)
-    assert state_text(lib.brief(project)) == "Not processed"
-    run = run_dummy(lib, project)
-    until(lambda: run["state"] == "done")
-    assert state_text(lib.brief(project)) == "Done"
-    brief = lib.brief(project) | {"state": "failed", "run": {"steps": [
-        {"step": "align", "title": "Align", "state": "done"}, {"step": "train", "title": "Train", "state": "failed"}]}}
-    assert state_text(brief) == "Aligned. Train: failed"
-    lib.queue.forget(run["id"])
-    assert state_text(lib.brief(project)) == "Aligned"
-
-
 def test_stop_then_resume(lib, tmp_path):
     project = ready(lib, tmp_path)
     run = run_dummy(lib, project, turns=30)

@@ -103,3 +103,26 @@ def test_tiles_shrink_with_the_video_memory(tmp_path, monkeypatch, gib, most):
     assert again == tiles and len(calls) == 1
     result |= {"tiles": [t.to_json() for t in tiles], "tiling": info}
     assert (G._tiles(job, result, trainer)[0] == tiles) and json.dumps(info)
+
+
+@pytest.mark.parametrize("before, after", [(24, 7.2), (7.2, 24), (7.2, 3)])
+def test_finished_tiles_count_when_the_free_memory_changed(tmp_path, before, after):
+    """On a Mac the other programs change what a training can use, also between stopping and continuing."""
+    model = _model(_grid(24), [(0, 0, -1)] * 576)
+    io.write_model(model, tmp_path / "scene" / "sparse" / "0")
+    (tmp_path / "scene" / "images").mkdir()
+    tiles, info = T.plan(tmp_path / "scene", tmp_path / "aligned", T.TILE_PHOTOS, None, T.MOST_AROUND)
+    result = {"scene": str(tmp_path / "scene"), "registered": 576, "points": 14400, "height": 20.0,
+              "tiles": [t.to_json() for t in tiles], "tiling": info}
+    job = SimpleNamespace(temp=tmp_path, region=None, get=lambda key: None, log=lambda _m: None, progress=lambda *a: None)
+
+    def planned(gib):
+        room = int(gib * 1024**3)
+        return G._tiles(job, result, SimpleNamespace(
+            memory=lambda: (room, int(0.9 * room)), needs=lambda photos, points: photos * 18_000_000))[0]
+    first = planned(before)
+    assert len(first) > 1
+    (tmp_path / "tile_1.ply").touch()
+    assert planned(after) == first
+    (tmp_path / "tile_1.ply").unlink()
+    assert planned(after) != first

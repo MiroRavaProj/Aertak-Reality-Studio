@@ -5,10 +5,10 @@ Each release's section here is the top of its release page on GitHub.
 ## Unreleased
 
 **Fixed**
-- On a Mac, Studio no longer closes by itself when the graphics memory runs out, such as when a finished project is opened (#34). It stays open, says so in plain words and draws with less memory. An alignment or a training that runs out of memory stops with a message. Continuing a training keeps the tiles that were finished and starts the unfinished one again.
-- On a Mac, a training or an alignment plans only with the memory that macOS and the other programs leave, and keeps some free for them. Before, it planned with nearly all of it and could run out in the middle (#34).
+- On a Mac, Studio no longer closes by itself when the graphics memory runs out, such as when a finished project is opened (#34). It stays open and says so in plain words; open the project again once more memory is free. An alignment or a training that runs out of memory stops with a message. Continuing a training keeps the tiles that were finished and starts the unfinished one again.
+- On a Mac, a training or an alignment takes into account how much memory macOS and the other programs leave. Before, it planned with nearly all of it and could run out in the middle (#34). It still plans with at least half of what Metal recommends, also when less is free, so close large programs first.
+- A training on a small graphics card that is continued keeps its finished tiles, also when more or less memory is free than before.
 - A project whose model could not be loaded keeps it: before, the project could be saved without its model.
-- The project card and the **Objects** list say when an alignment is done, also when a later step failed.
 
 ## 0.4.0
 

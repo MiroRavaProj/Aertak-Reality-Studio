@@ -18,9 +18,8 @@ from engine.backend.errors import NOT_SHOWN, out_of_memory
 from engine.backend.memory import buffers
 from engine.data.dataset import simple_camera
 from engine.frontend.viewer.session import MODE_HUB, Session
-from engine.frontend.viewer.viewer import MAX_FRAME_FAILURES, FrameFailures, Viewer
+from engine.frontend.viewer.viewer import Viewer
 from engine.frontend.viewer.viewer_control import ViewerSession
-from engine.sfm import survey
 
 METAL = ("m_device->rhi_device()->waitForFences(...) failed with error: -2147024882 (SLANG_E_OUT_OF_MEMORY)\n\n"
          "RHI messages:\nlayer: Metal command buffer error: Insufficient Memory "
@@ -45,25 +44,6 @@ def test_the_message_names_the_mac(monkeypatch):
     assert work.in_words(RuntimeError(METAL)) == "The Mac ran out of memory. Close other programs, then continue."
 
 
-def test_the_viewer_never_gives_up_for_lack_of_memory():
-    now = [0.0]
-    failures = FrameFailures(lambda: now[0])
-    told = []
-    for _ in range(1000):
-        told.append(failures.add(RuntimeError(METAL)))
-        now[0] += 0.1
-    assert set(told) == {FrameFailures.REPORT_MEMORY, FrameFailures.QUIET}
-    assert told.count(FrameFailures.REPORT_MEMORY) == 2
-
-
-def test_the_viewer_still_stops_after_other_failures_in_a_row():
-    failures, error = FrameFailures(), RuntimeError("VK_ERROR_DEVICE_LOST")
-    for _ in range(MAX_FRAME_FAILURES - 1):
-        assert failures.add(error) == FrameFailures.REPORT
-    failures.clear()
-    assert [failures.add(error) for _ in range(MAX_FRAME_FAILURES)][-1] == FrameFailures.STOP
-
-
 def _fail(*_args):
     raise RuntimeError(METAL)
 
@@ -84,30 +64,6 @@ def test_work_lost_in_the_viewer_stops_the_training():
     assert out_of_memory(stopped.value)
     viewer.clear_stop_request()      # the next run starts afresh
     session.checkpoint()
-
-
-def test_the_alignment_does_not_try_a_simpler_lens_for_lack_of_memory():
-    tries = []
-
-    class Adjuster:
-        free_gb = 0.0
-
-        def observations(self):
-            return 10**6
-
-        def photos(self):
-            return 1000
-
-        def adjust(self, *_args, **_kwargs):
-            tries.append(1)
-            _fail()
-
-    n = survey.FULL_LENS_PHOTOS
-    sv = SimpleNamespace(rot=np.zeros((n, 3, 3)), pos=np.zeros((n, 3)), cameras=np.zeros(n, int),
-                         cubes=np.zeros(1, bool), params=np.zeros((1, 8)), observations=lambda _photos: 1000)
-    with pytest.raises(RuntimeError, match="SLANG_E_OUT_OF_MEMORY"):
-        survey.run_group(sv, np.arange(n), Adjuster(), {"chunk_photos": 1000}, lambda _text: None)
-    assert len(tries) == 1
 
 
 # Loading a scene or a model: what was lost is only known at the end.
@@ -175,26 +131,20 @@ def test_the_viewer_survives_buffers_that_could_not_be_made(gpu_device, monkeypa
     _loads_again(viewer, 100)
 
 
-def test_a_refused_frame_is_drawn_with_less(gpu_device):
-    # Splats larger than the picture fill the sort buffer, however few they are.
-    viewer = Viewer(gpu_device, width=256, height=256, max_splats=20_000, max_sort_pairs=4_000_000)
-    scene = _points(20_000)
-    scene["log_scales"][:] = 1.0
-    viewer.show_model(scene)
-    camera = simple_camera(256, 256, eye=(0.0, 0.0, -5.0), target=(0.0, 0.0, 0.0))
-    for expected in (2_000_000, 1_000_000, 1_000_000):
-        viewer._draw_with_less()
-        assert viewer._pipeline.max_sort_pairs == expected
-        assert viewer.render_image(camera, 256, 256).max() > 0.1
-        assert viewer._pipeline.max_sort_pairs == expected     # it does not grow back
-        assert viewer._pair_fraction < 1.0
-    viewer.show_model(_points(100))
-    assert viewer._pair_ceiling is None
+def test_a_refused_frame_stops_drawing_the_model_and_says_it_once(gpu_device, capsys):
+    viewer = Viewer(gpu_device, width=64, height=64, max_splats=64, state=Session(MODE_HUB))
+    _loads_again(viewer, 20)
+    for _ in range(3):
+        viewer._stop_drawing(RuntimeError(METAL))
+    assert not viewer._has_data and out_of_memory(viewer.load_failure)
+    assert [n.text for n in viewer.state.snapshot().notices] == [NOT_SHOWN]
+    assert capsys.readouterr().out.count("a frame refused for lack of memory: 20 splats") == 1
+    _loads_again(viewer, 20)
 
 
 def test_a_model_with_many_huge_splats_is_drawn_within_bounds(gpu_device, monkeypatch):
     """The splat sizes of the model in issue 34, seen from close by: they asked for hundreds of millions
-    of sort pairs. The buffer stops at its share of the memory, also after a refusal, and it draws."""
+    of sort pairs. The buffer stops at its share of the memory, and it draws."""
     n, rng = 150_000, np.random.default_rng(0)
     size = np.exp(np.interp(rng.random(n), [0, 0.5, 0.9, 0.99, 0.999, 1],
                             np.log([0.05, 0.626, 3.7, 15.1, 38.4, 663.0])))
@@ -218,33 +168,34 @@ def test_a_model_with_many_huge_splats_is_drawn_within_bounds(gpu_device, monkey
         raise AssertionError("it never stops drawing again")
     assert frames() > 0 and viewer._pipeline.max_sort_pairs == 4_000_000
     assert viewer._pair_fraction < 1.0 and viewer._pipeline.read_output_image()[..., :3].max() > 0.1
-    viewer._draw_with_less()
-    frames()
-    assert viewer._pipeline.max_sort_pairs == 2_000_000
-    assert viewer._pipeline.read_output_image()[..., :3].max() > 0.1
 
 
-def test_each_refusal_asks_for_less_than_the_last(gpu_device, monkeypatch):
-    viewer = Viewer(gpu_device, width=64, height=64, max_splats=64, max_sort_pairs=8_000_000)
-    _loads_again(viewer, 20)
-    asked = []
-
-    def refuse(_width, _height, pairs):
-        asked.append(pairs)
-        _fail()
-    monkeypatch.setattr(viewer, "_reallocate_keeping_splats", refuse)
-    for _ in range(4):
-        viewer._draw_with_less()
-    assert asked == [4_000_000, 2_000_000, 1_000_000, 1_000_000]
-
-
-def test_growing_the_sort_buffer_is_not_tried_after_every_frame(gpu_device, monkeypatch):
+def test_a_refused_larger_sort_buffer_is_not_lost_work(gpu_device, monkeypatch, capsys):
+    """The old one goes on with the most visible splats, and a training that shares the card is not stopped."""
     viewer = Viewer(gpu_device, width=64, height=64, max_splats=64, max_sort_pairs=256)
     _loads_again(viewer, 20)
-    monkeypatch.setattr(viewer, "_reallocate_keeping_splats", _fail)
+    viewer._lod_ready = True
+    allocate = buffers.allocate_viewer
+    stats = viewer._pipeline.buffers.sort.stats.storage
+    stats.copy_from_numpy(np.array([900, 1], np.uint32))
+    with monkeypatch.context() as short:
+        short.setattr(buffers, "allocate_viewer",
+                      lambda device, **sizes: _fail() if device else allocate(device, **sizes))
+        assert viewer._check_sort_overflow()
+    assert viewer.gpu_failure is None and viewer._has_data
+    assert viewer._pipeline.max_sort_pairs == 256 and viewer._pair_fraction < 1.0
+    assert "sort pairs, 64x64" in capsys.readouterr().out
+    assert np.allclose(viewer._read_means(), _points(20)["means"])
+
+
+def test_counters_that_cannot_be_read_are_lost_work(gpu_device, monkeypatch):
+    viewer = Viewer(gpu_device, width=64, height=64, max_splats=64)
+    _loads_again(viewer, 20)
+    lost = SimpleNamespace(storage=SimpleNamespace(to_numpy=_fail))
+    monkeypatch.setattr(viewer._pipeline, "buffers", SimpleNamespace(sort=SimpleNamespace(stats=lost)))
     with pytest.raises(RuntimeError):
-        viewer._grow_pairs(1000, 900)
-    assert viewer._pair_cap() == 256
+        viewer._check_sort_overflow()
+    assert out_of_memory(viewer.gpu_failure) and viewer.gpu_failure.__traceback__ is None
 
 
 def test_studio_says_it_once_and_a_click_tries_again(tmp_path):

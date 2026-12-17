@@ -145,7 +145,7 @@ function showProjects() {
         el("strong", {}, p.name),
         el("div", { class: "dim" }, `${p.photos} photos, ${p.models} model${p.models === 1 ? "" : "s"}`),
         el("div", { class: "row spread" },
-          el("span", { class: "state-" + p.state }, step ? `${step.title} ${Math.round(step.fraction * 100)}%` : p.state === "new" && p.aligned ? "Aligned" : WORDS[p.state] || p.state),
+          el("span", { class: "state-" + p.state }, step ? `${step.title} ${Math.round(step.fraction * 100)}%` : WORDS[p.state] || p.state),
           p.seconds ? el("span", { class: "dim num" }, clock(p.seconds)) : null),
         live ? bar(overall(run)) : "");
     }

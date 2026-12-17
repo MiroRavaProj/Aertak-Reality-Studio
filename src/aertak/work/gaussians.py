@@ -222,19 +222,26 @@ def _tiles(job: Job, result: dict, trainer: Trainer) -> tuple[list, dict]:
     had = tiles_of(result), result.get("tiling") or {}
     memory, count = trainer.memory(), int(result.get("tile_load", result["registered"]))
     small = memory is not None and memory[0] <= SMALL_GPU and count >= 2 * T.LEAST_PHOTOS
-    if not small and (count <= T.TILE_PHOTOS or had[1].get("by") == T.BY):
-        return had
 
     def fits(tiles: list, room: float) -> bool:
         return not small or max(trainer.needs(t.photos, t.points) for t in tiles) <= room * memory[1]
 
     folder, region = job.temp / "tiles", job.region
     saved, same = folder / "plan.json", [result["scene"], count, result.get("points"), job.get("region"), T.BY, small]
-    with contextlib.suppress(OSError, ValueError, KeyError):  # Started before: its finished tiles still count.
-        plan = json.loads(saved.read_text(encoding="utf-8"))
+
+    def keep(tiles: list, info: dict) -> tuple[list, dict]:
+        folder.mkdir(parents=True, exist_ok=True)
+        saved.write_text(json.dumps({"of": same, "tiles": [t.to_json() for t in tiles], "tiling": info}), encoding="utf-8")
+        return tiles, info
+
+    with contextlib.suppress(OSError, ValueError, KeyError):  # Started before: its finished tiles still count,
+        plan = json.loads(saved.read_text(encoding="utf-8"))  # also when the free memory has changed since.
         tiles = [T.Tile.from_json(t) for t in plan["tiles"]]
-        if plan["of"] == same and fits(tiles, 1.0):
+        if plan["of"][:-1] == same[:-1] and (any(job.temp.glob("tile_*.ply"))
+                                             or plan["of"] == same and fits(tiles, 1.0)):
             return tiles, plan["tiling"]
+    if not small and (count <= T.TILE_PHOTOS or had[1].get("by") == T.BY):
+        return keep(*had)
     job.progress(0.0, "dividing the survey into tiles")
     area = region and region.grown(_margin(result)).covers
     cap = max(T.LEAST_PHOTOS, int(T.TILE_PHOTOS * min(1.0, memory[1] / SMALL_GPU))) if small else T.TILE_PHOTOS
@@ -252,12 +259,11 @@ def _tiles(job: Job, result: dict, trainer: Trainer) -> tuple[list, dict]:
                 break
         else:
             tiles, info = divided(cap)  # The trainer then holds fewer splats than the quality may want.
-    saved.write_text(json.dumps({"of": same, "tiles": [t.to_json() for t in tiles], "tiling": info}), encoding="utf-8")
     room = f"{memory[1] / 1024**3:.1f} GB of video memory: " if small else ""
     job.log(f"[tiles] {room}{len(tiles)} tiles of at most "
             f"{max(t.core for t in tiles)} photos, and those around that show them: "
             + ", ".join(f"{t.core}+{t.photos - t.core}" for t in tiles))
-    return tiles, info
+    return keep(tiles, info)
 
 
 def _parts(job: Job, jobs: list, keep, train) -> list[tuple[int, dict]]:
