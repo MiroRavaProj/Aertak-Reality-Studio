@@ -30,6 +30,7 @@ import slangpy as spy
 from engine.backend.compute.device import SHADERS_DIR
 from engine.backend.compute.gpu import GpuRuntime
 from engine.backend.compute.kernels import KernelLibrary
+from engine.backend.errors import out_of_memory
 from engine.backend.render.pipeline import TrainingPipeline, default_sort_pairs
 from engine.config.config import AppearanceConfig, RasterConfig
 from engine.frontend.reporting.error_log import report_exception
@@ -340,6 +341,9 @@ def _recent_projects() -> list[str]:
 
 
 class Viewer:
+    # Work on the device was lost for lack of memory, perhaps a training's: see ViewerSession.
+    gpu_failure: Exception | None = None
+
     def __init__(self, device: spy.Device, width: int = 960, height: int = 540,
                  max_splats: int = 500_000, fovy: float = 45.0,
                  hot_reload: bool = False, max_sort_pairs: int | None = None,
@@ -379,6 +383,7 @@ class Viewer:
 
         self.gpu_lock = gpu_lock if gpu_lock is not None else contextlib.nullcontext()
         self.runtime = GpuRuntime(device, self.gpu_lock)
+        self.runtime.on_failure = self._note_gpu_failure
         self._ui_thread_id: int | None = None
         self._started = threading.Event()
         self._exited = threading.Event()
@@ -1068,6 +1073,7 @@ class Viewer:
     def clear_stop_request(self) -> None:
         self._stop_training.clear()
         self._pause_event.clear()
+        self.gpu_failure = None
 
     def wait_while_paused(self, poll: float = 0.05) -> None:
         if not self._pause_event.is_set():
@@ -1148,6 +1154,10 @@ class Viewer:
     def stop(self) -> None:
         self._closed_by_user.set()
         self._stop_event.set()
+
+    def _note_gpu_failure(self, error: Exception) -> None:
+        if out_of_memory(error):
+            self.gpu_failure = error
 
     def _report_error(self, context: str, error: Exception) -> None:
         signature = (context, type(error), str(error))
@@ -1806,6 +1816,7 @@ class Viewer:
                     try:
                         self._check_sort_overflow()
                     except Exception as exc:
+                        self._note_gpu_failure(exc)
                         print(f"[Viewer] sort-buffer check failed: {exc}")
                 if self._grab.is_set():
                     self._grab.clear()
@@ -1865,7 +1876,7 @@ class Viewer:
             on_reload=self.invalidate_scene) if self.hot_reload else None
         last_time = time.perf_counter()
         busy_last = 0.0
-        failures = 0
+        failures = FrameFailures()
 
         def _reset_surface(surface, w, h, fmt) -> None:
             with self.runtime.queue_scope():
@@ -1886,6 +1897,24 @@ class Viewer:
                 print(f"[Viewer] surface reset after a failed frame failed: {error}")
                 self.invalidate_scene()
 
+        def frame_failed(error: Exception) -> bool:
+            """Report it and get ready for the next frame; True if the viewer must stop."""
+            what = failures.add(error)
+            if what == FrameFailures.STOP:
+                self._report_error("frame failed; viewer stopped", error)
+                self._stop_event.set()
+                return True
+            if what == FrameFailures.REPORT_MEMORY:
+                report_exception("[Viewer] frame failed for lack of memory; still trying", error)
+                self.state.notify("Too little memory is free to draw. Close other programs. If the model then looks "
+                                  "wrong, open it again.", ERROR)
+            elif what == FrameFailures.REPORT:
+                self._report_error("frame failed; recovering", error)
+            _recover_frame(surface, surf_w, surf_h, present_format, ui)
+            if out_of_memory(error):
+                self._stop_event.wait(FrameFailures.MEMORY_RETRY_S)
+            return False
+
         try:
             while not window.should_close() and not self._stop_event.is_set():
                 self._run_main_thread_calls()
@@ -1897,6 +1926,8 @@ class Viewer:
                             busy_frame(now - busy_last)
                         except Exception as error:  # noqa: BLE001 - a spinner must never stop the viewer
                             print(f"[Viewer] busy frame skipped: {error}")
+                            if out_of_memory(error):
+                                now += FrameFailures.MEMORY_RETRY_S
                             try:
                                 from imgui_bundle import imgui
                                 imgui.render()
@@ -1906,10 +1937,14 @@ class Viewer:
                     time.sleep(0.01)
                     last_time = time.perf_counter()
                     continue
-                if watcher:
-                    watcher.poll()
-
-                _reconfigure(window.width, window.height)
+                try:
+                    if watcher:
+                        watcher.poll()
+                    _reconfigure(window.width, window.height)
+                except Exception as e:
+                    if frame_failed(e):
+                        break
+                    continue
 
                 now = time.perf_counter()
                 dt = min(now - last_time, 0.1)
@@ -1953,15 +1988,10 @@ class Viewer:
                         self._choose_sky.clear()
                         self._pick_sky()
                     self._last_error = None
-                    failures = 0
+                    failures.clear()
                 except Exception as e:
-                    failures += 1
-                    if failures >= MAX_FRAME_FAILURES:
-                        self._report_error("frame failed; viewer stopped", e)
-                        self._stop_event.set()
+                    if frame_failed(e):
                         break
-                    self._report_error("frame failed; recovering", e)
-                    _recover_frame(surface, surf_w, surf_h, present_format, ui)
 
                 interval = self._training_frame_interval()
                 if interval:
@@ -2003,6 +2033,34 @@ class Viewer:
         elif (command == "save_project" and self._hub and not snap.training_live
               and (snap.has_dataset or snap.has_result)):
             self.state.request("save_project")
+
+
+class FrameFailures:
+    """What to do after a failed frame. The viewer gives up after ``MAX_FRAME_FAILURES`` in a row,
+    but never for lack of memory: other programs can use it up, and give it back."""
+
+    REPORT, REPORT_MEMORY, QUIET, STOP = "report", "report memory", "quiet", "stop"
+    MEMORY_RETRY_S = 0.5
+    MEMORY_REPORT_S = 60.0     # frames can fail now and then for long: say so once a minute
+
+    def __init__(self, clock=time.monotonic) -> None:
+        self._clock = clock
+        self._count = 0
+        self._told_at: float | None = None
+
+    def add(self, error: Exception) -> str:
+        if not out_of_memory(error):
+            self._count += 1
+            return self.STOP if self._count >= MAX_FRAME_FAILURES else self.REPORT
+        now = self._clock()
+        if self._told_at is not None and now - self._told_at < self.MEMORY_REPORT_S:
+            return self.QUIET
+        self._told_at = now
+        return self.REPORT_MEMORY
+
+    def clear(self) -> None:
+        """A frame was drawn."""
+        self._count = 0
 
 
 class WindowImage:

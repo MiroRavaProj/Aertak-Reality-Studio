@@ -1215,6 +1215,7 @@ class TrainingLoop:
     def _record_current_timing(self) -> None:
         # Drain the GPU so the final timing includes all submitted work.
         self.runtime.pipeline.runtime.wait_for_idle()
+        self.runtime.viewer.raise_gpu_failure()
         self.post_iteration_clean_timing = time.time() - self.started_at
 
 

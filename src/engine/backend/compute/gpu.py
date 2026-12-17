@@ -114,6 +114,8 @@ class GpuRuntime:
                  gpu_lock: "contextlib.AbstractContextManager | None" = None) -> None:
         self.device = device
         self.gpu_lock = gpu_lock if gpu_lock is not None else contextlib.nullcontext()
+        # Told of every wait that failed. The failed work can be another runtime's on the same device.
+        self.on_failure: Callable[[Exception], None] | None = None
 
     def command_batch(self, label: str) -> CommandBatch:
         return CommandBatch(self.device.create_command_encoder(), label, runtime=self)
@@ -142,12 +144,22 @@ class GpuRuntime:
         the viewer and the trainer for the whole GPU wait.
         """
         submit_id = handle.submit_id if isinstance(handle, SubmitHandle) else handle
-        self.device.wait_for_submit(submit_id)
+        with self._failures_told():
+            self.device.wait_for_submit(submit_id)
 
     def wait_for_idle(self) -> None:
         """Queue-wide idle wait; a queue operation, so it takes the lock."""
-        with self.gpu_lock:
+        with self.gpu_lock, self._failures_told():
             self.device.wait_for_idle()
+
+    @contextlib.contextmanager
+    def _failures_told(self):
+        try:
+            yield
+        except Exception as error:
+            if self.on_failure is not None:
+                self.on_failure(error)
+            raise
 
     def queue_scope(self):
         """Lock scope for compound queue-adjacent operations (reload/reconfigure)."""

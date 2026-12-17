@@ -21,6 +21,7 @@ from typing import Callable, Protocol
 
 import numpy as np
 
+from engine.backend.errors import out_of_memory
 from engine.sfm import cube
 
 OBS_PER_PHOTO = 1100
@@ -295,7 +296,7 @@ def run_group(sv: Survey, photos: np.ndarray, gpu: Adjuster, job: dict,
     try:
         r, p, k, used, seen, err = gpu.adjust(sv, photos, rot, pos, sv.params, [(ROUGH, False), (WHOLE, centre)], share)
     except RuntimeError as error:
-        if not centre or isinstance(error, (NotImplementedError, Stopped)):
+        if not centre or isinstance(error, (NotImplementedError, Stopped)) or out_of_memory(error):
             raise
         say(f"adjusting again with a simpler lens model ({error})")
         r, p, k, used, seen, err = gpu.adjust(sv, photos, rot, pos, sv.params, [(ROUGH, False), (WHOLE, False)], share)

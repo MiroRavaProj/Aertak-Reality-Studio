@@ -108,6 +108,14 @@ The studio UI (imgui_bundle) requires two fixes to slangpy, saved in
 2. **Explicit `IMGUI_ENABLE_STB_TRUETYPE`** in `imgui_config.h` (since imgui 1.92 the
    stb loader is opt-in).
 
+## Too little memory
+
+A Mac's programs share one memory, so others can leave too little for Aertak, and Metal then refuses
+its work. `patches/slang-rhi-metal-command-errors.patch` turns that into a Python error; without it
+slang-rhi aborts the process. The wheel `aertak.3` above does not have it yet: it comes with `aertak.4`.
+The Studio window waits and draws again, and an alignment or a training stops with a message.
+`tests/test_out_of_memory.py` pretends such a failure with `AERTAK_TEST_METAL_FAILURE=1`.
+
 ### Developer note: rebuilding slangpy from source
 
 Only needed to change slangpy itself — the wheel is the supported install. The exact
@@ -120,7 +128,7 @@ git submodule update --init --recursive   # ESSENTIAL: the `data` submodule
 git lfs install && git lfs pull           # holds the fonts via Git LFS!
 cd data && git lfs pull && cd ..
 git apply /path/to/patches/slangpy-metal-imgui-fixes.patch /path/to/patches/slangpy-metal-runtime-compile.patch
-git -C external/slang-rhi apply /path/to/patches/slang-rhi-metal-runtime-compile.patch
+git -C external/slang-rhi apply /path/to/patches/slang-rhi-metal-runtime-compile.patch /path/to/patches/slang-rhi-metal-command-errors.patch
 cmake --preset macos-arm64-clang
 cmake --build --preset macos-arm64-clang-release
 cp build/macos-arm64-clang/Release/libsgl.dylib .venv/lib/python3.13/site-packages/slangpy/

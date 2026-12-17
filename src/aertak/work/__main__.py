@@ -7,13 +7,16 @@ import traceback
 from pathlib import Path
 
 from aertak.work.job import Job, Stopped
+from engine.backend.errors import out_of_memory
 
 
 def in_words(error: BaseException) -> str:
     """What to tell the user; the log has the error itself."""
     text = str(error)
     low = text.lower()
-    if any(w in low for w in ("out_of_device_memory", "out of device memory", "e_outofmemory", "0x8007000e")):
+    if out_of_memory(text):
+        if sys.platform == "darwin":       # its graphics card has no memory of its own
+            return "The Mac ran out of memory. Close other programs, then continue."
         return ("The graphics card ran out of memory. Close other programs that use it, and untick \"Show the "
                 "model while it trains\", then continue.")
     if isinstance(error, MemoryError) or "unable to allocate" in low:
