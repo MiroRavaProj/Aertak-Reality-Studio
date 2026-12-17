@@ -142,6 +142,21 @@ def test_a_refused_frame_stops_drawing_the_model_and_says_it_once(gpu_device, ca
     _loads_again(viewer, 20)
 
 
+def test_a_refused_frame_lets_go_of_the_memory_it_had(gpu_device):
+    """A model opened after the refusal, however small, got the buffers of the large one."""
+    viewer = Viewer(gpu_device, width=64, height=64, max_splats=64, state=Session(MODE_HUB))
+    _loads_again(viewer, 20)
+    first = viewer._pipeline.max_sort_pairs
+    viewer._grow_pairs(40 * first, 30 * first)
+    assert viewer._pipeline.max_sort_pairs == 40 * first
+    viewer._stop_drawing(RuntimeError(METAL))
+    assert viewer._pipeline.buffers is None
+    camera = simple_camera(64, 64, eye=(0.0, 0.0, -5.0), target=(0.0, 0.0, 0.0))
+    assert viewer.render_image(camera, 64, 64) is None
+    _loads_again(viewer, 20)
+    assert viewer._pipeline.max_sort_pairs == first
+
+
 def test_a_model_with_many_huge_splats_is_drawn_within_bounds(gpu_device, monkeypatch):
     """The splat sizes of the model in issue 34, seen from close by: they asked for hundreds of millions
     of sort pairs. The buffer stops at its share of the memory, and it draws."""

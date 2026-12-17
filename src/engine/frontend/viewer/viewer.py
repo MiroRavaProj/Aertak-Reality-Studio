@@ -402,7 +402,7 @@ class Viewer:
         self._grab = threading.Event()
 
         self._render_lock = threading.RLock()
-        self._explicit_sort_pairs = max_sort_pairs
+        self._explicit_sort_pairs = self._first_sort_pairs = max_sort_pairs
         self._mip_enabled = mip_enabled
         self._mip_kernel_size = mip_kernel_size
         self._slang_session = device.slang_session
@@ -610,12 +610,18 @@ class Viewer:
               f"{self._pipeline.max_sort_pairs:,} sort pairs, {self.width}x{self.height}{memory}")
 
     def _stop_drawing(self, error: Exception) -> None:
-        """A frame was refused for lack of memory: show no model until one is opened again."""
+        """A frame was refused for lack of memory: show no model until one is opened again. Its buffers go
+        too, at their first size, or a smaller model opened next would be refused as well."""
         with self._render_lock:
             if not self._has_data:
                 return
             self._log_refused("a frame")
             self._has_data, self._splat_count = False, 0
+            with self.runtime.queue_scope(), contextlib.suppress(Exception):     # it may tell the failure again
+                self.runtime.wait_for_idle()
+            pipeline = self._pipeline     # the next load allocates them again (_loading)
+            pipeline.buffers = pipeline.scan = pipeline.sort = pipeline.primitives = pipeline.rasterizer = None
+            self._explicit_sort_pairs = self._first_sort_pairs
             told, self.load_failure = self.load_failure is not None, RuntimeError(str(error))
         if not told:
             self.state.notify(NOT_SHOWN, ERROR)
