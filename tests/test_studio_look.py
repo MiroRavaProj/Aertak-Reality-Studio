@@ -203,6 +203,23 @@ def test_the_shortcuts(gpu_device, monkeypatch, system) -> None:
     assert ui.text_size == 1.0
 
 
+@pytest.mark.parametrize("plus, minus, held, by", (
+    (0xBB, 0x36, {0x36}, -1),               # France: "-" is on the 6
+    (0xBB, 0x36, {0xBB}, 1),
+    (0x131, 0xBD, {0x10, 0x31}, 1),         # Switzerland: "+" is Shift and 1 ...
+    (0x131, 0xBD, {0x31}, None),            # ... and 1 alone is not
+    (0xBB, 0xBD, {0x41}, None),
+    (0xFFFF, 0xFFFF, set(), None),          # a layout without these signs
+))
+def test_the_signs_are_found_on_other_keyboards(monkeypatch, plus, minus, held, by) -> None:
+    import ctypes
+    user32 = SimpleNamespace(GetKeyState=lambda key: -0x8000 if key in held else 0,
+                             VkKeyScanW=lambda sign: {"+": plus, "-": minus}[chr(sign)])
+    monkeypatch.setattr(studio.sys, "platform", "win32")
+    monkeypatch.setattr(ctypes, "windll", SimpleNamespace(user32=user32), raising=False)
+    assert studio._layout_key() == by
+
+
 def test_both_are_remembered_and_taken_over_at_the_start(gpu_device) -> None:
     ui = _window(gpu_device)
     ui.set_look(size=1.5)
@@ -253,7 +270,8 @@ def test_the_theme_of_the_system(gpu_device, monkeypatch) -> None:
     assert _window(gpu_device, look=(1.0, "system")).theme == "dark"
 
 
-@pytest.mark.parametrize("look", (("big", "pink"), (None, None), (float("nan"), 3), (40, ""), (-1, "DARK")))
+@pytest.mark.parametrize("look", (("big", "pink"), (None, None), (float("nan"), 3), (40, ""), (-1, "DARK"),
+                                  (1.0, []), (1.0, {"dark": 1}), (10 ** 400, None)))
 def test_settings_that_make_no_sense_do_not_stop_the_window(look) -> None:
     size, theme = studio.StudioUI._checked_look(*look)
     assert 0.8 <= size <= 2.0 and theme == "dark"
@@ -273,6 +291,44 @@ def test_old_settings_files_stay_readable(tmp_path, monkeypatch) -> None:
 
 
 # ---- everything in reach ----
+
+@pytest.mark.parametrize("which", ("preferences", "confirm", "about", "shortcuts"))
+def test_a_dialog_stays_in_the_window_when_the_text_size_changes(gpu_device, monkeypatch, which) -> None:
+    """Preferences has the text size in it: its Save button must not leave the window as the text grows."""
+    from imgui_bundle import imgui
+    from slangpy.ui import imgui_bundle as bridge
+
+    from aertak.studio.ui import StudioPanels
+    from engine.frontend.viewer.session import Confirm
+
+    ui, seen = _window(gpu_device), {}
+    ui.extension.about = lambda st: st._dim("A tool and its licence. " * 60)
+    ui._commands = studio.UiCommands(shortcuts=[(f"Key {i}", "does something") for i in range(30)])
+    panels = StudioPanels(SimpleNamespace(ask_live=lambda: False, settings={}))
+    panels._dialog = {"kind": "preferences", "points": 90.0, "updates": True}
+    ui._actions = SimpleNamespace(confirm=None, cancel=None)
+    view = SimpleNamespace(confirm=Confirm("", "Sure?", "A long text. " * 40, ""))
+    build = {"preferences": lambda: panels._dialogs(ui), "confirm": lambda: ui._confirm_modal(view),
+             "about": ui._about_window, "shortcuts": ui._shortcuts_window}[which]
+
+    for end in ("end", "end_popup"):
+        def note(real=getattr(imgui, end)):
+            low, size = imgui.get_window_pos(), imgui.get_window_size()
+            seen["box"] = low.x, low.y, low.x + size.x, low.y + size.y
+            real()
+        monkeypatch.setattr(imgui, end, note)
+    for size in (1.0, 1.5, 2.0, 0.8, 2.0):
+        ui.set_look(size=size)
+        for _ in range(8):
+            ui._activate()
+            ui._follow_look(1280, 720)
+            bridge.begin_frame(1280, 720, 1 / 60)
+            build()
+            imgui.render()
+        left, top, right, bottom = seen["box"]
+        assert left >= 0 and top >= 0 and right <= 1280 and bottom <= 720, (size, seen["box"])
+        assert (left + right) / 2 == pytest.approx(640, abs=2)
+
 
 @BOTH
 @pytest.mark.parametrize("size", (0.8, 1.0, 1.5, 2.0))

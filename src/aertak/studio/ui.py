@@ -701,7 +701,8 @@ class StudioPanels:
             imgui.open_popup(name)
             d["opened"] = True
         vp, sc = imgui.get_main_viewport(), st.scale
-        imgui.set_next_window_pos(vp.get_center(), imgui.Cond_.appearing.value, imgui.ImVec2(0.5, 0.5))
+        # Always in the middle: it cannot be moved, and the text size can change while it is open.
+        imgui.set_next_window_pos(vp.get_center(), imgui.Cond_.always.value, imgui.ImVec2(0.5, 0.5))
         imgui.set_next_window_size(imgui.ImVec2(min(520 * sc, vp.size.x - 16 * sc), 0))
         W = imgui.WindowFlags_
         if imgui.begin_popup_modal(name, None, W.no_title_bar.value | W.always_auto_resize.value)[0]:

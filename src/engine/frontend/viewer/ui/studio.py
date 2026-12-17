@@ -358,6 +358,7 @@ class StudioUI:
         self.text_size, self.theme = self._checked_look(*(look() if look else (1.0, palette.DARK)))
         self._system_seen = -math.inf
         self._system = palette.DARK
+        self._centre_frames = 0
         self._title_bar: str | None = None
         self._cmd = False
         self._colors = self._wanted_theme()
@@ -405,10 +406,10 @@ class StudioUI:
         """What the settings say, or the default for what cannot be used."""
         try:
             size = float(size)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             size = 1.0
         size = min(max(size, TEXT_SIZES[0]), TEXT_SIZES[-1]) if math.isfinite(size) else 1.0
-        known = theme in THEMES and (theme != "system" or system_theme() is not None)
+        known = isinstance(theme, str) and theme in THEMES and (theme != "system" or system_theme() is not None)
         return size, theme if known else palette.DARK
 
     def set_look(self, size: float | None = None, theme: str | None = None) -> None:
@@ -449,6 +450,7 @@ class StudioUI:
     def _follow_look(self, width: float, height: float) -> None:
         """Between two frames: take over the chosen text size and theme."""
         scale, theme = self._wanted_scale(width, height), self._wanted_theme()
+        self._centre_frames = 4 if scale != self.scale else max(0, self._centre_frames - 1)
         if scale != self.scale or theme != self._colors:
             self._sidebar_w *= scale / self.scale
             self.scale, self._colors = scale, theme
@@ -458,6 +460,11 @@ class StudioUI:
         if theme != self._title_bar:
             self._title_bar = theme
             self._commands.title_bar(theme == palette.DARK)
+
+    def _centre_when(self) -> int:
+        """When a window that can be moved goes to the middle: as it opens, and while it takes on a new text size."""
+        from imgui_bundle import imgui
+        return (imgui.Cond_.always if self._centre_frames else imgui.Cond_.appearing).value
 
     def _size_key(self, event) -> bool:
         """Ctrl (Cmd on a Mac) with +, - or 0."""
@@ -1657,7 +1664,7 @@ class StudioUI:
             imgui.open_popup(name)
             self._confirm_open = True
         vp = imgui.get_main_viewport()
-        imgui.set_next_window_pos(vp.get_center(), imgui.Cond_.appearing.value, imgui.ImVec2(0.5, 0.5))
+        imgui.set_next_window_pos(vp.get_center(), imgui.Cond_.always.value, imgui.ImVec2(0.5, 0.5))
         imgui.set_next_window_size(imgui.ImVec2(min(440 * self.scale, vp.size.x - 16 * self.scale), 0))
         W = imgui.WindowFlags_
         if imgui.begin_popup_modal(name, None, W.no_title_bar.value | W.always_auto_resize.value
@@ -1695,7 +1702,7 @@ class StudioUI:
         from imgui_bundle import imgui
 
         vp = imgui.get_main_viewport()
-        imgui.set_next_window_pos(vp.get_center(), imgui.Cond_.appearing.value, imgui.ImVec2(0.5, 0.5))
+        imgui.set_next_window_pos(vp.get_center(), self._centre_when(), imgui.ImVec2(0.5, 0.5))
         imgui.set_next_window_size(imgui.ImVec2(460 * self.scale, 0), imgui.Cond_.appearing.value)
         opened, keep = imgui.begin(_label(ICON.KEYBOARD, "Controls and shortcuts") + "###shortcuts",
                                    True, imgui.WindowFlags_.no_collapse.value
@@ -1731,7 +1738,7 @@ class StudioUI:
         from imgui_bundle import imgui
 
         vp = imgui.get_main_viewport()
-        imgui.set_next_window_pos(vp.get_center(), imgui.Cond_.appearing.value, imgui.ImVec2(0.5, 0.5))
+        imgui.set_next_window_pos(vp.get_center(), self._centre_when(), imgui.ImVec2(0.5, 0.5))
         room, sc = vp.work_size, self.scale
         width = min(760 * sc, room.x - 16 * sc)
         imgui.set_next_window_size_constraints(imgui.ImVec2(width, 0), imgui.ImVec2(width, room.y - 16 * sc))
@@ -2090,8 +2097,13 @@ def _layout_key() -> int | None:
     try:
         if sys.platform == "win32":
             import ctypes
-            for key, by in ((0xBB, 1), (0xBD, -1)):    # VK_OEM_PLUS, VK_OEM_MINUS
-                if ctypes.windll.user32.GetKeyState(key) & 0x8000:
+            user32 = ctypes.windll.user32
+            shift = int(bool(user32.GetKeyState(0x10) & 0x8000))
+            for key, sign, by in ((0xBB, "+", 1), (0xBD, "-", -1)):    # VK_OEM_PLUS, VK_OEM_MINUS
+                if user32.GetKeyState(key) & 0x8000:
+                    return by
+                typed = user32.VkKeyScanW(ord(sign)) & 0xFFFF   # The key, and above it what is held with it.
+                if typed >> 8 == shift and user32.GetKeyState(typed & 0xFF) & 0x8000:   # "-" is on 6 in France.
                     return by
         elif sys.platform == "darwin":
             import AppKit
