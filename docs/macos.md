@@ -116,7 +116,8 @@ slang-rhi aborts the process. The wheel `aertak.3` above does not have it yet: i
 The Studio window stays open and draws again with a smaller sort buffer: a few splats that each cover
 the whole picture can fill gigabytes of it, also in a small model. The log then says how much memory was
 in use. A scene that could not be loaded is not shown, with a message, and opening it again tries again.
-An alignment or a training stops with a message.
+An alignment or a training stops with a message; continuing a training keeps its finished tiles and starts
+the unfinished one again.
 
 So that it does not come to that, the memory a step plans with (`engine/backend/platform/macos.py`) is the
 smaller of what Metal recommends and what the other programs leave, less an eighth of the Mac's memory, and
