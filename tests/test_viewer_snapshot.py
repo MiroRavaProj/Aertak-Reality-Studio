@@ -148,6 +148,7 @@ def _snapshot(*, live: int, viewer_capacity: int = CAPACITY, sh: bool = False,
         # raise it would leave the previous model on screen indefinitely.
         invalidate_scene=lambda: invalidations.append(1),
         invalidations=invalidations,
+        _loading=contextlib.nullcontext,
     )
     view_buffers = pipeline.buffers
     train = SimpleNamespace(rasterizer=SimpleNamespace(natural_vignetting=vignetting), buffers=_buffers(sh=sh), max_splats=CAPACITY,
@@ -288,7 +289,7 @@ def test_growth_is_checked_against_the_free_vram() -> None:
     sizes = {}
     viewer = SimpleNamespace(
         _free_vram=lambda: 1000,
-        _pipeline=SimpleNamespace(max_splats=10, width=8, height=8, max_sort_pairs=60),
+        _pipeline=SimpleNamespace(max_splats=10, width=8, height=8, max_sort_pairs=60, buffers=object()),
         _pipeline_bytes=lambda splats, w, h, pairs: sizes.setdefault((splats, w, h, pairs),
                                                                     splats * 50))
     fits = Viewer._fits

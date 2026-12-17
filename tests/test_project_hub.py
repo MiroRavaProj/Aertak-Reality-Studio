@@ -11,6 +11,8 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from _colmap_testkit import write_colmap_scene
+from engine.backend.errors import NOT_SHOWN
 from engine.data.ply import load_ply, write_gaussian_ply
 from engine.frontend import hub as hub_module, project as P, project_hub
 from engine.frontend.cli import build_parser
@@ -98,6 +100,32 @@ def test_open_measure_save_reopen_and_export(gpu_device, tmp_path, monkeypatch) 
     kept = load_ply(out)["means"]
     assert 0 < len(kept) < 100 and np.all(kept[:, 0] < 0)
     assert out.with_name("cropped.origin.json").is_file()
+
+
+def test_a_project_stays_usable_when_memory_is_short(gpu_device, tmp_path, monkeypatch) -> None:
+    state, viewer, hub = _hub(gpu_device, monkeypatch)
+    scene = write_colmap_scene(tmp_path / "scene")
+    _write_model(tmp_path / "site.ply")
+    aligned, trained = tmp_path / "aligned.perfgs", tmp_path / "trained.perfgs"
+    P.save_project(P.Project(scene_dir=str(scene)), aligned)
+    P.save_project(P.Project(model=str(tmp_path / "site.ply")), trained)
+
+    def refuse():
+        raise RuntimeError("SLANG_E_OUT_OF_MEMORY")
+    for path in (aligned, trained):
+        with monkeypatch.context() as short:
+            short.setattr(viewer.runtime, "wait_for_idle", refuse)
+            hub.projects.open_project(path)
+        assert state.snapshot().notices[-1].text == NOT_SHOWN
+        assert not viewer._has_data and not viewer._suspend.is_set()
+        kept = P.load_project(path)
+        hub.projects.autosave.tick()
+        assert hub.projects.save()
+        now = P.load_project(path)
+        assert (now.model, now.scene_dir) == (kept.model, kept.scene_dir)
+        hub.projects.open_project(path)
+        assert state.snapshot().notices[-1].text == f"Opened {path.name}"
+        assert viewer._has_data
 
 
 def test_recentre_offset_only_for_world_coordinates():

@@ -30,7 +30,7 @@ import slangpy as spy
 from engine.backend.compute.device import SHADERS_DIR
 from engine.backend.compute.gpu import GpuRuntime
 from engine.backend.compute.kernels import KernelLibrary
-from engine.backend.errors import out_of_memory
+from engine.backend.errors import out_of_memory, release
 from engine.backend.render.pipeline import TrainingPipeline, default_sort_pairs
 from engine.config.config import AppearanceConfig, RasterConfig
 from engine.frontend.reporting.error_log import report_exception
@@ -287,6 +287,7 @@ PAIR_VRAM_SHARE = 0.15
 # most visible splats are also the largest (measured on a 9.4M-splat survey model).
 PREFIX_PAIR_EXP = 0.4
 PAIR_PROBE_S = 1.0
+MIN_PAIR_CEILING = 1_000_000     # drawing with less for lack of memory stops here
 MOVING_SCALE_FLOOR = 0.6
 
 
@@ -343,6 +344,10 @@ def _recent_projects() -> list[str]:
 class Viewer:
     # Work on the device was lost for lack of memory, perhaps a training's: see ViewerSession.
     gpu_failure: Exception | None = None
+    # Why the last scene or model could not be loaded, when memory was short.
+    load_failure: Exception | None = None
+    # Most sort pairs to ask for, once the graphics API refused more; None again with the next model.
+    _pair_ceiling: int | None = None
 
     def __init__(self, device: spy.Device, width: int = 960, height: int = 540,
                  max_splats: int = 500_000, fovy: float = 45.0,
@@ -479,9 +484,34 @@ class Viewer:
             if not self._fits(splats, self.width, self.height, pairs, releasing=True):
                 raise ViewerMemoryError(
                     f"not enough free VRAM to display {count:,} splats")
-        self.max_splats = splats
-        self._pipeline.resize(self.max_splats, pairs)
+        before = self.max_splats
+        try:
+            self.max_splats = splats
+            self._pipeline.resize(self.max_splats, pairs)
+        except Exception:     # It has no buffers now: the next load allocates them.
+            self.max_splats = self._pipeline.max_splats = before
+            self._has_data = False
+            raise
         print(f"[Viewer] capacity grown to {self.max_splats:,} splats")
+
+    @contextlib.contextmanager
+    def _loading(self):
+        """Put new splats into the buffers; the caller holds the render lock. Work refused for lack of
+        memory is only known after a wait. Then nothing is shown, not what was left in the buffers."""
+        self.load_failure, earlier = None, self.gpu_failure
+        self._pair_ceiling = None
+        try:
+            if self._pipeline.buffers is None:     # an earlier allocation failed
+                self._pipeline.resize(self._pipeline.max_splats, self._explicit_sort_pairs)
+            yield
+            self.runtime.wait_for_idle()
+            if self.gpu_failure is not None and self.gpu_failure is not earlier:
+                raise self.gpu_failure     # another thread, such as the busy frame's, was told of it
+        except Exception as error:
+            self._has_data, self._splat_count = False, 0
+            if out_of_memory(error) or isinstance(error, ViewerMemoryError):
+                self.load_failure = error
+            raise
 
     def _grow_frame(self, width: int, height: int) -> None:
         """Re-allocate the render target for a larger maximum frame, keeping the splats."""
@@ -516,7 +546,7 @@ class Viewer:
         free = self._free_vram() if free is None else free
         if free is None:
             return True
-        if releasing:
+        if releasing and self._pipeline.buffers is not None:
             p = self._pipeline
             free += self._pipeline_bytes(p.max_splats, p.width, p.height, p.max_sort_pairs)
         return self._pipeline_bytes(splats, width, height, pairs) <= free
@@ -536,6 +566,8 @@ class Viewer:
         """Most sort pairs the viewer may hold: a fixed share of the GPU's memory (and what
         fits now). Without it the buffer grew with every wider view until the VRAM was full."""
         limit = self._pair_limit()
+        if self._pair_ceiling is not None:
+            limit = min(limit, self._pair_ceiling)
         try:
             from engine.backend.memory.budget import query_video_memory
             measured = query_video_memory(self.device.info.adapter_name)
@@ -560,10 +592,45 @@ class Viewer:
         return max(0.02, (room / max(1, need)) ** (1.0 / PREFIX_PAIR_EXP))
 
     def _grow_pairs(self, want: int, need: int) -> None:
-        self._reallocate_keeping_splats(self.width, self.height, want)
+        try:
+            self._reallocate_keeping_splats(self.width, self.height, want)
+        except Exception as error:
+            if out_of_memory(error):     # it would ask for the same again after every frame
+                self._pair_ceiling = self._pipeline.max_sort_pairs
+            raise
         self._explicit_sort_pairs = want
         print(f"[Viewer] sort buffer grown to {want:,} pairs (frame needed {need:,})")
         self._scene_dirty.set()
+
+    def _draw_with_less(self) -> None:
+        """The graphics API refused a frame for lack of memory: halve the sort buffer. A few splats that
+        each cover the whole picture can fill gigabytes of it, also in a small model. What no longer fits
+        is left out as in any far view (:meth:`_check_sort_overflow`)."""
+        with self._render_lock:
+            if self._pipeline.buffers is None or not self._has_data:
+                return
+            current = self._pipeline.max_sort_pairs
+            measured = None
+            with contextlib.suppress(Exception):
+                from engine.backend.memory.budget import query_video_memory
+                measured = query_video_memory(self.device.info.adapter_name)
+            memory = "" if measured is None else (
+                f"; {measured[1] / 2**30:.1f} GB in use of the {measured[0] / 2**30:.1f} GB allowed")
+            print(f"[Viewer] refused for lack of memory: {self._splat_count:,} splats, {current:,} sort pairs, "
+                  f"{self.width}x{self.height}{memory}")
+            # Below what was tried last, if that was refused too.
+            tried = current if self._pair_ceiling is None else min(current, self._pair_ceiling)
+            less = max(tried // 2, min(current, MIN_PAIR_CEILING))
+            if less == current:
+                return
+            self._pair_ceiling = less
+            try:
+                self._reallocate_keeping_splats(self.width, self.height, less)
+                self._explicit_sort_pairs = less
+                print(f"[Viewer] trying with {less:,} sort pairs")
+            except Exception as error:  # noqa: BLE001 - the next refused frame tries again
+                print(f"[Viewer] could not make the buffers smaller: {error}")
+                release(error)
 
     def _check_sort_overflow(self) -> bool:
         """Keep the last frame's tile pairs within the sort buffer; True if it must redraw.
@@ -628,10 +695,22 @@ class Viewer:
         pipeline = self._pipeline
         old = pipeline.buffers
         vignetting = pipeline.rasterizer.natural_vignetting
-        pipeline.width, pipeline.height = int(width), int(height)
-        pipeline.resize(pipeline.max_splats, pairs)
-        new = pipeline.buffers
-        pipeline.rasterizer.natural_vignetting = vignetting
+        size_before = pipeline.width, pipeline.height, pipeline.max_sort_pairs
+        try:
+            pipeline.width, pipeline.height = int(width), int(height)
+            pipeline.resize(pipeline.max_splats, pairs)
+            pipeline.rasterizer.natural_vignetting = vignetting
+            self._copy_to_new_buffers(old, pipeline.buffers)
+        except Exception:     # Go on with the old ones.
+            pipeline.width, pipeline.height, pipeline.max_sort_pairs = size_before
+            pipeline.restore(old)
+            pipeline.rasterizer.natural_vignetting = vignetting
+            raise
+        del old
+        self.width, self.height = width, height
+        self._scene_dirty.set()
+
+    def _copy_to_new_buffers(self, old, new) -> None:
         batch = self.runtime.command_batch("viewer_grow_frame")
         enc = batch.encoder
         pairs = [(old.primitive.values.storage, new.primitive.values.storage),
@@ -644,9 +723,6 @@ class Viewer:
             if size > 0:
                 enc.copy_buffer(dst, 0, src, 0, size)
         self.runtime.wait_for_submit(self.runtime.submit(batch))
-        del old
-        self.width, self.height = width, height
-        self._scene_dirty.set()
 
     def live_splat_count(self, train_pipeline: TrainingPipeline) -> int:
         with self.runtime.queue_scope():
@@ -668,6 +744,8 @@ class Viewer:
             self._copy_snapshot(train_pipeline, count)
 
     def _copy_snapshot(self, train_pipeline: TrainingPipeline, count: int) -> None:
+        if self._pipeline.buffers is None:     # an earlier allocation failed
+            self._pipeline.resize(self._pipeline.max_splats, self._explicit_sort_pairs)
         src, dst = train_pipeline.buffers, self._pipeline.buffers
         batch = self.runtime.command_batch("viewer_update")
         encoder = batch.encoder
@@ -790,7 +868,9 @@ class Viewer:
             with self.runtime.queue_scope():
                 self.runtime.wait_for_idle()
             self._compare = None
-            self._compare = self._compare_pipeline(data)
+            compare = self._compare_pipeline(data)
+            self.runtime.wait_for_idle()     # only now is it known that the upload arrived
+            self._compare = compare
             self._compare_data = data
             self.compare_label = label
         self.workspace.compare_label = label
@@ -868,7 +948,7 @@ class Viewer:
     def preview_points(self, initial_points: dict) -> int:
         means = np.asarray(initial_points["means"], dtype=np.float32)
         count = means.shape[0]
-        with self._render_lock:      # no frame reading the buffers mid-upload
+        with self._render_lock, self._loading():      # no frame reading the buffers mid-upload
             if count > self.max_splats:
                 self._grow(count, limit=count)
             with self.runtime.queue_scope():
@@ -911,15 +991,15 @@ class Viewer:
         count = int(len(means))
         rest = data.get("features_rest")
         degree = (int(round(math.sqrt(rest.shape[1] / 3 + 1))) - 1) if rest is not None else 0
-        with self._render_lock:
+        with self._render_lock, self._loading():
             with self.runtime.queue_scope():
                 self.runtime.wait_for_idle()
             if degree != self.sh_degree:
-                self.sh_degree = degree
-                self.max_splats = max(count, self.max_splats)
+                splats = max(count, self.max_splats)
                 self._pipeline = self._build_view_pipeline(
-                    self.max_splats, degree, self._mip_enabled, self._mip_kernel_size,
+                    splats, degree, self._mip_enabled, self._mip_kernel_size,
                     self._explicit_sort_pairs)
+                self.sh_degree, self.max_splats = degree, splats
             elif count > self.max_splats:
                 self._grow(count, limit=count)
             filter_3d = data.get("filter_3d")
@@ -980,6 +1060,7 @@ class Viewer:
         with self._render_lock:      # no frame mid-read of the buffers
             self._has_data = False
             self._splat_count = 0
+            self.load_failure = None
         if getattr(self, "workspace", None) is not None:
             self.workspace.reset()
         self._rig.clear_bounds()
@@ -1783,9 +1864,11 @@ class Viewer:
                 presenter.ensure(w, h)
                 sky = skybox.texture(enc, studio.sky_source(self.view_settings))
                 comparing = self._compare is not None and self.workspace.compare_split >= 0.0
+                buffers = self._pipeline.buffers     # None after an allocation that failed
                 present = presenter.record(
-                    enc, source=self._pipeline.buffers.raster.output_image,
-                    src_size=self._scene_size, viewport=viewport, has_scene=self._has_data,
+                    enc, source=blank if buffers is None else buffers.raster.output_image,
+                    src_size=(1, 1) if buffers is None else self._scene_size,
+                    viewport=viewport, has_scene=self._has_data,
                     background=self.view_settings.background,
                     compare=self._compare.buffers.raster.output_image if comparing else None,
                     compare_size=self._scene_size,
@@ -1813,11 +1896,16 @@ class Viewer:
                     # The last frame's own cost: a smoothed one lags behind each cut, so the
                     # controller kept lowering the quality frames after it was fast enough.
                     self._scene_cost_ms = cost
+                    ceiling = self._pair_ceiling
                     try:
                         self._check_sort_overflow()
                     except Exception as exc:
                         self._note_gpu_failure(exc)
                         print(f"[Viewer] sort-buffer check failed: {exc}")
+                        if out_of_memory(exc):     # perhaps this frame's: draw it again
+                            if self._pair_ceiling == ceiling:     # else only growing was refused
+                                self._draw_with_less()
+                            self._scene_dirty.set()
                 if self._grab.is_set():
                     self._grab.clear()
                     self._save_frame()
@@ -1906,12 +1994,14 @@ class Viewer:
                 return True
             if what == FrameFailures.REPORT_MEMORY:
                 report_exception("[Viewer] frame failed for lack of memory; still trying", error)
-                self.state.notify("Too little memory is free to draw. Close other programs. If the model then looks "
-                                  "wrong, open it again.", ERROR)
+                self.state.notify("Too little graphics memory to draw this view; trying with less. Closing other "
+                                  "programs helps. If the model then looks wrong, open it again.", ERROR)
             elif what == FrameFailures.REPORT:
                 self._report_error("frame failed; recovering", error)
+            release(error)
             _recover_frame(surface, surf_w, surf_h, present_format, ui)
             if out_of_memory(error):
+                self._draw_with_less()
                 self._stop_event.wait(FrameFailures.MEMORY_RETRY_S)
             return False
 
@@ -1926,6 +2016,7 @@ class Viewer:
                             busy_frame(now - busy_last)
                         except Exception as error:  # noqa: BLE001 - a spinner must never stop the viewer
                             print(f"[Viewer] busy frame skipped: {error}")
+                            self._note_gpu_failure(error)
                             if out_of_memory(error):
                                 now += FrameFailures.MEMORY_RETRY_S
                             try:

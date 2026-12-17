@@ -2,6 +2,13 @@
 
 Each release's section here is the top of its release page on GitHub.
 
+## Unreleased
+
+**Fixed**
+- On a Mac, Studio no longer closes by itself when the graphics memory runs out, such as when a finished project is opened (#34). It stays open, says so in plain words and draws with less memory. An alignment or a training that runs out of memory stops with a message and can be continued.
+- A project whose model could not be loaded keeps it: before, the project could be saved without its model.
+- The project card and the **Objects** list say when an alignment is done, also when a later step failed.
+
 ## 0.4.0
 
 **New**

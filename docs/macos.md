@@ -113,7 +113,10 @@ The studio UI (imgui_bundle) requires two fixes to slangpy, saved in
 A Mac's programs share one memory, so others can leave too little for Aertak, and Metal then refuses
 its work. `patches/slang-rhi-metal-command-errors.patch` turns that into a Python error; without it
 slang-rhi aborts the process. The wheel `aertak.3` above does not have it yet: it comes with `aertak.4`.
-The Studio window waits and draws again, and an alignment or a training stops with a message.
+The Studio window stays open and draws again with a smaller sort buffer: a few splats that each cover
+the whole picture can fill gigabytes of it, also in a small model. The log then says how much memory was
+in use. A scene that could not be loaded is not shown, with a message, and opening it again tries again.
+An alignment or a training stops with a message.
 `tests/test_out_of_memory.py` pretends such a failure with `AERTAK_TEST_METAL_FAILURE=1`.
 
 ### Developer note: rebuilding slangpy from source

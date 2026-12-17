@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import queue
 import subprocess
 import sys
 import threading
@@ -11,8 +12,11 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from aertak.studio.link import StudioLink
 from engine.backend.compute.gpu import GpuRuntime
-from engine.backend.errors import out_of_memory
+from engine.backend.errors import NOT_SHOWN, out_of_memory
+from engine.backend.memory import buffers
+from engine.data.dataset import simple_camera
 from engine.frontend.viewer.session import MODE_HUB, Session
 from engine.frontend.viewer.viewer import MAX_FRAME_FAILURES, FrameFailures, Viewer
 from engine.frontend.viewer.viewer_control import ViewerSession
@@ -27,6 +31,12 @@ def test_lack_of_memory_is_recognised():
     assert out_of_memory(RuntimeError(METAL))
     assert out_of_memory("vkAllocateMemory: VK_ERROR_OUT_OF_DEVICE_MEMORY")
     assert not out_of_memory(RuntimeError("VK_ERROR_DEVICE_LOST"))
+    with pytest.raises(RuntimeError) as hidden:     # as a frame that is refused while it is recorded
+        try:
+            _fail()
+        finally:
+            raise RuntimeError("Command encoder is finished")
+    assert out_of_memory(hidden.value)
 
 
 def test_the_message_names_the_mac(monkeypatch):
@@ -100,6 +110,138 @@ def test_the_alignment_does_not_try_a_simpler_lens_for_lack_of_memory():
     assert len(tries) == 1
 
 
+# Loading a scene or a model: what was lost is only known at the end.
+def _points(n: int) -> dict:
+    means = np.random.default_rng(0).normal(size=(n, 3)).astype(np.float32)
+    return dict(means=means, log_scales=np.full((n, 3), -2.0, np.float32),
+                rot_quats=np.tile(np.array([1, 0, 0, 0], np.float32), (n, 1)),
+                opacities=np.full(n, 0.9, np.float32), color_logits=np.ones((n, 3), np.float32))
+
+
+def _loads_again(viewer, count: int) -> None:
+    assert viewer.preview_points(_points(count)) == count
+    assert viewer.load_failure is None and viewer._has_data
+    assert np.allclose(viewer._read_means(), _points(count)["means"])
+
+
+@pytest.mark.parametrize("load", ["preview_points", "show_model"])
+def test_a_scene_lost_on_the_way_is_not_shown(gpu_device, monkeypatch, load):
+    viewer = Viewer(gpu_device, width=64, height=64, max_splats=64)
+    _loads_again(viewer, 20)
+    with monkeypatch.context() as short:
+        short.setattr(viewer.runtime, "wait_for_idle", _fail)
+        with pytest.raises(RuntimeError):
+            getattr(viewer, load)(_points(30))
+    assert out_of_memory(viewer.load_failure) and not viewer._has_data
+    _loads_again(viewer, 30)
+
+
+def test_a_loss_told_to_another_thread_counts_too(gpu_device, monkeypatch):
+    viewer = Viewer(gpu_device, width=64, height=64, max_splats=64)
+    viewer._note_gpu_failure(RuntimeError(METAL))
+    _loads_again(viewer, 20)         # that was before this load
+    upload = viewer._pipeline.set_gaussians
+
+    def told_elsewhere(**values):
+        upload(**values)
+        viewer._note_gpu_failure(RuntimeError(METAL))
+    monkeypatch.setattr(viewer._pipeline, "set_gaussians", told_elsewhere)
+    with pytest.raises(RuntimeError):
+        viewer.preview_points(_points(30))
+    assert viewer.load_failure is viewer.gpu_failure and not viewer._has_data
+
+
+def test_the_viewer_survives_buffers_that_could_not_be_made(gpu_device, monkeypatch):
+    viewer = Viewer(gpu_device, width=64, height=64, max_splats=64)
+    _loads_again(viewer, 20)
+    allocate = buffers.allocate_viewer
+
+    def refuse(device, **sizes):     # without a device it only counts the bytes
+        return _fail() if device else allocate(device, **sizes)
+    with monkeypatch.context() as short:
+        short.setattr(buffers, "allocate_viewer", refuse)
+        with pytest.raises(RuntimeError):     # a larger window: the old picture stays
+            viewer._grow_frame(200, 200)
+        assert (viewer.width, viewer._pipeline.width) == (64, 64) and viewer._has_data
+        assert np.allclose(viewer._read_means(), _points(20)["means"])
+        camera = simple_camera(64, 64, eye=(0.0, 0.0, -5.0), target=(0.0, 0.0, 0.0))
+        assert viewer.render_image(camera, 64, 64).max() > 0.1
+        with pytest.raises(RuntimeError):     # a larger scene: the old buffers are gone
+            viewer.preview_points(_points(100))
+        assert viewer.load_failure is not None and not viewer._has_data
+        with pytest.raises(RuntimeError):     # still too little
+            viewer.preview_points(_points(10))
+    _loads_again(viewer, 10)
+    _loads_again(viewer, 100)
+
+
+def test_a_refused_frame_is_drawn_with_less(gpu_device):
+    # Splats larger than the picture fill the sort buffer, however few they are.
+    viewer = Viewer(gpu_device, width=256, height=256, max_splats=20_000, max_sort_pairs=4_000_000)
+    scene = _points(20_000)
+    scene["log_scales"][:] = 1.0
+    viewer.show_model(scene)
+    camera = simple_camera(256, 256, eye=(0.0, 0.0, -5.0), target=(0.0, 0.0, 0.0))
+    for expected in (2_000_000, 1_000_000, 1_000_000):
+        viewer._draw_with_less()
+        assert viewer._pipeline.max_sort_pairs == expected
+        assert viewer.render_image(camera, 256, 256).max() > 0.1
+        assert viewer._pipeline.max_sort_pairs == expected     # it does not grow back
+        assert viewer._pair_fraction < 1.0
+    viewer.show_model(_points(100))
+    assert viewer._pair_ceiling is None
+
+
+def test_each_refusal_asks_for_less_than_the_last(gpu_device, monkeypatch):
+    viewer = Viewer(gpu_device, width=64, height=64, max_splats=64, max_sort_pairs=8_000_000)
+    _loads_again(viewer, 20)
+    asked = []
+
+    def refuse(_width, _height, pairs):
+        asked.append(pairs)
+        _fail()
+    monkeypatch.setattr(viewer, "_reallocate_keeping_splats", refuse)
+    for _ in range(4):
+        viewer._draw_with_less()
+    assert asked == [4_000_000, 2_000_000, 1_000_000, 1_000_000]
+
+
+def test_growing_the_sort_buffer_is_not_tried_after_every_frame(gpu_device, monkeypatch):
+    viewer = Viewer(gpu_device, width=64, height=64, max_splats=64, max_sort_pairs=256)
+    _loads_again(viewer, 20)
+    monkeypatch.setattr(viewer, "_reallocate_keeping_splats", _fail)
+    with pytest.raises(RuntimeError):
+        viewer._grow_pairs(1000, 900)
+    assert viewer._pair_cap() == 256
+
+
+def test_studio_says_it_once_and_a_click_tries_again(tmp_path):
+    said, opened = [], []
+    viewer = SimpleNamespace(load_failure=RuntimeError(METAL), suspend_rendering=lambda: None,
+                             resume_rendering=lambda: None, workspace=SimpleNamespace(survey=None))
+    link = object.__new__(StudioLink)
+    link._views = queue.Queue()
+    link.shown, link.shown_scene, link.tiles = ("p", "c", "old"), "old", [1]
+    link.region = None
+    link._keep_region = link._oblique = lambda: None
+    link.say = lambda text, bad=False: said.append((text, bad))
+    link.hub = SimpleNamespace(
+        app=SimpleNamespace(_viewer=viewer, viewer=viewer), projects=SimpleNamespace(open_project=opened.append),
+        products=SimpleNamespace(viewer=SimpleNamespace(_compare=None)))
+    show = "show", ({"id": "p", "name": "P", "folder": str(tmp_path)}, "c", {"id": "a", "kind": "alignment"}, None)
+    link._views.put(show)
+    link.serve(None)
+    assert opened and not said and link.shown == ("", "", "")
+    viewer.load_failure = None
+    link._views.put(show)
+    link.serve(None)
+    assert link.shown == ("p", "c", "a")
+    link.hub.projects.open_project = _fail
+    link._views.put(show)
+    link.serve(None)
+    assert said == [(NOT_SHOWN, True)]
+
+
 # In a process of its own: a mistake here aborts it or waits forever.
 METAL_SCRIPT = '''
 import os, sys, time
@@ -152,7 +294,10 @@ fails("reading after lost work", target.to_numpy)
 works()
 pretending(True)
 fails("reading", target.to_numpy)
-fails("a buffer with data", lambda: device.create_buffer(size=data.nbytes, usage=usage, data=data))
+def filled():                   # the upload is submitted work: a wait tells
+    device.create_buffer(size=data.nbytes, usage=usage, data=data)
+    runtime.wait_for_idle()
+fails("a buffer with data", filled)
 pretending(False)
 works()
 for _ in range(50):             # failed and good work in flight together

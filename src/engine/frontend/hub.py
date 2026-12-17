@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
+from engine.backend.errors import NOT_SHOWN
 from engine.backend.render import stbn_table
 from engine.data.colmap import ColmapDataset, _find_sparse_dir, load_colmap
 from engine.frontend.profiling.profiler import apply_profile_session_overrides
@@ -1072,8 +1073,9 @@ class TrainingHub:
             self._scene_cache = self._colmap_key(scene_dir, dataset), dataset
             self.projects.scene_loaded(dataset)
         except Exception as error:                    # noqa: BLE001
-            state.dataset_failed(str(error))
-            state.notify("Could not load dataset", ERROR)
+            short = self.app.viewer.load_failure is error
+            state.dataset_failed(NOT_SHOWN if short else str(error))
+            state.notify(NOT_SHOWN if short else "Could not load dataset", ERROR)
             report_exception(f"[hub] cannot preview this dataset: {scene_dir}", error, state)
             return
         finally:

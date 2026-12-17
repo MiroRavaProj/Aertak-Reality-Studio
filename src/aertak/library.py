@@ -368,6 +368,7 @@ class Library:
                 "file": str(project.file), "source": project.data.get("source", ""),
                 "created": project.data.get("created", 0.0), "state": state,
                 "photos": sum(project.photo_count(c["id"]) for c in project.chunks),
+                "aligned": any(i["kind"] != MODEL and i["state"] == DONE for i in items),
                 "chunks": len(project.chunks), "models": len(models),
                 "ortho": bool(best and project.rasters(best).get("ortho")), "run": live or (runs[-1] if runs else None),
                 "adding": next((c["adding"] for c in project.chunks if c.get("adding")), None),

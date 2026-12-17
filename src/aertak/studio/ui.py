@@ -60,6 +60,18 @@ def seconds_of(step: dict) -> float:
     return float(step.get("seconds") or 0.0)
 
 
+def state_text(project: dict) -> str:
+    """How a project stands, for its card. A finished alignment counts, also when a later step failed."""
+    state, run = project["state"], project.get("run") or {}
+    if state == "new":
+        return "Aligned" if project.get("aligned") else "Not processed"
+    if state in ("failed", "stopped"):
+        step = next((s for s in run.get("steps", []) if s["state"] == state), None)
+        if step is not None and step["step"] != "align" and project.get("aligned"):
+            return f"Aligned. {step['title']}: {state}"
+    return {"done": "Done", "queued": "Waiting", "failed": "Failed", "stopped": "Stopped"}.get(state, "")
+
+
 def progress_of(run: dict) -> float:
     steps = run["steps"]
     return sum(s["fraction"] for s in steps) / max(1, len(steps))
@@ -418,9 +430,8 @@ class StudioPanels:
             facts += f",  {project['models']} model{'s' if project['models'] != 1 else ''}"
         draw.add_text(imgui.ImVec2(x, y), _u32(*TEXT_DIM), facts)
         y += 22 * sc
-        color = STATE_COLORS.get(state, TEXT_DIM)
-        what = {"done": "Done", "queued": "Waiting", "failed": "Failed", "stopped": "Stopped",
-                "new": "Not processed"}.get(state, "")
+        color = STATE_COLORS.get("done" if state == "new" and project.get("aligned") else state, TEXT_DIM)
+        what = state_text(project)
         if project.get("adding"):
             a = project["adding"]
             what, color = f"Adding photos {a['done']}/{a['total'] or '...'}", AMBER
@@ -1368,6 +1379,8 @@ class StudioPanels:
         if run["state"] in ("failed", "stopped"):
             if run["error"]:
                 st._colored(RED, run["error"])
+            if any(s["state"] == "done" for s in run["steps"]):
+                st._dim("The steps with a tick are finished and kept.")
             if link.live_run() is None and st._button(_label(ICON.PLAY, "Continue from there")):
                 link.call("POST", f"/runs/{run['id']}/resume")
         running = run["state"] == "running"
@@ -1469,9 +1482,11 @@ class StudioPanels:
         from imgui_bundle import imgui
         link = self.link
         text = item["name"]
-        if item.get("registered"):
-            text += f"  ({item['registered']:,} of {item['photos']:,})"
-        elif item["state"] != "done":
+        if item["state"] == "done" and item.get("registered"):
+            text += f"  done, {item['registered']:,} of {item['photos']:,} photos"
+        elif item["state"] == "done":
+            text += "  done"
+        else:
             text += f"  {item['state']}"
         opened = self._row(st, item, ICON.CAMERA, text, base)
         if imgui.begin_popup_context_item(f"##a{item['id']}"):

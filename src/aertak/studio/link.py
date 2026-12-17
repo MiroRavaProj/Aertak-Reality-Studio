@@ -20,6 +20,7 @@ import numpy as np
 from aertak import APP_NAME, region
 from aertak.client import Client, ServiceError
 from aertak.projects import MODEL, safe_name
+from engine.backend.errors import NOT_SHOWN, out_of_memory
 
 REFRESH_S = 0.7
 WATCH_S = 5.0
@@ -653,7 +654,7 @@ class StudioLink:
                 getattr(self, f"_view_{kind}")(what)
             except Exception as error:                 # noqa: BLE001 - the hub must go on
                 traceback.print_exc()
-                self.say(f"Could not show it: {error}", bad=True)
+                self.say(NOT_SHOWN if out_of_memory(error) else f"Could not show it: {error}", bad=True)
             finally:
                 viewer.resume_rendering()
         return command
@@ -718,6 +719,9 @@ class StudioLink:
                 self._oblique()
             if align and align.get("folder"):
                 self.region = ShownRegion(self.hub.app.viewer.workspace, place, Path(align["folder"]))
+        if self.hub.app.viewer.load_failure is not None:     # Said already. A click on it tries again.
+            self.shown, self.shown_scene, self.tiles = ("", "", ""), "", []
+            return
         self.shown, self.shown_scene = (project["id"], chunk_id, item["id"]), scene
         self.tiles = report.get("tiles") or []
         survey = self.hub.app.viewer.workspace.survey

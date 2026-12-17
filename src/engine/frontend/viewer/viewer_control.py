@@ -245,6 +245,11 @@ class ViewerSession:
             raise RunStopped()
         self.raise_gpu_failure()
 
+    @property
+    def load_failure(self) -> Exception | None:
+        """Why the last scene or model is not shown, when memory was short."""
+        return getattr(self._viewer, "load_failure", None)
+
     def raise_gpu_failure(self) -> None:
         """Stop the run if the viewer was told of failed work on the shared graphics card: it may be
         the run's own, and then its results are wrong."""

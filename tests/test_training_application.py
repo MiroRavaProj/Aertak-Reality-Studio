@@ -355,6 +355,7 @@ class _FakeHubViewer:
         self.snapped = False
         self.suspend_depth = 0
         self.suspended_during_upload = False
+        self.load_failure = None
 
     @property
     def messages(self) -> list[str]:
