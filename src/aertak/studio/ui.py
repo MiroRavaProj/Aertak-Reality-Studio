@@ -13,22 +13,43 @@ from aertak.trash import BIN
 from engine.survey.photos import PHOTO_SUFFIXES, is_photo
 from engine.survey.video import AUTO, is_video, list_videos, probe
 from engine.frontend.viewer.session import format_count
-from engine.frontend.viewer.ui.studio import (
+from engine.frontend.viewer.ui.palette import (
     ACCENT,
+    ACCENT_FILL,
     AMBER,
     BLUE,
+    BORDER,
+    BUSY,
     GREEN,
-    ICON,
+    GREEN_FILL,
+    GROUND,
+    HEADER_HOVER,
+    INSET,
+    PANEL,
+    RAISED,
     RED,
+    RED_FILL,
     TEXT,
     TEXT_DIM,
     TEXT_FAINT,
+)
+from engine.frontend.viewer.ui.studio import (
+    CTRL,
+    ICON,
+    TEXT_SIZES,
+    THEMES,
     _elide_end,
-    _hex,
     _label,
     _u32,
+    button_width,
+    filled,
+    progress_bar,
+    system_theme,
+    wrapped_line,
 )
 
+CARD = 270  # The least width of a project's card, at 100%.
+SMALL_PAGE = (700, 480)  # Below this, at 100%, the explorer scrolls as a whole.
 STATE_COLORS = {"running": AMBER, "queued": BLUE, "done": GREEN, "failed": RED, "stopped": TEXT_DIM,
                 "new": TEXT_FAINT, "stopping": AMBER}
 STATE_ICONS = {"running": "SPINNER", "queued": "CLOCK", "done": "CIRCLE_CHECK",
@@ -128,10 +149,7 @@ class StudioPanels:
         return clicked and enabled
 
     def _bar(self, fraction: float, color, height: float, text: str = "") -> None:
-        from imgui_bundle import imgui
-        imgui.push_style_color(imgui.Col_.plot_histogram.value, _u32(*color[:3], 0.75))
-        imgui.progress_bar(max(0.0, min(1.0, fraction)), imgui.ImVec2(-1, height), text)
-        imgui.pop_style_color()
+        progress_bar(fraction, (-1, height), text, color)
 
     def _state_icon(self, state: str) -> None:
         from imgui_bundle import imgui
@@ -171,11 +189,14 @@ class StudioPanels:
             imgui.set_next_window_size(imgui.ImVec2(width, height))
             imgui.push_style_var(imgui.StyleVar_.window_padding.value,
                                  imgui.ImVec2(28 * st.scale, 22 * st.scale))
-            imgui.push_style_color(imgui.Col_.window_bg.value, _u32(*_hex(0x17191D)))
-            if imgui.begin("##explorer", None, W.no_decoration.value | W.no_move.value
+            imgui.push_style_color(imgui.Col_.window_bg.value, _u32(*GROUND))
+            # With little room, the whole page scrolls instead of the cards alone.
+            small = width < SMALL_PAGE[0] * st.scale or height < SMALL_PAGE[1] * st.scale
+            bars = W.no_title_bar.value | W.no_resize.value if small else W.no_decoration.value
+            if imgui.begin("##explorer", None, bars | W.no_move.value
                            | W.no_saved_settings.value | W.no_bring_to_front_on_focus.value)[0]:
                 imgui.pop_style_var()
-                self._explorer(st, width)
+                self._explorer(st, width, small)
             else:
                 imgui.pop_style_var()
             imgui.end()
@@ -210,7 +231,7 @@ class StudioPanels:
             ("Region and camera tools",
              "Viewer tools below the Process and Objects panels include controls such as Big splats, reconstruction Region, measurements, saved views, and Camera path when available. The Region limits processing and display; the camera path animates and records a flight through a model."),
             ("Preferences and Help",
-             "The Projects page's Local network panel contains network, storage, GPU, and licensing options. File > Preferences sets the reconstruction-region percentage and update checks. Help contains this tour, the online documentation, controls, and About."),
+             "The Projects page's Local network panel contains network, storage, GPU, and licensing options. File > Preferences sets the text size, the dark or light theme, the reconstruction-region percentage and update checks. Help contains this tour, the online documentation, controls, and About."),
         )
         name = "###aertak_tutorial"
         if not imgui.is_popup_open(name):
@@ -254,7 +275,7 @@ class StudioPanels:
                 self.link.mark_tutorial_seen()
             imgui.end_popup()
 
-    def _explorer(self, st, width: float) -> None:
+    def _explorer(self, st, width: float, small: bool) -> None:
         from imgui_bundle import imgui
         link, sc = self.link, st.scale
         self._text(st, APP_NAME, 1.9, bold=True)
@@ -274,23 +295,30 @@ class StudioPanels:
             link.pick_file()
         self._tip("An Aertak project, an older survey (.perfgs) or a 3D model (.ply).")
         imgui.same_line()
-        imgui.set_next_item_width(260 * sc)
+        imgui.set_next_item_width(min(260 * sc, imgui.get_content_region_avail().x))
         imgui.set_cursor_pos_y(imgui.get_cursor_pos_y() + imgui.get_frame_height() * 0.12)
         _, self.search = imgui.input_text_with_hint("##search", "Search projects", self.search)
         imgui.spacing()
         self._batch(st)
         imgui.spacing()
-        side = 350 * sc
+        side, gap = 350 * sc, 24 * sc
         space = imgui.get_content_region_avail()
         child = imgui.ChildFlags_
+        tall = child.auto_resize_y.value if small else 0
+        beside = space.x >= side + gap + CARD * sc + 14 * sc
+        if small:
+            space.y = 0
         imgui.push_style_color(imgui.Col_.child_bg.value, 0)
-        if imgui.begin_child("##cards", imgui.ImVec2(space.x - side - 24 * sc, space.y)):
+        if imgui.begin_child("##cards", imgui.ImVec2(space.x - side - gap if beside else space.x, space.y), tall):
             self._cards(st)
         imgui.end_child()
         imgui.pop_style_color()
-        imgui.same_line(0, 24 * sc)
-        imgui.push_style_color(imgui.Col_.child_bg.value, _u32(*_hex(0x202329)))
-        if imgui.begin_child("##side", imgui.ImVec2(side, space.y), child.borders.value
+        if beside:
+            imgui.same_line(0, gap)
+        else:
+            side = space.x
+        imgui.push_style_color(imgui.Col_.child_bg.value, _u32(*PANEL))
+        if imgui.begin_child("##side", imgui.ImVec2(side, space.y), tall | child.borders.value
                              | child.always_use_window_padding.value):
             self._queue(st)
             self._access(st)
@@ -311,18 +339,19 @@ class StudioPanels:
         self.batch_preset = self.batch_preset or link.default_preset
         picked = self._combo("##batch", self.batch_preset, self._preset_options(), 180 * st.scale)
         self.batch_preset = picked or self.batch_preset
-        imgui.same_line()
-        if imgui.button(_label(ICON.PLAY, "Process them")):
+        words = _label(ICON.PLAY, "Process them")
+        wrapped_line(button_width(words))
+        if imgui.button(words):
             order = [p["id"] for p in self._found() if p["id"] in self.selected]
             link.run(order, self.batch_preset)
             self.selected.clear()
-        imgui.same_line()
-        smart = link.settings.get("at_once") == "smart"
-        changed, smart = imgui.checkbox("Overlap when the GPU has room", smart)
+        smart, words = link.settings.get("at_once") == "smart", "Overlap when the GPU has room"
+        wrapped_line(button_width(words) + imgui.get_frame_height())
+        changed, smart = imgui.checkbox(words, smart)
         if changed:
             link.set(at_once="smart" if smart else "one")
         self._tip("On: one project trains while the next aligns its photos. Off: strictly one after another.")
-        imgui.same_line()
+        wrapped_line(button_width("Clear"))
         if imgui.button("Clear"):
             self.selected.clear()
 
@@ -345,7 +374,7 @@ class StudioPanels:
                 st._dim("Press New project, or drop a folder of photos or a video here.")
             return
         avail = imgui.get_content_region_avail().x - 14 * sc
-        columns = max(1, int((avail + gap) // (270 * sc + gap)))
+        columns = max(1, int((avail + gap) // (CARD * sc + gap)))
         w = min(340 * sc, (avail - gap * (columns - 1)) / columns)
         for n, project in enumerate(found):
             if n % columns:
@@ -390,7 +419,7 @@ class StudioPanels:
         draw = imgui.get_window_draw_list()
         end = imgui.ImVec2(p.x + w, p.y + h)
         ticked = project["id"] in self.selected
-        draw.add_rect_filled(p, end, _u32(*_hex(0x262A31 if hovered else 0x202329)), 8 * sc)
+        draw.add_rect_filled(p, end, _u32(*(RAISED if hovered else PANEL)), 8 * sc)
         tex = self._thumb(st, project)
         corner = imgui.ImVec2(p.x + w, p.y + picture)
         if tex is not None:
@@ -398,14 +427,14 @@ class StudioPanels:
                                    imgui.ImVec2(1, 1), 0xFFFFFFFF, 8 * sc,
                                    imgui.ImDrawFlags_.round_top.value)
         else:
-            draw.add_rect_filled(p, corner, _u32(*_hex(0x1A1C21)), 8 * sc,
+            draw.add_rect_filled(p, corner, _u32(*INSET), 8 * sc,
                                  imgui.ImDrawFlags_.round_top.value)
             imgui.push_font(st.font_regular, st.font_size * 2.4)
             size = imgui.calc_text_size(ICON.IMAGES)
             draw.add_text(imgui.ImVec2(p.x + (w - size.x) / 2, p.y + (picture - size.y) / 2),
                           _u32(*TEXT_FAINT), ICON.IMAGES)
             imgui.pop_font()
-        draw.add_rect(p, end, _u32(*(ACCENT if ticked or hovered else _hex(0x30343D))), 8 * sc,
+        draw.add_rect(p, end, _u32(*(ACCENT if ticked or hovered else BORDER)), 8 * sc,
                       (2 if ticked else 1) * sc)
         state, run = project["state"], project.get("run")
         x, y = p.x + 14 * sc, p.y + picture + 10 * sc
@@ -430,9 +459,9 @@ class StudioPanels:
             fill = progress_of(run)
             by = p.y + h - 5 * sc
             draw.add_rect_filled(imgui.ImVec2(p.x + 1, by), imgui.ImVec2(end.x - 1, end.y - 1),
-                                 _u32(1, 1, 1, 0.07), 3 * sc)
+                                 _u32(*TEXT, 0.07), 3 * sc)
             draw.add_rect_filled(imgui.ImVec2(p.x + 1, by),
-                                 imgui.ImVec2(p.x + 1 + (w - 2) * fill, end.y - 1), _u32(*color), 3 * sc)
+                                 imgui.ImVec2(p.x + 1 + (w - 2) * fill, end.y - 1), _u32(*BUSY), 3 * sc)
         draw.add_text(imgui.ImVec2(x, y), _u32(*color), what)
         if project["seconds"]:
             took = clock(project["seconds"])
@@ -491,8 +520,11 @@ class StudioPanels:
             imgui.spacing()
             self._state_icon(run["state"])
             imgui.same_line()
-            imgui.text_unformatted(_elide_end(run["project_name"], imgui.get_content_region_avail().x - 90 * st.scale))
-            imgui.same_line(imgui.get_window_width() - 92 * st.scale)
+            # Room for the buttons: earlier, later and stop.
+            room = 3 * button_width(ICON.ARROW_DOWN or "down") + 2 * imgui.get_style().item_spacing.x
+            right = imgui.get_cursor_pos_x() + imgui.get_content_region_avail().x - room
+            imgui.text_unformatted(_elide_end(run["project_name"], right - imgui.get_cursor_pos_x() - 8 * st.scale))
+            imgui.same_line(right)
             if run["state"] == "queued":
                 if self._icon_button("ARROW_UP", "up", "Earlier"):
                     link.call("POST", f"/runs/{run['id']}/move", by=-1)
@@ -506,7 +538,7 @@ class StudioPanels:
             total = clock(sum(seconds_of(s) for s in run["steps"]))
             if step is not None:
                 st._dim(f"{step['title']}: {step['detail']}")
-                self._bar(progress_of(run), AMBER, 16 * st.scale, f"{step['fraction'] * 100:.0f}%")
+                self._bar(progress_of(run), BUSY, 16 * st.scale, f"{step['fraction'] * 100:.0f}%")
                 st._dim(f"step {clock(seconds_of(step))}, total {total}", wrap=False)
             else:
                 st._dim(run.get("waiting") or "waiting")
@@ -589,7 +621,7 @@ class StudioPanels:
         for value, label in (("auto", "Automatic"), ("vulkan", "Vulkan"), ("d3d12", "Direct3D 12"), ("metal", "Metal")):
             if value != "auto" and value not in gpucheck.ORDER:
                 continue
-            imgui.same_line()
+            wrapped_line(button_width(label) + imgui.get_frame_height())
             if imgui.radio_button(f"{label}##gpu_api", s.get("gpu_api", "auto") == value):
                 link.set(gpu_api=value)
         self._tip("What the next steps, and Studio from its next start, run on. Both give the same "
@@ -669,8 +701,9 @@ class StudioPanels:
             imgui.open_popup(name)
             d["opened"] = True
         vp, sc = imgui.get_main_viewport(), st.scale
-        imgui.set_next_window_pos(vp.get_center(), imgui.Cond_.appearing.value, imgui.ImVec2(0.5, 0.5))
-        imgui.set_next_window_size(imgui.ImVec2(520 * sc, 0))
+        # Always in the middle: it cannot be moved, and the text size can change while it is open.
+        imgui.set_next_window_pos(vp.get_center(), imgui.Cond_.always.value, imgui.ImVec2(0.5, 0.5))
+        imgui.set_next_window_size(imgui.ImVec2(min(520 * sc, vp.size.x - 16 * sc), 0))
         W = imgui.WindowFlags_
         if imgui.begin_popup_modal(name, None, W.no_title_bar.value | W.always_auto_resize.value)[0]:
             if getattr(self, f"_dialog_{d['kind']}")(st, d) or imgui.is_key_pressed(imgui.Key.escape):
@@ -700,7 +733,7 @@ class StudioPanels:
             link.live = False  # Until the next start, when it is asked again.
         return False
 
-    def _yes_no(self, st, yes: str, enabled: bool, do, color=ACCENT) -> bool:
+    def _yes_no(self, st, yes: str, enabled: bool, do, color=ACCENT_FILL) -> bool:
         from imgui_bundle import imgui
         imgui.spacing()
         imgui.separator()
@@ -820,7 +853,7 @@ class StudioPanels:
         self._text(st, d["title"], 1.2, AMBER, bold=True)
         imgui.spacing()
         imgui.text_wrapped(d["body"])
-        return self._yes_no(st, d["button"], True, d["do"], RED)
+        return self._yes_no(st, d["button"], True, d["do"], RED_FILL)
 
     def _dialog_name(self, st, d: dict) -> bool:
         from imgui_bundle import imgui
@@ -832,6 +865,21 @@ class StudioPanels:
     def _dialog_preferences(self, st, d: dict) -> bool:
         from imgui_bundle import imgui
         self._text(st, "Preferences", 1.3, bold=True)
+        imgui.spacing()
+        half = (imgui.get_content_region_avail().x - imgui.get_style().item_spacing.x) / 2
+        second = imgui.get_cursor_pos_x() + half + imgui.get_style().item_spacing.x
+        imgui.text_unformatted("Text size")
+        imgui.same_line(second)
+        imgui.text_unformatted("Theme")
+        size = self._combo("##text_size", f"{st.text_size * 100:.0f}%",
+                           [(f"{v * 100:.0f}%",) * 2 for v in TEXT_SIZES], half)
+        imgui.same_line(second)
+        theme = self._combo("##theme", st.theme, [(k, t) for k, t in THEMES.items()
+                                                  if k != "system" or system_theme() is not None], half)
+        if size or theme:
+            st.set_look(float(size[:-1]) / 100 if size else None, theme)
+        st._dim(f"These two apply at once. {CTRL} with + and - changes the text size everywhere, {CTRL}+0 sets it back "
+                "to 100%. A small window may show less than you choose, so that everything stays in reach.")
         imgui.spacing()
         imgui.text_unformatted("Reconstruction region: aligned points inside")
         imgui.set_next_item_width(-1)
@@ -1046,26 +1094,68 @@ class StudioPanels:
             self._dialog = {"kind": "background", "pw": "", "pw2": ""}
         imgui.separator()
 
-    def tabs(self, st) -> None:
+    def _tab_names(self, st) -> list[tuple[str, str]]:
+        """(id, text) of the open projects."""
+        names, out = {p["id"]: p for p in self.link.projects}, []
+        for pid in list(self.link.open_tabs):
+            p = names.get(pid)
+            text = _elide_end(p["name"], 150 * st.scale) if p else "..."
+            if p and p["state"] == "running" and p.get("run"):
+                text += f"  {progress_of(p['run']) * 100:.0f}%"
+            out.append((pid, text))
+        return out
+
+    def _tabs_word(self, st) -> str:
+        """The menu in place of the tabs, named after what is shown."""
+        link = self.link
+        shown = dict(self._tab_names(st)).get(link.project_id, "") if link.page == "project" else ""
+        return _elide_end(shown, 90 * st.scale) or ("Viewer" if link.page == "classic" else "Projects")
+
+    def tabs_width(self, st) -> tuple[float, float]:
+        """The room the tabs need: as one menu, and side by side."""
+        from imgui_bundle import imgui
+        space = imgui.get_style().item_spacing.x
+        wide = button_width(_label(ICON.TABLE_CELLS_LARGE, "Projects")) + 10 * st.scale + 2 * space
+        wide += sum(button_width(text) + button_width(ICON.XMARK or "x") + space for _, text in self._tab_names(st))
+        if self.link.page == "classic":
+            wide += button_width("Viewer") + space
+        least = imgui.calc_text_size(f"{self._tabs_word(st)} {ICON.CARET_DOWN}").x + 4 * space
+        return min(least, wide), wide
+
+    def _tabs_menu(self, st) -> None:
+        """The tabs as a menu, when the bar has no room for them."""
+        from imgui_bundle import imgui
+        link = self.link
+        if not imgui.begin_menu(f"{self._tabs_word(st)} {ICON.CARET_DOWN}###tabs"):
+            return
+        if imgui.menu_item_simple(_label(ICON.TABLE_CELLS_LARGE, "Projects"), None, link.page == "explorer"):
+            link.explorer()
+        for pid, text in self._tab_names(st):
+            if imgui.menu_item_simple(f"{text}###tab_{pid}", None, link.page == "project" and pid == link.project_id):
+                link.open_project(pid)
+        if link.page == "project" and imgui.menu_item_simple(_label(ICON.XMARK, "Close this tab")):
+            link.close_tab(link.project_id)
+        imgui.end_menu()
+
+    def tabs(self, st, room: float) -> None:
         from imgui_bundle import imgui
         link, sc = self.link, st.scale
-        names = {p["id"]: p for p in link.projects}
+        if self.tabs_width(st)[1] > room:
+            self._tabs_menu(st)
+            return
         imgui.dummy(imgui.ImVec2(10 * sc, 0))
+        imgui.push_style_var(imgui.StyleVar_.frame_border_size.value, 0.0)
 
         def tab(text: str, on: bool, key: str) -> bool:
             imgui.push_style_color(imgui.Col_.text.value, _u32(*(TEXT if on else TEXT_DIM)))
-            imgui.push_style_color(imgui.Col_.button.value, _u32(*_hex(0x2F343E)) if on else 0)
+            imgui.push_style_color(imgui.Col_.button.value, _u32(*HEADER_HOVER) if on else 0)
             clicked = imgui.button(f"{text}###tab_{key}")
             imgui.pop_style_color(2)
             return clicked
 
         if tab(_label(ICON.TABLE_CELLS_LARGE, "Projects"), link.page == "explorer", "all"):
             link.explorer()
-        for pid in list(link.open_tabs):
-            p = names.get(pid)
-            text = _elide_end(p["name"], 150 * sc) if p else "..."
-            if p and p["state"] == "running" and p.get("run"):
-                text += f"  {progress_of(p['run']) * 100:.0f}%"
+        for pid, text in self._tab_names(st):
             if tab(text, link.page == "project" and pid == link.project_id, pid):
                 link.open_project(pid)
             imgui.same_line(0, 0)
@@ -1077,12 +1167,13 @@ class StudioPanels:
             self._tip("Close the tab; what runs goes on")
         if link.page == "classic":
             tab("Viewer", True, "classic")
+        imgui.pop_style_var()
 
     def about(self, st) -> None:
         from imgui_bundle import imgui
         imgui.text_unformatted(f"Version {__version__}. Drone photos to 3D models and orthophotos.")
         for tool in self.link.tools:
-            st._dim(f"{tool['title']}: {tool['licence']}", wrap=False)
+            st._dim(f"{tool['title']}: {tool['licence']}")
 
     # a project
 
@@ -1094,11 +1185,11 @@ class StudioPanels:
                                                 ("objects", ICON.SITEMAP, "Objects"))):
             if k:
                 imgui.same_line()
-            on = self.view == key
-            imgui.push_style_color(imgui.Col_.button.value, _u32(*(ACCENT[:3] if on else _hex(0x2A2E36)[:3]), 0.9))
-            if imgui.button(f"{_label(icon, title)}##view_{key}", imgui.ImVec2(half, imgui.get_frame_height() * 1.15)):
+            with filled(on=self.view == key):
+                clicked = imgui.button(f"{_label(icon, title)}##view_{key}",
+                                       imgui.ImVec2(half, imgui.get_frame_height() * 1.15))
+            if clicked:
                 self.view = key
-            imgui.pop_style_color()
         imgui.spacing()
         if project is None:
             st._dim(link.problem or "Opening the project...")
@@ -1152,7 +1243,7 @@ class StudioPanels:
         adding = chunk.get("adding")
         if adding:
             st._dim(f"Adding {adding['folder']}")
-            self._bar(adding["done"] / max(1, adding["total"]), AMBER, 18 * sc,
+            self._bar(adding["done"] / max(1, adding["total"]), BUSY, 18 * sc,
                       f"{adding['done']} / {adding['total']}")
         elif chunk.get("problem"):
             st._colored(RED, chunk["problem"])
@@ -1189,11 +1280,11 @@ class StudioPanels:
                       "the old alignment stays.")
         imgui.spacing()
         if run is not None:
-            if st._primary_button(_label(ICON.STOP, "Stop"), color=RED):
+            if st._primary_button(_label(ICON.STOP, "Stop"), color=RED_FILL):
                 link.call("POST", f"/runs/{run['id']}/stop")
         else:
             steps = [{"tool": s["tool"], "settings": s["settings"]} for s in self.steps.values() if s["on"]]
-            if st._primary_button(_label(ICON.PLAY, "Start the ticked steps"), color=GREEN, enabled=bool(
+            if st._primary_button(_label(ICON.PLAY, "Start the ticked steps"), color=GREEN_FILL, enabled=bool(
                     steps and (chunk["count"] or aligned) and link.connected)):
                 link.run([project["id"]], "" if self.edited else self.preset, steps, self.chunk,
                          self._source(chunk), self.realign)
@@ -1357,7 +1448,7 @@ class StudioPanels:
                 detail = f"{s['fraction'] * 100:.0f}%"
                 if s.get("rate"):
                     detail += f"   {s['rate']:.0f} it/s"
-                self._bar(s["fraction"], AMBER, 18 * sc, detail)
+                self._bar(s["fraction"], BUSY, 18 * sc, detail)
                 st._dim(s["detail"])
                 if s["step"] == "align":
                     self._phases(st, s)
@@ -1393,7 +1484,7 @@ class StudioPanels:
         if not link.log_text or not st._section("Log", ICON.TERMINAL, default_open=False):
             return
         imgui.push_font(st.font_mono, st.font_size * 0.9)
-        imgui.push_style_color(imgui.Col_.child_bg.value, _u32(*_hex(0x141519)))
+        imgui.push_style_color(imgui.Col_.child_bg.value, _u32(*INSET))
         if imgui.begin_child("##runlog", imgui.ImVec2(0, 220 * st.scale), imgui.ChildFlags_.borders.value,
                              imgui.WindowFlags_.horizontal_scrollbar.value):
             imgui.text_unformatted(link.log_text[-12000:])

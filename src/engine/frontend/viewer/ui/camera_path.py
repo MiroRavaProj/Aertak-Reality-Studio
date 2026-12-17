@@ -166,7 +166,7 @@ class CameraPathUI:
 
     def bar(self, draw, vp) -> None:
         from imgui_bundle import imgui
-        from engine.frontend.viewer.ui.studio import ACCENT
+        from engine.frontend.viewer.ui.studio import filled, wrapped_line
         e, st = self.editor, self.st
         if e.picking:
             self._label(draw, PICK_HINTS[e.picking])
@@ -177,7 +177,7 @@ class CameraPathUI:
         W, V = imgui.WindowFlags_, imgui.ImVec2
         flags = (W.no_decoration.value | W.no_move.value | W.no_saved_settings.value
                  | W.always_auto_resize.value | W.no_focus_on_appearing.value | W.no_nav.value)
-        imgui.set_next_window_pos(V(vp.x + vp.w * 0.5, vp.y + vp.h - 44 * sc), 0, V(0.5, 1.0))
+        imgui.set_next_window_pos(V(vp.x + vp.w * 0.5, vp.y + vp.h - (44 if vp.h > 360 * sc else 8) * sc), 0, V(0.5, 1.0))
         imgui.set_next_window_size_constraints(V(width, 0), V(width, 1e6))
         imgui.set_next_window_bg_alpha(0.86)
         imgui.push_style_var(imgui.StyleVar_.window_rounding.value, 8 * sc)
@@ -189,17 +189,16 @@ class CameraPathUI:
             editing = e.editing
 
             def button(icon: str, tip: str, action, *, on: bool = False, enabled: bool = True) -> None:
-                if on:
-                    imgui.push_style_color(imgui.Col_.button.value, self.tools._u32(*ACCENT))
+                if icon not in ("PLAY", "PAUSE"):   # The first one.
+                    wrapped_line(size.x)
                 imgui.begin_disabled(not enabled)
-                if imgui.button(f"{self.tools._icon(icon)}##path{icon}", size):
+                with filled(on=on):
+                    clicked = imgui.button(f"{self.tools._icon(icon)}##path{icon}", size)
+                if clicked:
                     action()
                 imgui.end_disabled()
-                if on:
-                    imgui.pop_style_color()
                 if imgui.is_item_hovered(imgui.HoveredFlags_.allow_when_disabled.value):
                     imgui.set_tooltip(tip)
-                imgui.same_line()
 
             button("PAUSE" if e.playing else "PLAY", "Play / pause (Space)",
                    e.pause if e.playing else e.play, enabled=able)
@@ -209,9 +208,10 @@ class CameraPathUI:
                    on=e.repeat or e.path.looped, enabled=not e.path.looped)
             button("EYE", "Look through the path's camera while playing. Off: watch it move along the path",
                    lambda: e.set_through(not e.through), on=e.through)
+            clock = f" {_clock(e.time)} / {_clock(e.duration)} "
+            wrapped_line(imgui.calc_text_size(clock).x)
             imgui.align_text_to_frame_padding()
-            imgui.text_unformatted(f" {_clock(e.time)} / {_clock(e.duration)} ")
-            imgui.same_line()
+            imgui.text_unformatted(clock)
             button("PLUS", "Add the current view as a keyframe (K)", e.add_view)
             button("DIAMOND", "Add a keyframe at the playhead", e.add_at_playhead, enabled=able)
             button("TRASH", "Remove the selected keyframe (Delete)", lambda: e.remove(e.selected),
@@ -223,7 +223,6 @@ class CameraPathUI:
             button("FILM", "Record the path as a video...", self.request_video,
                    enabled=able and self._idle)
             button("XMARK", "Close the camera path (it is kept)", self.toggle)
-            imgui.new_line()
             self._track(width - 16 * sc)
         imgui.end()
         imgui.pop_style_var(3)
@@ -236,8 +235,8 @@ class CameraPathUI:
         sampler = e.sampler()
         if sampler is None:
             imgui.push_text_wrap_pos(0.0)
-            imgui.text_disabled("Move to where the camera should start and press K, move on and press K again. "
-                                "Or use the orbit button and click a point of the model."
+            imgui.text_disabled("Move to the start and press K, move on and press K again. "
+                                "Or click the orbit button and then a point of the model."
                                 if not e.path.keys else "One keyframe. Move the view and press K to add the next.")
             imgui.pop_text_wrap_pos()
             return

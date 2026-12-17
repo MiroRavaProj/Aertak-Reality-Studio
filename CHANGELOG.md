@@ -4,6 +4,14 @@ Each release's section here is the top of its release page on GitHub.
 
 ## Unreleased
 
+**New**
+- Text size: make the whole of Studio larger or smaller, from 80% to 200%, under **File > Preferences**, under **View > Text size**, or with Ctrl (Cmd on a Mac) and +, - and 0. It comes on top of the display scale of the system, applies at once and is remembered.
+- A light theme: the sun or moon button after **Feedback** switches between dark and light, and **File > Preferences** can also follow the system, on Windows and Mac. The window's title bar follows too. The 3D view, maps and photos keep their dark surround, on which models are easier to judge.
+
+**Better**
+- Grey and red text in the dark theme is a little lighter, so that it reads better. The labels on the 3D view have a less transparent background, and the list of the weakest photos shows each score's colour as a dot.
+- In small windows the top bar, the tools over the 3D view and the camera path's timeline use more than one row or fewer words, instead of being cut off.
+
 **Fixed**
 - Photos with wrong GPS, such as phone photos taken indoors, no longer stop the alignment. When the photos do not fit their GPS, Aertak says so and aligns them again without it; the model then has no coordinates and no real size. A GPS position of exactly 0, 0 counts as none.
 
