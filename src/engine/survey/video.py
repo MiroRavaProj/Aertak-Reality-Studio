@@ -96,7 +96,7 @@ def list_videos(root: Path) -> list[Path]:
     for folder, folders, names in os.walk(root):
         folders[:] = [f for f in folders if f != "_survey"]
         out += [Path(folder, n) for n in names if Path(n).suffix.lower() in VIDEO_SUFFIXES
-                and not n.startswith("._") and Path(n).suffix.lower() != ".lrv"]
+                and not n.startswith("._") and Path(n).suffix.lower() != ".lrv" and not insta360.is_preview(n)]
     return recordings(sorted(out))
 
 
@@ -111,7 +111,7 @@ def probe(path: Path) -> Video:
     """ValueError when it is not a video that can be read."""
     import cv2
     path = Path(path)
-    if advice := EXPORT_FIRST.get(path.suffix.lower()):
+    if advice := EXPORT_FIRST.get(".lrv" if insta360.is_preview(path) else path.suffix.lower()):
         raise ValueError(f"{path.name} {advice}")
     video = _open(path)
     try:
@@ -322,7 +322,8 @@ def extract_apart(path: Path, folder: Path, rate: float = AUTO,
                 run.wait()
         if run.returncode:
             said = log.read_text(encoding="utf-8", errors="replace").strip()
-            raise ValueError(f"{path.name}: {said.splitlines()[-1][-300:] if said else 'reading it failed'}")
+            why = said.splitlines()[-1] if said else "reading it failed"
+            raise ValueError(why if why.startswith(path.name) else f"{path.name}: {why[-300:]}")
         count = _count(folder)
         if not count:
             raise ValueError(f"no pictures in {path.name}")
@@ -338,6 +339,7 @@ def _count(folder: Path) -> int:
 
 
 def main() -> None:
+    sys.stderr.reconfigure(encoding="utf-8")  # As the log is read, whatever the computer's language.
     try:
         extract(Path(sys.argv[1]), Path(sys.argv[2]), float(sys.argv[3]))
     except ValueError as error:

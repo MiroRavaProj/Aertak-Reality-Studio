@@ -21,13 +21,15 @@ SMALL = (768, 384)  # The size the movement is measured at.
 LOOK_WIDTH = 5120  # Sharpness is judged at: a quarter of it is about a training picture.
 LEVEL = 40.0  # Degrees above and below the horizon that are looked at.
 STILL = math.radians(0.15)  # Less movement than this from one picture to the next is taken for none.
+DARK = 24  # A row without a pixel brighter than this is taken for a black bar.
+_DEEPEST = 16  # Boxes inside each other; those that matter are nine deep.
 _UUID = bytes.fromhex("ffcc8263f8554a938814587a02521fdd")
 _INSIDE = {b"moov": 0, b"trak": 0, b"mdia": 0, b"minf": 0, b"stbl": 0, b"stsd": 8, b"sv3d": 0, b"proj": 0}
 _PICTURES = (b"avc1", b"avc3", b"hvc1", b"hev1", b"dvh1", b"dvhe", b"av01", b"vp09", b"mp4v", b"apcn", b"apch",
              b"apcs", b"apco", b"ap4h", b"ap4x")
 
 
-def boxes(file: BinaryIO, start: int, end: int) -> Iterator[tuple[bytes, int, int, int]]:
+def boxes(file: BinaryIO, start: int, end: int, deep: int = 0) -> Iterator[tuple[bytes, int, int, int]]:
     """(kind, where it starts, where its content starts, its end) of the MP4 boxes there, those that matter also
     from inside others."""
     while start + 8 <= end:
@@ -44,8 +46,8 @@ def boxes(file: BinaryIO, start: int, end: int) -> Iterator[tuple[bytes, int, in
             return
         yield kind, start, inside, stop
         skip = 78 if kind in _PICTURES else _INSIDE.get(kind)
-        if skip is not None:
-            yield from boxes(file, inside + skip, stop)
+        if skip is not None and deep < _DEEPEST:
+            yield from boxes(file, inside + skip, stop, deep + 1)
         start = stop
 
 
@@ -89,6 +91,13 @@ def double(width: int, height: int) -> bool:
     return abs(width - 2 * height) <= 2
 
 
+def barred(grey: np.ndarray) -> bool:
+    """Whether a small grey picture has black bars above and below, as a wide film in a 2:1 video does: to
+    :func:`engine.sfm.cube.wraps` they look like poles. So does a picture that is all black."""
+    edge = max(1, len(grey) // 40)
+    return max(grey[:edge].max(), grey[-edge:].max()) < DARK
+
+
 def is_360(path: Path, video: cv2.VideoCapture, width: int, height: int, frames: float) -> bool:
     """Whether the frames of the open ``video`` are whole spheres; ValueError for 360° videos of a kind that cannot be
     used."""
@@ -108,8 +117,9 @@ def is_360(path: Path, video: cv2.VideoCapture, width: int, height: int, frames:
             video.set(cv2.CAP_PROP_POS_FRAMES, int(frames * part))
         found, picture = video.read()
         if found:
-            votes.append(cube.wraps(cv2.cvtColor(cv2.resize(picture, (width // 8, height // 8),
-                                                            interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY)))
+            grey = cv2.cvtColor(cv2.resize(picture, (width // 8, height // 8), interpolation=cv2.INTER_AREA),
+                                cv2.COLOR_BGR2GRAY)
+            votes.append(not barred(grey) and cube.wraps(grey))
     return bool(sum(votes) * 2 > len(votes))
 
 

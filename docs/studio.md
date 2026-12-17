@@ -72,9 +72,11 @@ camera goes, not where it looks.
 - **Stitched videos**, twice as wide as high, work from any camera. Export them from the camera's software as 360°
   video, not reframed, and as large as it offers: 8K, or 5.7K for older cameras. 3D videos (one picture for each
   eye) are not taken.
-- **`.insv` files** work as the camera wrote them: the X3, and the Antigravity A1 drone, were tested. If the camera wrote
-  two files (`_00_` and `_10_`), keep both in one folder. Aertak puts the two lenses together with the calibration in
-  the file, checks that they agree where they meet, and otherwise asks for an export.
+- **`.insv` files** work as the camera wrote them: the X3, and the Antigravity A1 drone, were tested. Other
+  Insta360 cameras may work, but none was tried. If the camera wrote two files (`_00_` and `_10_`), keep both in one
+  folder. Aertak puts the two lenses together with the calibration in the file, checks that they agree where they
+  meet, and otherwise asks for an export. For that it has to see something there that is not right beside the camera:
+  a dark place or a narrow corridor can be refused.
 - What is within about a metre of the camera can be cut or doubled where the two lenses meet. `.insv` files are not
   steadied, and their GPS and motion sensors are not read.
 - GoPro's `.360` and DJI's `.osv` files have to be exported first.

@@ -5,7 +5,7 @@ Each release's section here is the top of its release page on GitHub.
 ## Unreleased
 
 **New**
-- 360° videos: add one like any other video, and its photos are 360° photos. Stitched videos (twice as wide as high) of any camera work, and so do `.insv` files from Insta360 cameras and the Antigravity A1, without the maker's software. Aertak checks that the two lenses fit together, and says how to export the video when they do not. New photos are taken as the camera moves on, not while it stands or turns on the spot.
+- 360° videos: add one like any other video, and its photos are 360° photos. Stitched videos (twice as wide as high) of any camera work, and so do `.insv` files with two lenses, without the maker's software: tried with the Insta360 X3 and the Antigravity A1. Files of other Insta360 cameras are read the same way, but none was tried yet. Aertak checks that the two lenses fit together, and says how to export the video when they do not. New photos are taken as the camera moves on, not while it stands or turns on the spot.
 
 ## 0.4.0
 

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import math
 import struct
+import time
 from pathlib import Path
 
 import cv2
@@ -110,6 +111,10 @@ def test_360_videos_are_recognized(tmp_path, world):
     assert video.probe(marked).panorama and video.probe(write(tmp_path / "plain.mp4", frames)).panorama
     assert not video.probe(write(tmp_path / "wide.mp4", [f[200:420, 300:740] for f in frames])).panorama
     assert not video.probe(write(tmp_path / "screen.mp4", [f[:, :1000] for f in frames])).panorama
+    film = np.zeros((640, 1280, 3), np.uint8)  # A wide film, dark, with black bars above and below.
+    film[53:587] = cv2.resize(frames[0][100:400, 200:1000], (1280, 534)) // 4
+    assert not video.probe(write(tmp_path / "film.mp4", [film] * 5)).panorama
+    assert not video.probe(write(tmp_path / "black.mp4", [film * 0] * 5)).panorama
     for mark, advice in (({"StereoMode": "top-bottom"}, "3D"), ({"ProjectionType": "cubemap"}, "2:1")):
         with pytest.raises(ValueError, match=advice):
             video.probe(add(write(tmp_path / "other.mp4", frames), says(**mark)))
@@ -219,10 +224,11 @@ def one_file(first, second, path):
     return path
 
 
-def recording(folder, world, text=None, together=False, swap=False, frames=12, table=False, model="Insta360 X9", **how):
+def recording(folder, world, text=None, together=False, swap=False, frames=12, table=False, model="Insta360 X9",
+              rig=None, **how):
     """A recording of the made-up camera moving on; the file to add."""
     text = text or numbers()
-    rig = insta360._rig(numbers(), {})
+    rig = rig or insta360._rig(numbers(), {})
     pictures = [fisheyes(world, rig, at=(0.04 * n, 0, 0), **how) for n in range(frames)]
     paths = [folder / f"VID_20260101_120000_{lens}0_001.insv" for lens in (0, 1)]
     for n, path in enumerate(paths):
@@ -263,9 +269,13 @@ def test_a_drones_first_lens_looks_down(tmp_path, world):
     assert cv2.absdiff(first, seen(world, down, (0.04 * n, 0, 0)))[5:-5].mean() < 12
 
 
-def test_a_calibration_that_does_not_fit_is_refused(tmp_path, world):
-    """Never a poor panorama without a word."""
-    path = recording(tmp_path, world, numbers(off=2.0))
+@pytest.mark.parametrize("angle, degrees", [(0, 0.4), (0, -0.4), (0, 2), (1, 0.4), (1, -0.4), (2, 0.3), (2, 2)])
+def test_a_calibration_that_does_not_fit_is_refused(tmp_path, world, angle, degrees):
+    """Never a poor panorama without a word. A lens tilted sideways moves things across the seam, one way here and the
+    other way there."""
+    text = numbers().split("_")
+    text[1 + 19 + 5 + angle] = f"{float(text[1 + 19 + 5 + angle]) + degrees:g}"
+    path = recording(tmp_path, world, "_".join(text))
     with pytest.raises(ValueError, match="do not fit together.*Insta360 Studio or Antigravity Studio"):
         video.extract(path, tmp_path / "out")
     assert not (tmp_path / "out").exists()
@@ -273,12 +283,87 @@ def test_a_calibration_that_does_not_fit_is_refused(tmp_path, world):
 
 def test_the_newer_calibration_has_more_terms():
     text = numbers(13).split("_")
-    text[12:25] = ["0.01", "0.02", "0.03", "0.04", "0.001", "0.002", "0.003", "0.004", "0.005", "0.006", "0", "0", "0"]
+    text[12:25] = ["0.01", "0.02", "0.03", "0.04", "0.05", "0.001", "0.002", "0.003", "0.004", "0.005", "0.006", "0.007",
+                   "0.008"]
     rig = insta360._rig("_".join(text), {})
-    assert rig.lenses[0].radial == (0.01, 0.02, 0.03, 0.04) and rig.lenses[0].tangential == (0.001, 0.002)
-    assert rig.lenses[0].prism == (0.003, 0.004, 0.005, 0.006) and rig.apart == pytest.approx(APART)
+    assert rig.apart == pytest.approx(APART)
+    x, y, r = 0.3, -0.2, 0.13  # Written out, as the layout is described.
+    grow = 1 + 0.01 * r + 0.02 * r ** 2 + 0.03 * r ** 3 + 0.04 * r ** 4 + 0.05 * r ** 5
+    a, b = 0.001 + 0.003 * r, 0.002 + 0.004 * r
+    z = ((1 - r) / (1 + r))  # The direction that a centre of 1 behind the sphere shows at (x, y).
+    u, v = rig.lenses[0].project(np.array([x * (1 + z), y * (1 + z), z]), SIDE)
+    assert (u - CENTRES[0][0]) / FOCAL == pytest.approx(
+        x * grow + (r + 2 * x * x) * a + 2 * x * y * b + 0.005 * r + 0.007 * r * r)
+    assert (v - CENTRES[0][1]) / FOCAL == pytest.approx(
+        y * grow + (r + 2 * y * y) * b + 2 * x * y * a + 0.006 * r + 0.008 * r * r)
     assert np.allclose(np.array([0, 0, -1]) @ rig.lenses[1].turn.T, [0, 0, 1])  # It looks the other way.
     assert insta360._rig("_".join(text[:-1] + [str(9 << 16)]), {}) is None
+
+
+def test_only_a_part_of_the_sensor_is_recorded():
+    """The calibration is for all of it, which need not be square; the middle, moved a little, is in the file."""
+    text = numbers().split("_")
+    for n in range(2):
+        text[1 + 19 * n + 3] = str(500 + n * 1000)
+        text[1 + 19 * n + 4] = "380"
+        text[1 + 19 * n + 16:1 + 19 * n + 18] = ["2000", "750"]
+    window = {1: 1000, 2: 750, 3: 720, 4: 720, 5: 4, 6: (1 << 64) - 2}
+    rig = insta360._rig("_".join(text), window)
+    assert [lens.centre for lens in rig.lenses] == [(356, 367)] * 2 and rig.lenses[0].side == 720
+    assert rig.lenses[0].focal == (FOCAL, FOCAL)
+    assert insta360._rig("_".join(text), {}) is None
+    twice = insta360._rig("_".join(text), {1: 2000, 2: 1500, 3: 1440, 4: 1440})
+    assert twice.lenses[0].focal == (2 * FOCAL, 2 * FOCAL) and twice.lenses[0].centre == (720.5, 730.5)
+
+
+def test_why_a_recording_is_refused_is_said_plainly(tmp_path, world):
+    """In the words of the program, also from the process that reads the video."""
+    def why(path):
+        with pytest.raises(ValueError) as error:
+            video.extract_apart(path, tmp_path / "out")
+        assert not (tmp_path / "out").exists()
+        assert str(error.value).count(path.name) == 1 and "360° video (twice" in str(error.value)
+        return str(error.value)
+    assert "do not fit together" in why(recording(tmp_path / "wrong", world, numbers(off=2.0)))
+    assert "too close to the camera, within about 1.1 m" in why(recording(tmp_path / "near", world, distance=0.8))
+    assert "too little to see" in why(recording(tmp_path / "dark", np.full_like(world, 9)))
+    both = tmp_path / "both" / "VID_20260101_120000_00_001.insv"
+    write(both, [np.hstack(fisheyes(world, insta360._rig(numbers(), {})))] * 3)
+    assert "both lenses in one picture" in why(add(both, trailer(numbers())))
+
+
+def test_lenses_that_the_file_puts_in_one_place(tmp_path, world):
+    text = numbers().split("_")
+    text[1 + 19 + 10] = "0"
+    path = recording(tmp_path, world, "_".join(text), distance=2.0)
+    assert insta360.fit(path).distance == math.inf and video.extract(path, tmp_path / "out", rate=1) == 2
+
+
+def test_a_second_file_that_is_cut_short_is_not_taken(tmp_path, world):
+    path = recording(tmp_path, world, frames=20)
+    second = path.with_name(path.name.replace("_00_", "_10_"))
+    write(second, [np.zeros((SIDE, SIDE, 3), np.uint8)] * 5)
+    with pytest.raises(ValueError, match="_10_001.insv is 2 seconds shorter"):
+        video.probe(path)
+
+
+def test_damaged_files_take_neither_time_nor_memory(tmp_path, monkeypatch):
+    def rigs(body, length=None):
+        path = tmp_path / "a.insv"
+        path.write_bytes(body + struct.pack("<BBI32xI4x", 1, 1, length or len(body), len(body) + 78) + insta360._MAGIC)
+        return insta360.calibration(path)
+    good = field(5, numbers().encode())
+    assert len(rigs(good)) == 1 and rigs(good, 1 << 31) == []
+    start = time.monotonic()
+    assert rigs(b"\xff" * (4 << 20)) == []  # A number without an end.
+    assert time.monotonic() - start < 2
+    many = b"".join(field(5, f"2_{n / 100:g}_{numbers().split('_', 2)[2]}".encode()) for n in range(1, 50))
+    assert len(rigs(many)) == insta360.MOST_RIGS
+    monkeypatch.setattr(insta360, "MOST_SAID", len(good) - 1)
+    assert rigs(good) == []
+    nested = b"".join(struct.pack(">I4s", 8 * (3000 - k), b"moov") for k in range(3000))
+    (tmp_path / "deep.mp4").write_bytes(box(b"ftyp", b"isom") + nested)
+    assert video360.said(tmp_path / "deep.mp4") == ""
 
 
 def test_files_that_cannot_be_used_say_what_to_do(tmp_path, world):
@@ -303,9 +388,12 @@ def test_files_that_cannot_be_used_say_what_to_do(tmp_path, world):
 
 def test_a_recording_of_two_files_is_added_once(tmp_path):
     first, second, other = (tmp_path / f"VID_20260101_120000_{n}.insv" for n in ("00_001", "10_001", "10_002"))
-    for path in (first, second, other, tmp_path / "LRV_20260101_120000_01_001.lrv"):
+    for path in (first, second, other, tmp_path / "LRV_20260101_120000_01_001.lrv",
+                 preview := tmp_path / "LRV_20260101_120000_11_001.insv"):
         path.write_bytes(b"x")
     assert video.list_videos(tmp_path) == [first, other]
+    with pytest.raises(ValueError, match="small preview.*recording itself"):
+        video.probe(preview)
     assert projects.sources(second) == [first] and projects.sources(tmp_path) == [first, other]
     assert video.recordings([second, first, Path("b.mp4")]) == [first, Path("b.mp4")]
 
