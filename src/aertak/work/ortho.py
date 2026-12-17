@@ -15,7 +15,7 @@ STANDARD_PX = 16384
 FULL_PX = 100_000
 PREVIEW_PX = 2048
 DSM_CELLS = 4
-LOCAL_NOTE = ("Not georeferenced: the photos have no GPS. Level, but its place, its size and its north are "
+LOCAL_NOTE = ("Not georeferenced: the photos have no usable GPS. Level, but its place, its size and its north are "
               "arbitrary; lengths and heights are in the model's own units, not metres.")
 
 
@@ -86,7 +86,7 @@ class _Scene:
         self.note = LOCAL_NOTE if self.local else ""
         self.settings = dict(job.settings)
         if self.local:
-            job.log("The photos have no GPS: what is made is not georeferenced, and its units are not metres.")
+            job.log("The photos have no usable GPS: what is made is not georeferenced, and its units are not metres.")
             if any([self.settings.pop(key, 0) for key in ("pixel_cm", "cell_cm")]):
                 job.log("A size in cm needs GPS: the detail sets it instead.")
         self.plan = X.PlanFrame.of((0.0, 0.0, 1.0), True)

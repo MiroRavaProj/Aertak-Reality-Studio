@@ -2,6 +2,11 @@
 
 Each release's section here is the top of its release page on GitHub.
 
+## Unreleased
+
+**Fixed**
+- Photos with wrong GPS, such as phone photos taken indoors, no longer stop the alignment. When the photos do not fit their GPS, Aertak says so and aligns them again without it; the model then has no coordinates and no real size. A GPS position of exactly 0, 0 counts as none.
+
 ## 0.4.0
 
 **New**

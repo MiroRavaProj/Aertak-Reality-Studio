@@ -120,6 +120,7 @@ def read_photo(path: Path, root: Path | None = None, label: str = "", need_gps: 
         return None
     try:
         located = bool(gps) and 2 in gps and 4 in gps and math.isfinite(_dms(gps[2]) + _dms(gps[4]))
+        located = located and not _dms(gps[2]) == _dms(gps[4]) == 0.0  # What cameras without a fix write.
     except (TypeError, ValueError, ZeroDivisionError):
         located = False
     if not located and need_gps:
