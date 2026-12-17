@@ -605,6 +605,9 @@ class TrainingApplication:
         resident_bytes = (
             len(scene.train_indices) * scene.width * scene.height
             * (4 + (8 if structure else 0)))
+        # Photos kept in RAM take from the same memory where the GPU has none of its own.
+        streamed_bytes = (len(scene.train_indices) * scene.width * scene.height * 4
+                          if self.device.info.type == spy.DeviceType.metal else 0)
         ppisp_view_count = len(scene.train_indices) if self._config.ppisp else 0
 
         def cost(capacity: int) -> int:
@@ -615,7 +618,7 @@ class TrainingApplication:
                 ppisp_view_count=ppisp_view_count, **shape)
             if not args.no_viewer:
                 total += estimate_pipeline_bytes(module, viewer_only=True, **shape)
-            return total + (0 if self._stream_targets else resident_bytes)
+            return total + (streamed_bytes if self._stream_targets else resident_bytes)
 
         requested = args.max_splats
         available = available_bytes(args.vram_budget_gib, self.device.info.adapter_name)

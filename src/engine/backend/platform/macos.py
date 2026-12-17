@@ -3,12 +3,57 @@
 """macOS VRAM budget and usage probe: Metal's own recommendedMaxWorkingSetSize and
 currentAllocatedSize, read through the Objective-C runtime (no PyObjC dependency).
 
-Apple Silicon memory is unified: the "budget" is what Metal recommends this device keep to,
-and the "usage" is what this process has already allocated through it."""
+Apple Silicon memory is unified: macOS, the other programs and the GPU share it. Metal's recommendation
+does not change with what they use, so the "budget" is also kept to what is left beside them; the
+"usage" is what this process has already allocated through Metal."""
 from __future__ import annotations
 
 import ctypes
+import os
 import sys
+
+LEFT_FREE = 1 / 8   # of the Mac's memory, for the system and for what other programs take meanwhile
+AT_LEAST = 1 / 2    # of Metal's recommendation: macOS compresses the memory of idle programs to make room
+HOST_VM_INFO64 = 4
+
+
+class _Pages(ctypes.Structure):
+    """``vm_statistics64`` of mach/vm_statistics.h."""
+    _fields_ = ([(n, ctypes.c_uint32) for n in ("free", "active", "inactive", "wired")]
+                + [(n, ctypes.c_uint64) for n in ("zero_fill", "reactivations", "pageins", "pageouts", "faults",
+                                                  "cow_faults", "lookups", "hits", "purges")]
+                + [(n, ctypes.c_uint32) for n in ("purgeable", "speculative")]
+                + [(n, ctypes.c_uint64) for n in ("decompressions", "compressions", "swapins", "swapouts")]
+                + [(n, ctypes.c_uint32) for n in ("compressor", "throttled", "external", "internal")]
+                + [("uncompressed", ctypes.c_uint64)])
+
+
+def unused_memory() -> tuple[int, int] | None:
+    """``(total, unused)`` bytes of the Mac's memory; files kept in memory count as unused, as in
+    Activity Monitor. None if unavailable."""
+    try:
+        system = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
+        system.mach_host_self.restype = ctypes.c_uint32
+        system.host_statistics64.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_void_p,
+                                             ctypes.POINTER(ctypes.c_uint32)]
+        pages, count = _Pages(), ctypes.c_uint32(ctypes.sizeof(_Pages) // 4)
+        if system.host_statistics64(system.mach_host_self(), HOST_VM_INFO64, ctypes.byref(pages),
+                                    ctypes.byref(count)) != 0:
+            return None
+        size = os.sysconf("SC_PAGE_SIZE")
+        total = size * os.sysconf("SC_PHYS_PAGES")
+    except (AttributeError, OSError, ValueError):
+        return None
+    used = size * (pages.internal - pages.purgeable + pages.wired + pages.compressor)
+    return total, min(total, max(0, total - used))
+
+
+def shared_budget(recommended: int, used: int, memory: tuple[int, int] | None) -> int:
+    """What this process may allocate through Metal in all, beside the other programs."""
+    if memory is None:
+        return recommended
+    total, unused = memory
+    return int(max(AT_LEAST * recommended, min(recommended, used + unused - LEFT_FREE * total)))
 
 
 def _objc_runtime():
@@ -78,7 +123,7 @@ def query_video_memory(adapter_name: str) -> tuple[int, int] | None:
             used = int(_send(objc, device, "currentAllocatedSize"))
             if budget <= 0:
                 continue
-            candidate = (budget, used)
+            candidate = (shared_budget(budget, used, unused_memory()), used)
             if best is None or candidate[0] > best[0]:
                 best = candidate
         return best

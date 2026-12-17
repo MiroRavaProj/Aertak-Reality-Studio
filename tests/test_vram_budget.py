@@ -17,6 +17,7 @@ from engine.backend.compute import memory
 from engine.backend.densify.structure_tensor import StructureTensor
 from engine.backend.memory import budget, buffers
 from engine.backend.platform import linux as linux_platform
+from engine.backend.platform import macos
 from engine.backend.platform import query_video_memory as platform_query_video_memory
 from engine.backend.platform.dxgi import query_video_memory
 from engine.backend.render.pipeline import TrainingPipeline, default_sort_pairs, estimate_pipeline_bytes
@@ -271,11 +272,44 @@ def test_photos_stay_on_the_gpu_only_with_plenty_of_memory(monkeypatch, free, st
     monkeypatch.setattr("engine.frontend.app.query_video_memory", lambda *_: None)
     monkeypatch.setattr("engine.frontend.app.estimate_pipeline_bytes", lambda *_, max_splats, **__: 8 * max_splats)
     app = TrainingApplication(build_parser().parse_args(["--no-viewer", "--max-splats", "1000000"]))
-    app.device = SimpleNamespace(info=SimpleNamespace(adapter_name=""))
+    app.device = SimpleNamespace(info=SimpleNamespace(adapter_name="", type=spy.DeviceType.vulkan))
     app.config = SimpleNamespace(ppisp=False, densify_mode=None)
     scene = SimpleNamespace(train_indices=range(2), width=1600, height=1200, initial_gaussian_count=10)
     assert app._plan_memory(scene, None) == 1_000_000
     assert app._stream_targets is streamed
+
+
+def test_a_macs_budget_is_what_the_other_programs_leave() -> None:
+    """36 GB, as in issue 34: Metal always recommends 27.5 GB, however much the others use."""
+    total, recommended = 36 * GIB, int(27.5 * GIB)
+    assert macos.shared_budget(recommended, 0, None) == recommended
+    assert macos.shared_budget(recommended, 0, (total, 34 * GIB)) == recommended
+    assert macos.shared_budget(recommended, 0, (total, 24 * GIB)) == 24 * GIB - total // 8
+    assert macos.shared_budget(recommended, 5 * GIB, (total, 19 * GIB)) == 24 * GIB - total // 8  # its own counts once
+    assert macos.shared_budget(recommended, 0, (total, 2 * GIB)) == recommended // 2
+
+
+def test_photos_in_ram_count_where_the_gpu_shares_it(monkeypatch) -> None:
+    """648 frames of a video take 3.5 GB that the splats cannot have on a Mac."""
+    monkeypatch.setattr("engine.frontend.app.available_bytes", lambda *_: 5 * GIB)
+    monkeypatch.setattr("engine.frontend.app._module_for_reflection", lambda *_: None)
+    monkeypatch.setattr("engine.frontend.app.query_video_memory", lambda *_: None)
+    monkeypatch.setattr("engine.frontend.app.estimate_pipeline_bytes", lambda *_, max_splats, **__: 1000 * max_splats)
+    scene = SimpleNamespace(train_indices=range(648), width=1600, height=899, initial_gaussian_count=10)
+    planned = {}
+    for kind in (spy.DeviceType.vulkan, spy.DeviceType.metal):
+        app = TrainingApplication(build_parser().parse_args(["--no-viewer", "--max-splats", "5000000"]))
+        app.device = SimpleNamespace(info=SimpleNamespace(adapter_name="", type=kind))
+        app.config = SimpleNamespace(ppisp=False, densify_mode=None)
+        planned[kind] = app._plan_memory(scene, None)
+    assert planned[spy.DeviceType.vulkan] == 5_000_000
+    assert 1000 * planned[spy.DeviceType.metal] + 648 * 1600 * 899 * 4 == pytest.approx(5 * GIB, abs=1000)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS-only")
+def test_a_macs_unused_memory_is_read() -> None:
+    total, unused = macos.unused_memory()
+    assert total == budget.host_memory_bytes() and 0 < unused < total
 
 
 def test_streamed_training_matches_resident(gpu_device, tmp_path, monkeypatch) -> None:
