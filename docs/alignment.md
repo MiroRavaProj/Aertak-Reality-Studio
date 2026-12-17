@@ -51,8 +51,9 @@ onto the GPS there is. Photos that also know their gimbal angles still start fro
 others take their start from the matches. At the end the model is fitted to the GPS of those that have it.
 
 Relative poses need the focal length. Where EXIF lacks it (video frames), it is the length at which
-most pairs' fundamental matrices make valid essential matrices; when they do not single one out
-(flat ground seen straight down), 1.2 image widths. Parts placed apart are joined only when at least
+most pairs' fundamental matrices make valid essential matrices. It counts only when random halves
+of the photos agree on it, and not below 0.35 image widths (wider than 110 degrees). Else (flat ground
+seen straight down, too little motion) the start is 1.2 image widths, and the log says so. Parts placed apart are joined only when at least
 a fifth of the pairs between them agree.
 
 ## 360° panoramas

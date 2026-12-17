@@ -108,16 +108,16 @@ class Survey:
         self.focals = self._find_focals(np.array([bool(cams[c][3]) for c in ids]))
         self._tracks()
 
-    def _find_focals(self, known: np.ndarray) -> list[tuple[float, float]]:
+    def _find_focals(self, known: np.ndarray) -> list[tuple[float, float | None]]:
         """Set the focal length of the cameras that do not record it from the matches; (guess, found)
-        of those it was found for."""
+        of each, None where the matches do not tell it."""
         from engine.sfm.focal import estimate
         out = []
         for c in np.flatnonzero(~known):
             photos = self.cameras == c
             f = estimate(self.kp, self.pairs, photos, self.params[c, 2:4], float(max(self.sizes[photos][0])))
+            out.append((float(self.params[c, 0]), f))
             if f is not None:
-                out.append((float(self.params[c, 0]), f))
                 self.params[c, :2] = f
         return out
 

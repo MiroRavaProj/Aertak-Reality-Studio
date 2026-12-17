@@ -80,7 +80,9 @@ class Aligner:
         except SystemExit as error:
             raise AlignError(str(error)) from None
         for guess, found in sv.focals:
-            self.log(f"focal length not recorded: {found:,.0f} px from the matches (the usual guess is {guess:,.0f})")
+            self.log(f"focal length not recorded: {found:,.0f} px from the matches (the usual guess is {guess:,.0f})"
+                     if found else "focal length not recorded, and the matches do not tell it: starting from the usual "
+                                   f"guess, {guess:,.0f} px")
         where = None if gps is None else np.array([gps[name] for name in sv.names], float)
         rot, pos, ok = mapper.start(sv, where, self.log, self._stop.is_set, self.gpu)
         shutil.rmtree(out, ignore_errors=True)
