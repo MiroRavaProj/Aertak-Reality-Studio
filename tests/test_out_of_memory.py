@@ -192,6 +192,38 @@ def test_a_refused_frame_is_drawn_with_less(gpu_device):
     assert viewer._pair_ceiling is None
 
 
+def test_a_model_with_many_huge_splats_is_drawn_within_bounds(gpu_device, monkeypatch):
+    """The splat sizes of the model in issue 34, seen from close by: they asked for hundreds of millions
+    of sort pairs. The buffer stops at its share of the memory, also after a refusal, and it draws."""
+    n, rng = 150_000, np.random.default_rng(0)
+    size = np.exp(np.interp(rng.random(n), [0, 0.5, 0.9, 0.99, 0.999, 1],
+                            np.log([0.05, 0.626, 3.7, 15.1, 38.4, 663.0])))
+    scene = _points(n)
+    scene["means"] *= np.array([150, 150, 15], np.float32)
+    scene["log_scales"] = np.repeat(np.log(size)[:, None], 3, 1).astype(np.float32)
+    viewer = Viewer(gpu_device, width=1024, height=576, max_splats=n, max_sort_pairs=1_000_000)
+    viewer.show_model(scene)
+    camera = simple_camera(1024, 576, eye=(0.0, -40.0, 20.0), target=(0.0, 0.0, 0.0))
+    monkeypatch.setattr(viewer, "_pair_limit", lambda: 4_000_000)
+
+    def frames() -> int:
+        for k in range(20):
+            viewer._pipeline.rasterizer.set_frame_size(1024, 576)
+            viewer._pipeline.buffers.primitive.active_count.storage.copy_from_numpy(
+                np.array([viewer._lod_count(False, camera) or n], np.uint32))
+            viewer._pipeline.rasterize(camera)
+            viewer.runtime.wait_for_idle()
+            if not viewer._check_sort_overflow():
+                return k
+        raise AssertionError("it never stops drawing again")
+    assert frames() > 0 and viewer._pipeline.max_sort_pairs == 4_000_000
+    assert viewer._pair_fraction < 1.0 and viewer._pipeline.read_output_image()[..., :3].max() > 0.1
+    viewer._draw_with_less()
+    frames()
+    assert viewer._pipeline.max_sort_pairs == 2_000_000
+    assert viewer._pipeline.read_output_image()[..., :3].max() > 0.1
+
+
 def test_each_refusal_asks_for_less_than_the_last(gpu_device, monkeypatch):
     viewer = Viewer(gpu_device, width=64, height=64, max_splats=64, max_sort_pairs=8_000_000)
     _loads_again(viewer, 20)

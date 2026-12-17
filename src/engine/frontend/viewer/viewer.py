@@ -676,6 +676,8 @@ class Viewer:
                 self._pair_warned = True
                 print(f"[Viewer] far view needs {need:,} sort pairs; drawing the most visible "
                       f"{self._pair_fraction:.0%} of the splats within {current:,}")
+            if self._pair_fraction == fraction:     # as few as it gets: the farthest stay out
+                return False
             self._scene_dirty.set()
             return True
         if not self._pair_warned:
