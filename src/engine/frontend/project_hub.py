@@ -361,8 +361,8 @@ class ProjectController:
         if self.workspace is not None:
             self.workspace.from_project(project)
         self.path = path.resolve()
-        if scene_dir is not None:
-            hub.survey.attach(scene_dir)
+        if scene_dir is not None and hub.survey.attach(scene_dir) and self.workspace is not None:
+            self.workspace.set_georef(level=True)
         state.notify(f"Opened {path.name}", OK)
         state.log(f"[project] opened {path} in {time.time() - started:.1f} s")
 
