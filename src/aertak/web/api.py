@@ -91,6 +91,9 @@ class Folders(BaseModel):
     keep: bool = False
     videos: bool | None = None  # Use the videos in the folders: None, only in those without photos.
     video_rate: float = AUTO  # Photos per second of video; 0 follows the camera.
+    video_every: int = 0  # Instead, one photo every so many frames; 1: all.
+    video_start: float = 0.0  # Seconds of each video to use: from,
+    video_end: float = 0.0  # and to; 0: its end.
 
 
 class ItemChange(BaseModel):
@@ -376,7 +379,8 @@ def make_app(service, local: bool) -> FastAPI:
     @api.post("/projects/{project}/chunks/{chunk}/folders")
     def add_folders(project: str, chunk: str, new: Folders):
         this_pc()
-        lib.add_folders(lib.find(project), chunk, new.folders, new.keep, new.videos, new.video_rate)
+        lib.add_folders(lib.find(project), chunk, new.folders, new.keep, new.videos, new.video_rate,
+                        new.video_every, new.video_start, new.video_end)
         return {}
 
     @api.post("/projects/{project}/chunks/{chunk}/photos")

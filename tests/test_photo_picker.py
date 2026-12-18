@@ -72,7 +72,8 @@ def test_photos_can_be_dropped(tmp_path, page, asked):
     from aertak.studio.link import StudioLink
     files, seen = photos(tmp_path / "a", 2), []
     link = SimpleNamespace(page=page, ui=SimpleNamespace(ask_new=lambda p: seen.append(("new", p)),
-                                                        ask_add=lambda p: seen.append(("add", p))))
+                                                        ask_add=lambda p: seen.append(("add", p)),
+                                                        take_dropped=lambda p: False))
     for dropped in (files, files[:1]):
         assert StudioLink.dropped(link, dropped) and seen.pop() == (asked, dropped)
 

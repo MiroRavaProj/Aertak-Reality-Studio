@@ -19,8 +19,12 @@ at the right of the menu bar.
 
 Only one Aertak window opens: starting it again brings the open one to the front.
 
-In Studio, **New project** asks where to save it and for the photos: whole folders, a group of photos, or videos. Dropping
-either on the window does the same.
+In Studio, **New project** asks where to save it, then for the photos: drop them on the window, or choose whole
+folders, a group of photos, or videos. It lists what was added before you press **Add**. Dropping photos or videos on
+the projects page makes a project of them at once.
+
+<img src="images/studio-add.jpg" alt="Add photos or videos, on a new project" width="420">
+
 Choose a preset and press **Start**. Work goes on if you close the window; open it again to see it.
 
 | Preset | Makes |
@@ -53,10 +57,14 @@ in 1,700 on a typical model, and works for small and large models alike. Only th
 Film slowly, walk around rather than turning on the spot, and drop the video on Studio. It is cut into short
 stretches, and the sharpest frame of each becomes a photo.
 
-- **Follow the camera** takes about 2 photos a second where the camera is slow, up to 8 where it moves or turns
-  fast, so that each still shows much of what the one before did. Turn it off to set **Photos per second of video**
-  yourself; the dialog then says how many photos that gives.
-- If parts of a walk are left out of the alignment, film it again more slowly, or take more photos per second.
+<img src="images/studio-video.jpg" alt="The New project dialog with a video: preview, part to use and how many photos" width="420">
+
+- With one video the dialog shows it: play it or drag the slider, and press **Start here** and **End here** to use only
+  that part of it. **Whole video** uses all of it again.
+- **Let Aertak choose** takes about 2 photos a second where the camera is slow, up to 8 where it moves or turns
+  fast, so that each still shows much of what the one before did. **One every N frames** takes the sharpest of each
+  run of N frames; 1 takes every frame. The dialog says about how many photos that gives.
+- If parts of a walk are left out of the alignment, film it again more slowly, or take more photos.
 - The photos are saved in the project, also with **Leave the photos where they are**. The video is only read.
 - A folder of videos adds them all, each with a lens of its own. In a folder that also holds photos the videos are
   left out, unless you tick **Also use the videos**.
@@ -80,7 +88,7 @@ camera goes, not where it looks.
 - What is within about a metre of the camera can be cut or doubled where the two lenses meet. `.insv` files are not
   steadied, and their GPS and motion sensors are not read.
 - GoPro's `.360` and DJI's `.osv` files have to be exported first.
-- **Follow the camera** takes a photo each time the surroundings have shifted by about 4 degrees, at most 4 a second
+- **Let Aertak choose** takes a photo each time the surroundings have shifted by about 4 degrees, at most 4 a second
   and at least one in 4 seconds. Standing still or turning on the spot adds hardly any.
 - To leave out who or what carries the camera, set **Hide below a 360° camera** in the alignment step's advanced settings.
 
@@ -169,6 +177,7 @@ result: without it, splats in the region would imitate the walls behind a person
 .\aertak new "Golf"
 .\aertak add "Golf" "E:\photos\golf"
 .\aertak add "Golf" "E:\videos\golf.mp4" --video-rate 3
+.\aertak add "Golf" "E:\videos\golf.mp4" --video-every 10 --video-start 12 --video-end 95
 .\aertak run "Golf" --preset balanced --wait
 .\aertak run "Golf" --step perfgs:quality=quality --step ortho --step dsm
 .\aertak queue | list | show "Golf" | logs "Golf" -f | stop "Golf" | resume "Golf"
