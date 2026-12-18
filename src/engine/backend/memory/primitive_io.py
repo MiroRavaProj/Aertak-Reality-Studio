@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import numpy as np
+import slangpy as spy
 
 from engine.backend.compute.gpu import CommandRecorder
 from engine.backend.compute.kernels import KernelLibrary
@@ -67,9 +68,20 @@ class PrimitiveIO:
         self.set_count(n)
 
     def read(self) -> np.ndarray:
-        """The live primitives as layout-dtype records."""
-        raw = self.storage.values.storage.to_numpy()
-        return np.frombuffer(raw, dtype=self.dtype)[:self.count()].copy()
+        """The live primitives as layout-dtype records. Only they are read back, not the room for every splat
+        the training may make: that can take more memory than is free."""
+        n = self.count()
+        storage = self.storage.values.storage
+        nbytes = n * self.dtype.itemsize
+        if nbytes == 0 or nbytes >= storage.size:
+            return np.frombuffer(storage.to_numpy(), dtype=self.dtype)[:n].copy()
+        runtime = self._commands.runtime
+        stage = runtime.device.create_buffer(size=nbytes, memory_type=spy.MemoryType.read_back,
+                                             usage=spy.BufferUsage.copy_destination)
+        batch = runtime.command_batch("read_primitives")
+        batch.encoder.copy_buffer(stage, 0, storage, 0, nbytes)
+        runtime.wait_for_submit(runtime.submit(batch))
+        return np.frombuffer(stage.to_numpy(), dtype=self.dtype)[:n].copy()
 
     def clear_features_rest(self) -> None:
         count = self.capacity * self.sh.feat_uints
