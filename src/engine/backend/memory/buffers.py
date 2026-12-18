@@ -122,6 +122,8 @@ class SortResources:
     dispatch_args: spy.Tensor
     stats: spy.Tensor         # [peak requested pairs, sorts that dropped pairs]
     capacity: int
+    # Keys wider than 32 bits fit only for the first ``wide_capacity`` pairs: keys_hi holds no more words.
+    wide_capacity: int = 1
 
 
 @dataclass
@@ -378,10 +380,14 @@ def _make_scratch_arena(allocator: _Alloc, types: _ShaderTypes,
 
 
 def _allocate_sort(allocator: _Alloc, capacity: int, name: str = "sort",
-                   key_words: int = 2) -> SortResources:
+                   wide_capacity: int = 1) -> SortResources:
+    """Sort buffers for ``capacity`` pairs; keys wider than 32 bits only for the first ``wide_capacity``.
+
+    32-bit keys never touch keys_hi. The tile-pair sort's keys are 32 bits; only the Morton reorder sorts 64-bit
+    keys, one per splat, so keys_hi needs a word per splat, not per pair (#100).
+    """
     max_blocks = ceil_div(capacity, RADIX_PART_SIZE)
-    # 32-bit keys never touch keys_hi, so it shrinks to a placeholder.
-    high_words = capacity if key_words > 1 else 1
+    high_words = max(1, min(wide_capacity, capacity))
     return SortResources(
         keys_lo=allocator.uint_buffer(f"{name}_keys_lo_a", capacity),
         keys_hi=allocator.uint_buffer(f"{name}_keys_hi_a", high_words),
@@ -394,13 +400,14 @@ def _allocate_sort(allocator: _Alloc, capacity: int, name: str = "sort",
         dispatch_args=allocator.indirect_buffer(f"{name}_dispatch_args"),
         stats=allocator.uint_buffer(f"{name}_stats", 2),
         capacity=capacity,
+        wide_capacity=high_words,
     )
 
 
 def _allocate_depth_order(allocator: _Alloc, max_splats: int) -> dict:
     """Front-to-back splat order and the depth-ordered pair offsets bin_emit writes at."""
     return {
-        "depth_sort": _allocate_sort(allocator, max_splats, "depth_sort", key_words=1),
+        "depth_sort": _allocate_sort(allocator, max_splats, "depth_sort"),
         "depth_count": allocator.uint_buffer("depth_count", 1),
         "tile_count_by_depth": allocator.uint_buffer("tile_count_by_depth", max_splats),
         "pair_offset_by_depth": allocator.uint_buffer("pair_offset_by_depth", max_splats),
@@ -457,7 +464,7 @@ def allocate(
     blend_data = allocator.typed_buffer("blend_data", types.blend, max_splats)
     tile_count = allocator.uint_buffer("tile_count_per_gaussian", max_splats)
     depth_order = _allocate_depth_order(allocator, max_splats)
-    sort = _allocate_sort(allocator, max_sort_pairs)
+    sort = _allocate_sort(allocator, max_sort_pairs, wide_capacity=max_splats)  # Morton: a 64-bit key per splat
     tile_start = allocator.uint_buffer("tile_start", num_tiles)
     tile_end = allocator.uint_buffer("tile_end", num_tiles)
     bucket_count = allocator.uint_buffer("bucket_count", num_tiles)
@@ -622,7 +629,7 @@ def allocate_viewer(
     blend_data = allocator.typed_buffer("blend_data", types.blend, max_splats)
     tile_count = allocator.uint_buffer("tile_count_per_gaussian", max_splats)
     depth_order = _allocate_depth_order(allocator, max_splats)
-    sort = _allocate_sort(allocator, max_sort_pairs)
+    sort = _allocate_sort(allocator, max_sort_pairs)  # No Morton reorder in the viewer: 32-bit keys only
     tile_start = allocator.uint_buffer("tile_start", num_tiles)
     tile_end = allocator.uint_buffer("tile_end", num_tiles)
     bucket_count = allocator.uint_buffer("bucket_count", num_tiles)
@@ -680,6 +687,7 @@ class _AllocationCounter:
         self.pixels = width * height
         self.fixed_dtype = fixed_dtype
         self.total = 0
+        self.largest: tuple[str, int] = ("", 0)
 
     def typed_buffer(self, label, dtype, *shape):
         from types import SimpleNamespace
@@ -688,6 +696,8 @@ class _AllocationCounter:
                   else int(dtype.buffer_layout.reflection.stride))
         size = int(np.prod(shape)) * stride
         self.total += size
+        if size > self.largest[1]:
+            self.largest = (str(label), size)
         return SimpleNamespace(storage=SimpleNamespace(size=size, copy_from_numpy=lambda _data: None))
 
     def uint_buffer(self, label, *shape):
@@ -707,11 +717,20 @@ class _AllocationCounter:
         }[fmt]
 
 
-def estimate_allocation_bytes(shared_data_module, *, viewer_only=False, **sizes) -> int:
-    """Base buffer/texture bytes; excludes sampler resources and driver overhead."""
+def _count_allocation(shared_data_module, viewer_only: bool, sizes: dict) -> _AllocationCounter:
     fixed_dtype = fixed_point_format(shared_data_module).buffer_dtype
     counter = _AllocationCounter(sizes["width"], sizes["height"], fixed_dtype)
     allocator = allocate_viewer if viewer_only else allocate
     allocator(device=None, shared_data_module=shared_data_module,
               _allocator=counter, **sizes)
-    return counter.total
+    return counter
+
+
+def estimate_allocation_bytes(shared_data_module, *, viewer_only=False, **sizes) -> int:
+    """Base buffer/texture bytes; excludes sampler resources and driver overhead."""
+    return _count_allocation(shared_data_module, viewer_only, sizes).total
+
+
+def estimate_largest_buffer(shared_data_module, *, viewer_only=False, **sizes) -> tuple[str, int]:
+    """The label and bytes of the largest single buffer the same recipe allocates."""
+    return _count_allocation(shared_data_module, viewer_only, sizes).largest

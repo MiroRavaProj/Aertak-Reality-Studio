@@ -22,6 +22,7 @@ from _gpu_testkit import (  # noqa: E402
     get_gpu_device,
     install_kernel_cache,
     pooled_devices,
+    unrequested_backends,
 )
 
 _GPU_FIXTURE_NAMES = frozenset({"gpu_device", "math_module", "copy_gpu", "sh_pipeline"})
@@ -32,7 +33,8 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         "--require-backends",
         action="store",
         default="",
-        help="Comma-separated GPU backends (e.g. 'vulkan,d3d12') that fail instead of skipping when unavailable.",
+        help="Comma-separated GPU backends (e.g. 'vulkan,d3d12') to test; they fail instead of skipping when "
+        "unavailable. Without it the GPU tests run on Vulkan only (Metal on a Mac).",
     )
 
 
@@ -45,12 +47,21 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
     close_pooled_devices()
 
 
-def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
     gpu_mark = pytest.mark.gpu
+    kept, dropped = [], []
     for item in items:
         fixturenames = getattr(item, "fixturenames", ())
         if _GPU_FIXTURE_NAMES.intersection(fixturenames):
             item.add_marker(gpu_mark)
+        callspec = getattr(item, "callspec", None)
+        if callspec is not None and any(unrequested_backends(v) for v in callspec.params.values()):
+            dropped.append(item)
+        else:
+            kept.append(item)
+    if dropped:
+        config.hook.pytest_deselected(items=dropped)
+        items[:] = kept
 
 
 @pytest.fixture(autouse=True)

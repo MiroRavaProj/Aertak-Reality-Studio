@@ -1,5 +1,7 @@
-# Builds the Windows installers and the Mac app, and publishes them as a GitHub release: the installers first,
-# the Mac app when its trial has passed. GitHub can be short of Macs: "Re-run failed jobs" then adds it later.
+# Builds the Windows installers and publishes them as a GitHub release.
+# The Mac app is built only when asked: the repository variable BUILD_MAC set to "true", or "Run workflow" with
+# "Build the Mac app" ticked. Then it follows the installers when its trial has passed; GitHub can be short of
+# Macs, and "Re-run failed jobs" adds it later.
 # Push a tag v<version> matching src/aertak/__init__.py; "Run workflow" builds without publishing.
 name: Release
 
@@ -7,12 +9,21 @@ on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      mac:
+        description: Build the Mac app
+        type: boolean
+        default: false
 
 permissions:
   contents: write
 
+env:
+  BUILD_MAC: ${{ vars.BUILD_MAC == 'true' || inputs.mac == true }}
+
 jobs:
   mac:
+    if: vars.BUILD_MAC == 'true' || inputs.mac == true
     uses: ./.github/workflows/macos-app.yml
 
   windows:
@@ -68,21 +79,30 @@ jobs:
           $m = [regex]::Match($log, "(?ms)^## ${{ steps.version.outputs.version }}\s*\r?\n(.*?)(?=^## |\z)")
           if (-not $m.Success) { throw "CHANGELOG.md has no section for ${{ steps.version.outputs.version }}" }
           $changes = $m.Groups[1].Value.Trim()
+          # The Mac lines only when this run builds the Mac app.
+          $mac = ""
+          $macUpdate = ""
+          if ($env:BUILD_MAC -eq "true") {
+            $mac = @"
+
+          On a Mac (Apple chip, macOS 26 or later), download ``Aertak-Reality-Studio-${{ steps.version.outputs.version }}-macos-arm64.dmg`` (it can follow some hours after the Windows one), drag the app to Applications and open it. It is not signed by Apple, so macOS stops it the first time: allow it under **System Settings > Privacy & Security > Open Anyway**.
+
+          "@
+            $macUpdate = " On a Mac it opens the download page."
+          }
           $notes = @"
           $changes
 
           **New install:** on Windows, download ``Aertak-Reality-Studio-Setup-${{ steps.version.outputs.version }}.exe`` and run it. It asks for admin rights and installs for all users. Windows may warn about an unknown publisher: choose **More info > Run anyway**.
-
-          On a Mac (Apple chip, macOS 26 or later), download ``Aertak-Reality-Studio-${{ steps.version.outputs.version }}-macos-arm64.dmg`` (it can follow some hours after the Windows one), drag the app to Applications and open it. It is not signed by Apple, so macOS stops it the first time: allow it under **System Settings > Privacy & Security > Open Anyway**.
-
-          **Already installed:** the program offers the update itself. When only the program's code changed, it downloads the small ``Update`` file instead of the full installer. On a Mac it opens the download page.
+          $mac
+          **Already installed:** the program offers the update itself. When only the program's code changed, it downloads the small ``Update`` file instead of the full installer.$macUpdate
           "@
           gh release create "${{ github.ref_name }}" (Get-ChildItem dist\Aertak-Reality-Studio-*.exe).FullName `
             --title "Aertak Reality Studio ${{ steps.version.outputs.version }}" --notes $notes --generate-notes --verify-tag
 
   mac-release:
     needs: [mac, windows]
-    if: github.ref_type == 'tag'
+    if: github.ref_type == 'tag' && (vars.BUILD_MAC == 'true' || inputs.mac == true)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4

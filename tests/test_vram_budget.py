@@ -271,6 +271,7 @@ def test_photos_stay_on_the_gpu_only_with_plenty_of_memory(monkeypatch, free, st
     monkeypatch.setattr("engine.frontend.app._module_for_reflection", lambda *_: None)
     monkeypatch.setattr("engine.frontend.app.query_video_memory", lambda *_: None)
     monkeypatch.setattr("engine.frontend.app.estimate_pipeline_bytes", lambda *_, max_splats, **__: 8 * max_splats)
+    monkeypatch.setattr("engine.frontend.app.estimate_pipeline_largest_buffer", lambda *_, **__: ("", 0))
     app = TrainingApplication(build_parser().parse_args(["--no-viewer", "--max-splats", "1000000"]))
     app.device = SimpleNamespace(info=SimpleNamespace(adapter_name="", type=spy.DeviceType.vulkan))
     app.config = SimpleNamespace(ppisp=False, densify_mode=None)
@@ -295,6 +296,7 @@ def test_photos_in_ram_count_where_the_gpu_shares_it(monkeypatch, capsys) -> Non
     monkeypatch.setattr("engine.frontend.app._module_for_reflection", lambda *_: None)
     monkeypatch.setattr("engine.frontend.app.query_video_memory", lambda *_: None)
     monkeypatch.setattr("engine.frontend.app.estimate_pipeline_bytes", lambda *_, max_splats, **__: 1000 * max_splats)
+    monkeypatch.setattr("engine.frontend.app.estimate_pipeline_largest_buffer", lambda *_, **__: ("", 0))
     scene = SimpleNamespace(train_indices=range(648), width=1600, height=899, initial_gaussian_count=10)
     for kind, over in ((spy.DeviceType.vulkan, False), (spy.DeviceType.metal, True)):
         app = TrainingApplication(build_parser().parse_args(["--no-viewer", "--max-splats", "5000000"]))
@@ -312,6 +314,7 @@ def test_less_memory_means_fewer_splats_only_where_the_gpu_has_its_own(monkeypat
     monkeypatch.setattr("engine.frontend.app._module_for_reflection", lambda *_: None)
     monkeypatch.setattr("engine.frontend.app.query_video_memory", lambda *_: None)
     monkeypatch.setattr("engine.frontend.app.estimate_pipeline_bytes", lambda *_, max_splats, **__: 1000 * max_splats)
+    monkeypatch.setattr("engine.frontend.app.estimate_pipeline_largest_buffer", lambda *_, **__: ("", 0))
     scene = SimpleNamespace(train_indices=range(77), width=1600, height=1200, initial_gaussian_count=10)
     app = TrainingApplication(build_parser().parse_args(["--no-viewer", "--max-splats", "2600000"]))
     app.device = SimpleNamespace(info=SimpleNamespace(adapter_name="", type=kind))

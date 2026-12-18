@@ -158,3 +158,47 @@ def test_blend_prune_ticks() -> None:
     schedule = _schedule(prune_blend_weight=0.5, prune_blend_from=1000)
     ticks = [it for it in range(1, 3001) if schedule.events_at(it).blend_prune]
     assert ticks == [1000, 1100, 1400, 1500, 1600, 1700, 1800, 1900]
+
+
+def _structure_ticks(schedule):
+    c = schedule.config
+    return [it for it in range(1, c.iterations + 1) if schedule.events_at(it).structure]
+
+
+def test_standard_structure_ticks_are_unchanged() -> None:
+    assert _structure_ticks(_schedule()) == [500, 1000, 1500]
+    assert _schedule().last_structure_tick() == 1500
+
+
+@pytest.mark.parametrize("densify_from,densify_to,iterations,reset_every", [
+    (130, 2800, 4700, 700), (180, 6000, 10000, 1500), (240, 12000, 20000, 3000), (130, 2800, 4700, 0)])
+def test_scaled_schedules_have_a_structure_pass_every_period(densify_from, densify_to, iterations,
+                                                              reset_every) -> None:
+    """Scaled presets start their densify ticks off the hundreds: a pass on the first tick at or after each
+    multiple of 500 (#66), except where an opacity reset took that tick."""
+    schedule = _schedule(densify_from=densify_from, densify_to=densify_to, iterations=iterations,
+                         reset_every=reset_every)
+    ticks = _structure_ticks(schedule)
+    first = densify_from + 100
+    periods = range(-(-first // 500) * 500, densify_to + 1, 500)
+    expected = []
+    for start in periods:
+        tick = densify_from + -(-(start - densify_from) // 100) * 100
+        if tick <= densify_to and not (reset_every and tick % reset_every == 0):
+            expected.append(tick)
+    assert ticks == expected and len(ticks) >= (densify_to - first) // 500 - densify_to // max(reset_every, 1)
+    assert all(schedule.events_at(it).densify for it in ticks)
+    assert schedule.last_structure_tick() == ticks[-1]
+
+
+def test_no_structure_scores_after_the_last_structure_pass() -> None:
+    from types import SimpleNamespace
+
+    from engine.frontend.app import TrainingLoop
+
+    schedule = _schedule(densify_from=130, densify_to=2800, iterations=4700, reset_every=0)
+    loop = SimpleNamespace(densify_mode=DensificationMode.STRUCTURE_AWARE, schedule=schedule,
+                           args=SimpleNamespace(densify_from=130, densify_to=2800, sad_accum_every=10))
+    scored = [it for it in range(1, 4701) if TrainingLoop._should_accumulate_structure(loop, it)]
+    assert scored[0] == 140 and scored[-1] == 2530 == schedule.last_structure_tick()
+    assert _schedule(densify_mode=DensificationMode.SIMPLE).last_structure_tick() == 0
