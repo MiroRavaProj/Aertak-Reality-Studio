@@ -9,11 +9,14 @@ candidate is a photo.
 Two rules may leave photos out, both off unless asked for:
 
 - **Blur** (:class:`engine.survey.blur.BlurRule`): a photo blurred by more than so many pixels is left out, and in its
-  place the sharp one nearest to it in the window is kept, if there is one. Never more than ``blur.RUN`` in a row are
-  left out, so each one left out keeps a neighbour the alignment can reach.
+  place the sharp one nearest to it in the window is kept, if there is one. When a whole window is blurred, the
+  first sharp one after it is kept, not the sharpest of the next window, so the gap is no wider than the blur. Never
+  more than ``blur.RUN`` in a row are left out, so each one left out keeps a neighbour the alignment can reach.
 - **Repeats** (:func:`frame_hash`): standing still, the time rule would add a copy of the same view every ``1 / rate``
-  seconds. A candidate that differs from the last photo kept by fewer than ``repeat`` of its 64 bits does not count as
-  time going on; the movement rule is untouched. A repeat does not count as blurred for the run.
+  seconds. A candidate that differs from the last photo kept by fewer than ``repeat`` of its 64 bits, and whose
+  picture moved less than ``STILL`` of a step from it, does not count as time going on; the movement rule is
+  untouched. A plain wall changes few bits as the camera pans along it: the movement tells the two apart. A repeat
+  does not count as blurred for the run.
 
 :class:`Walk` is the rule, fed one candidate at a time; :func:`engine.survey.video.choose` is it over a whole list."""
 from __future__ import annotations
@@ -28,6 +31,7 @@ import numpy as np
 from engine.survey.blur import RUN, BlurRule
 
 STEP = 1.0 + 1e-6  # A part of the window above this is outside it.
+STILL = 0.1  # A repeat moved less than this part of a step from the last photo: 1% of a flat picture.
 
 
 def frame_hash(small: np.ndarray) -> int:
@@ -59,7 +63,7 @@ class Candidate:
 
 class Walk:
     """The photos kept from candidates fed in order; :meth:`feed` and :meth:`finish` yield each when it is decided,
-    with whether it is a photo (False: it is left out for blur, but the walk goes on from it as if it were kept).
+    with whether it is a photo (False: it is left out for blur, and the walk goes on from the last photo kept).
 
     ``far(a, b)``: how far the picture moved from the a-th candidate fed to the b-th, in ``shift``'s unit; asked only
     from the walk's last candidate to later ones."""
@@ -81,7 +85,13 @@ class Walk:
 
     def is_repeat(self, k: int) -> bool:
         return (self.repeat > 0 and self.seen is not None
-                and differ(self.all[k].hash, self.all[self.seen].hash) < self.repeat)
+                and differ(self.all[k].hash, self.all[self.seen].hash) < self.repeat and self._moved(k) < STILL)
+
+    def _moved(self, k: int) -> float:
+        """How far the picture moved from the last photo to the k-th candidate, in steps; 0 when not measured."""
+        if self.here == self.seen and k in self.waiting:
+            return self.parts[self.waiting.index(k)][0]  # Measured already.
+        return self.far(self.seen, k) / self.shift if self.far and self.seen < k else 0.0
 
     def feed(self, c: Candidate) -> Iterator[tuple[Candidate, bool]]:
         c.blurred = self.blur.blurred(c.width)
@@ -148,8 +158,11 @@ class Walk:
                 self.still += waited
                 self.stillest = max(self.stillest, waited)
         sharp = [k for k in pool if k in new and not self.all[k].blurred]
-        pick = _first(_best(self.all, [k for k in later if k in sharp]), _best(self.all, sharp),
-                      next((k for k in then if not self.all[k].blurred), None))
+        if self.run:  # The last was left out for blur: the nearest sharp one.
+            pick = _first(next(iter(sharp), None), next((k for k in then if not self.all[k].blurred), None))
+        else:
+            pick = _first(_best(self.all, [k for k in later if k in sharp]), _best(self.all, sharp),
+                          next((k for k in then if not self.all[k].blurred), None))
         photo = pick is not None
         if pick is None:
             pick = _first(_best(self.all, [k for k in later if k in new]),

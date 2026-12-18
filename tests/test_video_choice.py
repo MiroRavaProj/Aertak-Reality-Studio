@@ -126,6 +126,22 @@ def test_standing_still_gives_one_photo_not_one_in_every_window():
     assert walk(cs, moving_on, repeat=6)[0][1:] == [k for k in walk(cs, moving_on)[0] if k >= 40]
 
 
+def test_panning_along_a_plain_wall_is_no_repeat():
+    cs = candidates(80, 0)  # The same hash all along, as a plain wall gives,
+    moves = [0.004] * 79  # but the picture moves 3% a second: the time rule still adds its photos.
+    before, after = walk(cs, moves)[0], walk(cs, moves, repeat=6)[0]
+    assert len(before) > 20 and after[:20] == before[:20]  # Only a photo less than 1% on is a repeat.
+
+
+def test_after_a_blurred_window_the_first_sharp_one_is_kept():
+    cs = candidates(0, 40)
+    for c in cs:
+        c.width = 9.0 if 7 <= c.stretch <= 12 else 2.0
+        c.score = 1.0 + (c.stretch % 5) * 0.1  # The sharpest of the next window would be later.
+    kept, w = walk(cs, [0.02] * 39, blur=blur.BlurRule(3.0, 2.0))
+    assert not any(7 <= k <= 12 for k in kept) and 13 in kept and w.left_blurred == 1
+
+
 def test_a_blurred_photo_gives_way_to_a_sharp_one_of_its_window():
     cs = candidates(0, 24)
     for c in cs:

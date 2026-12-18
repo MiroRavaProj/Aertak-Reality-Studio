@@ -429,10 +429,12 @@ class _Walks:
 
 def _let_go(walk: Walk, at: int, holding: list[int]) -> None:
     """Let go of the frames that cannot be chosen: those with a sharper one after them in the window that is no
-    more blurred and no more a repeat. Standing still, the window grows long. ``at``: the walk's first candidate."""
+    more blurred and no more a repeat. Standing still, the window grows long. ``at``: the walk's first candidate.
+    After one left out for blur, the first sharp one is held too: it is the one kept."""
     flags = {k: (walk.all[k - at].blurred, walk.is_repeat(k - at)) for k in holding}
+    first = next((k for k in holding if not any(flags[k])), None) if walk.run else None
     for k in holding[:-1]:
-        if any(j > k and walk.all[j - at].score > walk.all[k - at].score and flags[j][0] <= flags[k][0]
+        if k != first and any(j > k and walk.all[j - at].score > walk.all[k - at].score and flags[j][0] <= flags[k][0]
                and flags[j][1] <= flags[k][1] for j in holding):
             walk.all[k - at].frame = None
             holding.remove(k)

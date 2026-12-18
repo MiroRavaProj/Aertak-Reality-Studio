@@ -46,7 +46,7 @@ def build() -> argparse.ArgumentParser:
     c.add_argument("--video-end", type=float, default=0.0, metavar="S", help="use each video up to S seconds")
     c.add_argument("--video-blur", type=float, default=0.0, metavar="PX",
                    help="leave out photos of video blurred by more than PX pixels, never three in a row (default: 0, "
-                        f"none; Studio uses {STUDIO_BLUR:g})")
+                        f"none; Studio's box, off by default, asks for {STUDIO_BLUR:g})")
     c.add_argument("--video-repeat", type=int, default=0, metavar="BITS",
                    help="leave out photos of video that show what the last one showed: fewer than BITS of 64 differ "
                         f"(default: 0, none; Studio uses {STUDIO_REPEAT})")
