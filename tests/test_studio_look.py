@@ -374,3 +374,28 @@ def test_the_top_bar_stays_in_a_small_window(gpu_device, monkeypatch, size, them
     assert feedback <= theme_left and theme_right <= 1280
     others = [right for k, (_, right) in seen.items() if k not in ours]
     assert all(right <= min(v[0] for v in ours.values()) for right in others)
+
+
+def test_the_status_badge_stays_still_while_the_frame_rate_changes(gpu_device, monkeypatch) -> None:
+    """The frame rate's digits have different widths: the badge after it must not move with them."""
+    from imgui_bundle import imgui
+    from slangpy.ui import imgui_bundle as bridge
+
+    from engine.frontend.viewer.session import Session
+
+    ui, seen = _window(gpu_device), []
+    ext = ui.extension
+    ext.page, ext.project, ext.runs, ext.projects, ext.open_tabs = "explorer", None, [], [], []
+    ext.status = lambda: ("1 RUNNING", "")
+    ext.feedback = ext.file_menu = ext.help_menu = lambda *_: None
+    ext.tabs = lambda st, room: None
+    ext.tabs_width = lambda st: (0.0, 0.0)
+    monkeypatch.setattr(ui, "_badge", lambda text, color, draw_list, pos: seen.append(pos[0]))
+    view = Session().view()
+    for fps in (7, 111, 1000, 48, 2):
+        ui._activate()
+        ui._follow_look(1280, 720)
+        bridge.begin_frame(1280, 720, 1 / 60)
+        ui._menu_bar(view, studio.FrameInfo(fps=fps, frame_ms=1000 / fps))
+        imgui.end_frame()
+    assert len(seen) == 5 and max(seen) - min(seen) < 0.5, seen
