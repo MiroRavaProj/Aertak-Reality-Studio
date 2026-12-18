@@ -19,7 +19,30 @@ static const float MAGNIF = 3.0;
 static const uint TILE = 16;
 
 // counters: [0] extrema, [1] oriented keypoints, [2] chosen. histogram: oriented keypoints per
-// level key octave * 16 + k (a larger key is a coarser level).
+// level key octave * 16 + k (a larger key is a coarser level); fine: per FINE_BINS bins of log2 of
+// their scale in the image's pixels, FINE_PER_OCTAVE an octave (a larger bin is a larger scale).
+static const uint HISTOGRAM = 256;
+static const uint FINE_BINS = 1024;
+static const float FINE_PER_OCTAVE = 64.0;
+static const float FINE_LOWEST = -2.0;  // log2 of the smallest scale binned apart
+
+// A keypoint's scale (sigma) in the image's pixels: the image was doubled, and octave o halves it o times.
+float imageSigma(float sigma, uint level) { return sigma * exp2(float(level >> 4)) * 0.5; }
+
+uint fineBin(float sigma)
+{
+    return uint(clamp(floor((log2(sigma) - FINE_LOWEST) * FINE_PER_OCTAVE), 0.0, float(FINE_BINS - 1)));
+}
+
+// Whether the image's point (x, y) is in the sky: sky (columns x rows cells, row by row, nonzero in
+// the sky) covers the image; no cells, no sky.
+bool inSky(StructuredBuffer<uint> sky, uint2 cells, float x, float y, uint w, uint h)
+{
+    if (cells.x == 0u || cells.y == 0u) return false;
+    int col = clamp(int(x / float(w) * float(cells.x)), 0, int(cells.x) - 1);
+    int row = clamp(int(y / float(h) * float(cells.y)), 0, int(cells.y) - 1);
+    return sky[uint(row) * cells.x + uint(col)] != 0u;
+}
 
 uint at(uint x, uint y, uint w) { return y * w + x; }
 
@@ -217,16 +240,23 @@ Level levelOf(StructuredBuffer<float> pyramid, uint4 octave, float sigma)
 // gradients within 3 x 1.5 sigma, Gaussian weighted, smoothed six times; its peaks above 0.8 of
 // the highest, parabola-refined, the strongest MAX_ORIENTATIONS each.
 // oriented: (keypoint index, angle).
+// With sky cells, keypoints in the sky get none (the exact budget counts only those outside it).
 [shader("compute")]
 [numthreads(128, 1, 1)]
 void orient(uint3 tid: SV_DispatchThreadID, StructuredBuffer<float> pyramid, StructuredBuffer<float4> keypoints,
             StructuredBuffer<uint> levels, StructuredBuffer<uint4> octaves, RWStructuredBuffer<float2> oriented,
-            RWStructuredBuffer<uint> counters, RWStructuredBuffer<uint> histogram, uniform uint capacity,
+            RWStructuredBuffer<uint> counters, RWStructuredBuffer<uint> histogram, RWStructuredBuffer<uint> fine,
+            StructuredBuffer<uint> sky, uniform uint2 cells, uniform uint w, uniform uint h, uniform uint capacity,
             uniform uint oriented_capacity)
 {
     uint i = tid.y * 65535u * 128u + tid.x;
     if (i >= min(counters[0], capacity)) return;
     float4 kp = keypoints[i];
+    if (cells.x != 0u)
+    {
+        float scale = exp2(float(levels[i] >> 4));
+        if (inSky(sky, cells, (kp.x * scale + 0.5) * 0.5, (kp.y * scale + 0.5) * 0.5, w, h)) return;
+    }
     Level level = levelOf(pyramid, octaves[levels[i] >> 4], kp.z);
     float sigma_w = 1.5 * kp.z;
     int radius = int(round(3.0 * sigma_w));
@@ -291,26 +321,78 @@ void orient(uint3 tid: SV_DispatchThreadID, StructuredBuffer<float> pyramid, Str
         if (slot >= oriented_capacity) return;
         oriented[slot] = float2(asfloat(i), best_angle[n]);
         InterlockedAdd(histogram[levels[i]], 1u);
+        InterlockedAdd(fine[fineBin(imageSigma(kp.z, levels[i]))], 1u);
     }
 }
 
-// The oriented keypoints of levels from `cut` up, in any order, with their place in the image:
-// (x, y, sigma, angle) in the image's pixels (its corner at 0, pixel centres at 0.5) and level.
+// The arguments of an indirect dispatch of `groups` groups, at args[at..at+2].
+void groupsOf(RWStructuredBuffer<uint> args, uint at, uint groups)
+{
+    args[at] = groups;
+    args[at + 1] = 1u;
+    args[at + 2] = 1u;
+}
+
+// After the extrema: orient's dispatch, one thread a keypoint found (args 0..2).
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void launchOrient(StructuredBuffer<uint> counters, RWStructuredBuffer<uint> args, uniform uint capacity)
+{
+    groupsOf(args, 0u, (min(counters[0], capacity) + 127u) / 128u);
+}
+
+// After the orientations, which keypoints to keep: max_features of them, the largest. exact: the
+// fine bin from which up they reach max_features (the host takes exactly that many among them, by
+// scale and then place); else, as SiftGPU under COLMAP, the finest whole level from which up they
+// reach it. cut: (that bin or level, how many from it up). Also choose's dispatch, one thread an
+// oriented keypoint (args 3..5).
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void cut(StructuredBuffer<uint> counters, StructuredBuffer<uint> histogram, StructuredBuffer<uint> fine,
+         RWStructuredBuffer<uint> cuts, RWStructuredBuffer<uint> args, uniform uint max_features,
+         uniform uint exact, uniform uint oriented_capacity)
+{
+    uint bins = exact != 0u ? FINE_BINS : HISTOGRAM;
+    uint total = 0u, at = bins;
+    for (uint b = bins; b > 0u; b--)
+    {
+        uint here = exact != 0u ? fine[b - 1u] : histogram[b - 1u];
+        if (here == 0u) continue;
+        total += here;
+        at = b - 1u;
+        if (total >= max_features) break;
+    }
+    cuts[0] = at;
+    cuts[1] = total;
+    groupsOf(args, 3u, (min(counters[1], oriented_capacity) + 127u) / 128u);
+}
+
+// After choose: describe's dispatch, one thread a chosen keypoint up to capacity (args 6..8).
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void launchDescribe(StructuredBuffer<uint> counters, RWStructuredBuffer<uint> args, uniform uint capacity)
+{
+    groupsOf(args, 6u, (min(counters[2], capacity) + 63u) / 64u);
+}
+
+// The oriented keypoints from cuts[0] up (fine bins when exact, else levels), in any order, with
+// their place in the image: (x, y, sigma, angle) in the image's pixels (its corner at 0, pixel centres
+// at 0.5) and level.
 [shader("compute")]
 [numthreads(128, 1, 1)]
 void choose(uint3 tid: SV_DispatchThreadID, StructuredBuffer<float4> keypoints, StructuredBuffer<uint> levels,
             StructuredBuffer<float2> oriented, RWStructuredBuffer<uint> counters, RWStructuredBuffer<uint> chosen,
-            RWStructuredBuffer<float4> placed, RWStructuredBuffer<uint> placed_level, uniform uint cut,
-            uniform uint oriented_capacity)
+            RWStructuredBuffer<float4> placed, RWStructuredBuffer<uint> placed_level, StructuredBuffer<uint> cuts,
+            uniform uint exact, uniform uint oriented_capacity)
 {
     uint j = tid.y * 65535u * 128u + tid.x;
     if (j >= min(counters[1], oriented_capacity)) return;
     uint i = asuint(oriented[j].x);
     uint level = levels[i];
-    if (level < cut) return;
+    float4 kp = keypoints[i];
+    if ((exact != 0u ? fineBin(imageSigma(kp.z, level)) : level) < cuts[0]) return;
     uint slot;
     InterlockedAdd(counters[2], 1u, slot);
-    float4 kp = keypoints[i];
     float scale = exp2(float(level >> 4));
     chosen[slot] = j;
     placed[slot] = float4((kp.x * scale + 0.5) * 0.5, (kp.y * scale + 0.5) * 0.5, kp.z * scale * 0.5, oriented[j].y);
@@ -338,10 +420,11 @@ void reorder(uint3 tid: SV_DispatchThreadID, StructuredBuffer<uint> descriptors,
 [numthreads(64, 1, 1)]
 void describe(uint3 tid: SV_DispatchThreadID, StructuredBuffer<float> pyramid, StructuredBuffer<float4> keypoints,
               StructuredBuffer<uint> levels, StructuredBuffer<uint4> octaves, StructuredBuffer<float2> oriented,
-              StructuredBuffer<uint> chosen, RWStructuredBuffer<uint> descriptors, uniform uint count)
+              StructuredBuffer<uint> chosen, RWStructuredBuffer<uint> descriptors, StructuredBuffer<uint> counters,
+              uniform uint capacity)
 {
     uint slot = tid.y * 65535u * 64u + tid.x;
-    if (slot >= count) return;
+    if (slot >= min(counters[2], capacity)) return;
     float2 o = oriented[chosen[slot]];
     uint i = asuint(o.x);
     float4 kp = keypoints[i];

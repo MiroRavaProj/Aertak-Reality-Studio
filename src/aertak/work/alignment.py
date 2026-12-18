@@ -21,7 +21,8 @@ def align(job: Job, aligner: str) -> None:
                             backend=config.gpu_api(), cg_precision=int(s.get("cg_precision", 1)),
                             clips=bool(s.get("clips", False)),
                             panoramas=str(s.get("panoramas", "auto")),
-                            hide_below=float(s.get("hide_below", 0)), sky=sky.wanted(job))
+                            hide_below=float(s.get("hide_below", 0)), sky=sky.wanted(job),
+                            align_quality=str(s.get("align_quality", "balanced")))
     roots = [Path(f) for f in job["photos"]]
     out = job.folder("alignment")
     out.mkdir(parents=True, exist_ok=True)
