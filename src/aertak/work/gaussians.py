@@ -50,9 +50,17 @@ def _session(job: Job):
                 self.shown = time.monotonic()
 
         def preview(self, pipeline) -> None:
+            from engine.backend.errors import out_of_memory
             with pipeline.runtime.queue_scope():
                 pipeline.runtime.wait_for_idle()
-                splats = pipeline.primitives.read()
+                try:
+                    splats = pipeline.primitives.read()
+                except RuntimeError as error:
+                    if not out_of_memory(error):
+                        raise
+                    print("[memory] too little memory was free to read a preview; "
+                          "the training goes on and the next preview tries again", flush=True)
+                    return
             splats = splats[::max(1, -(-len(splats) // PREVIEW_SPLATS))]
             self.number += 1
             path = job.temp / f"preview_{self.number}.npy"
