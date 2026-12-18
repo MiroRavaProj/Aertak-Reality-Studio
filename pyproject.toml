@@ -26,6 +26,9 @@ dependencies = [
     # build on purpose: we only use imread/cvtColor/resize, so the GUI variant
     # would add Qt/libGL for nothing (and break on headless Linux).
     "opencv-python-headless",
+    # Reading videos (engine.survey.frames): each frame's brightness as decoded, its colour only for the photos kept,
+    # and the graphics card's video decoder. A file it cannot open is read with OpenCV.
+    "av",
     # Still used for writing PNGs (ground truths, previews).
     "pillow",
     "plyfile",

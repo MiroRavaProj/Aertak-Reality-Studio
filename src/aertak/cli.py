@@ -10,7 +10,7 @@ from pathlib import Path
 from aertak import APP_NAME
 from aertak.client import Client, ServiceError
 from aertak.projects import MODEL
-from engine.survey.video import AUTO
+from engine.survey.video import AUTO, STUDIO_BLUR, STUDIO_REPEAT
 
 
 def seconds(value: float) -> str:
@@ -44,6 +44,12 @@ def build() -> argparse.ArgumentParser:
                    help="instead, one photo every N frames of video, the sharpest of them; 1 takes every frame")
     c.add_argument("--video-start", type=float, default=0.0, metavar="S", help="use each video from S seconds on")
     c.add_argument("--video-end", type=float, default=0.0, metavar="S", help="use each video up to S seconds")
+    c.add_argument("--video-blur", type=float, default=0.0, metavar="PX",
+                   help="leave out photos of video blurred by more than PX pixels, never three in a row (default: 0, "
+                        f"none; Studio uses {STUDIO_BLUR:g})")
+    c.add_argument("--video-repeat", type=int, default=0, metavar="BITS",
+                   help="leave out photos of video that show what the last one showed: fewer than BITS of 64 differ "
+                        f"(default: 0, none; Studio uses {STUDIO_REPEAT})")
     c = command("run", "Process one or more projects.")
     c.add_argument("projects", nargs="+", metavar="project")
     c.add_argument("--preset", default="", help="see 'aertak presets'")
@@ -158,7 +164,8 @@ def act(a: argparse.Namespace) -> int:
         client.post(f"/projects/{p['id']}/chunks/{chunk['id']}/folders",
                     folders=[str(Path(f).resolve()) for f in a.folders], keep=a.keep,
                     videos=a.videos or None, video_rate=a.video_rate,
-                    video_every=a.video_every, video_start=a.video_start, video_end=a.video_end)
+                    video_every=a.video_every, video_start=a.video_start, video_end=a.video_end,
+                    video_blur=a.video_blur, video_repeat=a.video_repeat)
         while True:
             p = client.get(f"/projects/{p['id']}")
             chunk = _chunk(p, chunk["id"])
