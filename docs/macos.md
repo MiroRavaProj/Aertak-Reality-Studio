@@ -49,7 +49,7 @@ python3.13 -m venv .venv
 Then install our SlangPy over it. Alignment on Metal needs Slang 2026.24 or later for precise
 floating-point compilation, and no SlangPy release has it yet; with an older one the alignment stops
 and says so. Download the file for your Python (`cp311` or `cp313`) from
-[SlangPy for macOS](https://github.com/MiroRavaProj/Aertak-Reality-Studio/releases/tag/slangpy-macos-aertak.3):
+[SlangPy for macOS](https://github.com/MiroRavaProj/Aertak-Reality-Studio/releases/tag/slangpy-macos-aertak.4):
 
 ```bash
 .venv/bin/pip install --force-reinstall --no-deps ~/Downloads/slangpy-*.whl
@@ -112,7 +112,7 @@ The studio UI (imgui_bundle) requires two fixes to slangpy, saved in
 
 A Mac's programs share one memory, so others can leave too little for Aertak, and Metal then refuses
 its work. `patches/slang-rhi-metal-command-errors.patch` turns that into a Python error; without it
-slang-rhi aborts the process. The wheel `aertak.3` above does not have it yet: it comes with `aertak.4`.
+slang-rhi aborts the process. The wheel `aertak.4` above has it.
 The Studio window stays open. A model that could not be loaded or drawn is not shown, with a message, and
 opening it again tries again. When only a larger sort buffer was refused, the old one goes on with the most
 visible splats: a few that each cover the whole picture can ask for gigabytes of it, also in a small
