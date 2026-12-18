@@ -32,6 +32,7 @@ HISTOGRAM = 16 * 16
 SHARED_KEYPOINTS = 4  # Described by a group of 64 threads, 16 each.
 FINE_BINS = 1024  # The shader's bins of log2 of a keypoint's scale.
 RAW = 1 << 14  # Descriptors there is room for before a photo with more needs more.
+GUESS = 4096  # Keypoints read back with the counters before the first photo tells how many to expect.
 _ARGS = _USAGE | spy.BufferUsage.indirect_argument
 
 
@@ -48,10 +49,16 @@ class Features:
     keypoints: np.ndarray
     descriptors: spy.Buffer | None
     host: np.ndarray | None = None
+    pending: tuple | None = None  # (host-readable copy of the descriptors, wait for it)
 
     def read_descriptors(self) -> np.ndarray:
         if self.descriptors is None:
             return np.zeros((0, 128), np.uint8)
+        if self.pending is not None:
+            copy, wait = self.pending
+            wait()
+            self.host = copy.to_numpy().view(np.uint8)[:128 * len(self.keypoints)].reshape(-1, 128)
+            self.pending = None
         if self.host is not None:
             return self.host
         return self.descriptors.to_numpy().view(np.uint8)[:128 * len(self.keypoints)].reshape(-1, 128)
@@ -147,13 +154,17 @@ class Sift:
                                    counters=b["counters"].storage, args=self.args.storage, capacity=room)
             self.commands.dispatch_indirect(k.describeCooperative, "sfm_sift", self.args, 24,
                                             **self._describing(pyramid, room))
-            stage = self._stage_all(room)
+            stage, guess = self._stage_keypoints()
         mine = self.commands.last_submit_id
         if next is not None:
             self._queue(next)
         self.commands.runtime.wait_for_submit(mine)
-        counters, placed, level, raw = self._read_stage(stage, room)
+        counters, placed, level = self._read_stage(stage, guess)
         count = int(counters[2])
+        self._guess = min(2 * CAPACITY, max(GUESS, -(-int(1.25 * count) // 1024) * 1024))
+        if room >= count > guess:  # More than the last photo's: the rest read apart.
+            placed = b["placed"].read(np.float32, 4 * count).reshape(count, 4)
+            level = b["placed_level"].read(np.uint32, count)
         if not count:
             return Features(np.zeros((0, 6), np.float32), None)
         if count > room:  # More than there was room for: all of them again, with room for them.
@@ -171,11 +182,9 @@ class Sift:
             self._wait()
             placed = b["placed"].read(np.float32, 4 * count).reshape(count, 4)
             level = b["placed_level"].read(np.uint32, count)
-            raw = b["raw"].read(np.uint32, 32 * count)
             if ahead is not None:
                 self._queue(ahead)
         placed, level = placed[:count], level[:count].astype(np.int64)
-        raw = raw[:32 * count].view(np.uint8).reshape(count, 128)
         if o.exact:
             top = np.lexsort((placed[:, 3], placed[:, 0], placed[:, 1], -placed[:, 2]))[:o.max_features]
             order = top[np.lexsort((placed[top, 3], placed[top, 0], placed[top, 1], -level[top]))]
@@ -191,38 +200,44 @@ class Sift:
         n = len(order)
         b["order"].write(order.astype(np.uint32))
         descriptors = self.device.create_buffer(size=128 * n, usage=_USAGE)
+        copy = self.device.create_buffer(size=128 * n, usage=spy.BufferUsage.copy_destination,
+                                         memory_type=spy.MemoryType.read_back)
         with self.commands.recording("sfm_sift"):
             self.commands.dispatch(k.reorder, "sfm_sift", thread_count=[32 * n, 1, 1], descriptors=b["raw"].storage,
                                    order=b["order"].storage, out=descriptors, count=n)
+            self.commands.batch.encoder.copy_buffer(copy, 0, descriptors, 0, 128 * n)
+        done, runtime = self.commands.last_submit_id, self.commands.runtime
         x, y, sigma = placed[order, 0], placed[order, 1], placed[order, 2]
         angle = -placed[order, 3]  # Counter-clockwise with y up, as SiftGPU's.
         c, s = sigma * np.cos(angle), sigma * np.sin(angle)
-        return Features(np.stack([x, y, c, -s, s, c], 1).astype(np.float32), descriptors, raw[order])
+        # The bytes for the database: read by whoever stores them, while this thread goes on.
+        return Features(np.stack([x, y, c, -s, s, c], 1).astype(np.float32), descriptors,
+                        pending=(copy, lambda: runtime.wait_for_submit(done)))
 
-    def _stage_all(self, room: int) -> spy.Buffer:
-        """Records copies of the counters and of the first ``room`` placed keypoints, their levels and
-        descriptors into one host-readable buffer: a photo's results come back in one read, after the
-        one wait, and nothing reads a GPU-only buffer later."""
-        size = 16 + room * (16 + 4 + 128)
+    def _stage_keypoints(self) -> tuple[spy.Buffer, int]:
+        """Records copies of the counters and of the first placed keypoints and their levels, as many
+        as the last photo had and a quarter more, into one host-readable buffer: read once after the
+        one wait (reading back is slow, so no more than that)."""
+        guess = getattr(self, "_guess", GUESS)
+        size = 16 + 20 * guess
         stage = getattr(self, "_stage", None)
         if stage is None or stage.size < size:
             stage = self._stage = self.device.create_buffer(size=size, usage=spy.BufferUsage.copy_destination,
                                                             memory_type=spy.MemoryType.read_back)
         b, encoder = self.b, self.commands.batch.encoder
         offset = 0
-        for name, nbytes in (("counters", 16), ("placed", 16 * room), ("placed_level", 4 * room), ("raw", 128 * room)):
+        for name, nbytes in (("counters", 16), ("placed", 16 * guess), ("placed_level", 4 * guess)):
             encoder.copy_buffer(stage, offset, b[name].storage, 0, nbytes)
             offset += nbytes
-        return stage
+        return stage, guess
 
     @staticmethod
-    def _read_stage(stage: spy.Buffer, room: int):
-        """(counters, placed (room, 4), levels, descriptor words) from ``_stage_all``'s buffer."""
+    def _read_stage(stage: spy.Buffer, guess: int):
+        """(counters, placed (guess, 4), levels) from ``_stage_keypoints``' buffer."""
         data = stage.to_numpy().view(np.uint8)
-        ends = np.cumsum([0, 16, 16 * room, 4 * room, 128 * room])
-        counters, placed, level, raw = (data[a:e] for a, e in zip(ends[:-1], ends[1:]))
-        return (counters.view(np.uint32), placed.view(np.float32).reshape(room, 4), level.view(np.uint32),
-                raw.view(np.uint32))
+        ends = np.cumsum([0, 16, 16 * guess, 4 * guess])
+        counters, placed, level = (data[a:e] for a, e in zip(ends[:-1], ends[1:]))
+        return counters.view(np.uint32), placed.view(np.float32).reshape(guess, 4), level.view(np.uint32)
 
     def _queue(self, gray: np.ndarray) -> None:
         """Submit ``gray``'s upload and pyramid now, behind the work already queued."""
