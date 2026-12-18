@@ -2,6 +2,11 @@
 
 Each release's section here is the top of its release page on GitHub.
 
+## Unreleased
+
+**Fixed**
+- The "RUNNING" label at the top right no longer shakes while the frame rate next to it changes.
+
 ## 0.5.0
 
 **New**
