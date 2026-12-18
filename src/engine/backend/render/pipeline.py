@@ -13,7 +13,6 @@ import slangpy as spy
 
 from engine.backend.compute.algorithms import PrefixScan, RadixSort
 from engine.backend.compute.device import SHADERS_DIR
-from engine.backend.compute.execution import MAX_SORT_PAIRS
 from engine.backend.compute.gpu import CommandRecorder, GpuRuntime
 from engine.backend.compute.kernels import KernelLibrary
 from engine.backend.densify.morton import MortonReorder
@@ -34,6 +33,7 @@ from engine.backend.render.ppisp import Ppisp
 from engine.backend.render.rasterizer import Rasterizer
 from engine.backend.render.stbn_mask import StbnMask
 from engine.backend.render.targets import TargetImages
+from engine.common.limits import MAX_SORT_PAIRS
 from engine.common.sh import sh_degree_from_rest_floats, sh_rest_coeffs
 from engine.config.config import (
     AdamLRs,

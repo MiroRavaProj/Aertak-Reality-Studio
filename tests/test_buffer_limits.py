@@ -11,6 +11,7 @@ import slangpy as spy
 from _pipeline_testkit import TestPipeline
 
 from engine.backend.compute import execution
+from engine.common import limits
 from engine.backend.memory import budget, buffers
 from engine.backend.render.pipeline import default_sort_pairs, estimate_pipeline_largest_buffer
 from engine.config import validation
@@ -20,10 +21,10 @@ GIB = budget.GIB
 
 
 def test_default_sort_pairs_stay_within_one_dispatch() -> None:
-    assert execution.MAX_SORT_PAIRS == 65_535 * 2_048 == 134_215_680
-    assert default_sort_pairs(40_000_000) == execution.MAX_SORT_PAIRS
+    assert limits.MAX_SORT_PAIRS == limits.MAX_DISPATCH_GROUPS * execution.RADIX_PART_SIZE == 134_215_680
+    assert default_sort_pairs(40_000_000) == limits.MAX_SORT_PAIRS
     assert default_sort_pairs(20_000_000) == 120_000_000
-    assert validation.MAX_SORT_PAIRS is execution.MAX_SORT_PAIRS
+    assert validation.MAX_SORT_PAIRS is limits.MAX_SORT_PAIRS
 
 
 def _planner(device_type: spy.DeviceType) -> SimpleNamespace:

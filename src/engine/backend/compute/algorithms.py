@@ -7,7 +7,6 @@ from __future__ import annotations
 import slangpy as spy
 
 from engine.backend.compute.execution import (
-    MAX_SORT_PAIRS,
     RADIX_GLOBAL_HIST_SIZE,
     RADIX_PART_SIZE,
     SCAN_BLOCK_SIZE,
@@ -16,6 +15,7 @@ from engine.backend.compute.gpu import CommandRecorder
 from engine.backend.compute.kernels import KernelLibrary
 from engine.backend.compute.passes import ComputePass
 from engine.backend.memory.buffers import ScanResources, SortResources
+from engine.common.limits import MAX_SORT_PAIRS
 
 _RADIX_SCAN_DIM = 128
 

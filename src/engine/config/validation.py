@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from engine.backend.compute.execution import MAX_SORT_PAIRS
+from engine.common.limits import MAX_SORT_PAIRS
 from engine.config.config_types import DensificationMode
 
 if TYPE_CHECKING:
