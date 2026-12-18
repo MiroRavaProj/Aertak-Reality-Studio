@@ -45,8 +45,11 @@ SOURCES = {
     "charlie": Path(r"D:\Aertak Baseline\charlie-88-v1"),
     "papi": Path(r"D:\Metashape\papi_test\papi_test"),
     "paestum": Path(r"D:\Aertak Datasets\paestum-116-v1.zip"),
+    "frana": Path(r"D:\Aertak Baseline\frana-v1\Frana.m4v"),
 }
 DATASETS = ("charlie", "papi", "paestum")
+# Run only when asked (--frana), seed 0 only: a video of a large scene, about 6 million splats.
+EXTRA_DATASETS = ("frana",)
 PHOTO_SUFFIXES = {".jpg", ".jpeg", ".png", ".tif", ".tiff", ".dng"}
 
 # The campaign's limits (PLAN.md rule 9), on the mean over seeds of each dataset.
@@ -58,7 +61,7 @@ QUIET_SECONDS = 15
 
 # ---------------------------------------------------------------- data
 
-def prepare(data: Path) -> dict[str, Path]:
+def prepare(data: Path, frana: bool = False) -> dict[str, Path]:
     """The datasets' copies under ``data``, made when missing; the sources are only read."""
     data.mkdir(parents=True, exist_ok=True)
     charlie = data / "charlie-88-v1"
@@ -77,10 +80,44 @@ def prepare(data: Path) -> dict[str, Path]:
                     with archive.open(member) as src, open(target, "wb") as dst:
                         shutil.copyfileobj(src, dst)
     folders = {"charlie": charlie, "papi": papi, "paestum": paestum}
+    if frana:
+        folders["frana"] = _prepare_frana(data / "frana")
     for name, folder in folders.items():
         count = len(_photos(folder / "photos"))
         print(f"[data] {name}: {count} photos in {folder / 'photos'}", flush=True)
     return folders
+
+
+def _prepare_frana(folder: Path) -> Path:
+    """Frana's photos, taken from the video once by this checkout's import with the Studio's defaults.
+
+    Both sides then align and train the same photos. A release that changes the import compares the
+    imports by itself.
+    """
+    photos = folder / "photos"
+    if _photos(photos):
+        return folder
+    video = folder / SOURCES["frana"].name
+    if not video.is_file() or video.stat().st_size != SOURCES["frana"].stat().st_size:
+        folder.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(SOURCES["frana"], video)
+    work = folder / "import"
+    shutil.rmtree(work, ignore_errors=True)
+    repo = Path(__file__).resolve().parents[1]
+    env = dict(os.environ, PYTHONPATH=str(repo / "src"), AERTAK_HOME=str(work / "home"),
+               AERTAK_FEEDBACK_URL="http://127.0.0.1:9/none")
+    try:
+        for command in (["new", "frana", "--in", str(work)], ["add", "frana", str(video)]):
+            subprocess.run([sys.executable, "-m", "aertak.cli", *command], env=env, check=True)
+    finally:
+        # The commands started a background service for this home: stop it, or it keeps the folder open.
+        subprocess.run([sys.executable, "-m", "aertak.cli", "server", "stop"], env=env, check=False)
+    taken = [p for p in (work / "frana" / "photos").rglob("*") if p.suffix.lower() in PHOTO_SUFFIXES]
+    photos.mkdir(parents=True, exist_ok=True)
+    for p in sorted(taken):
+        shutil.move(p, photos / p.name)
+    shutil.rmtree(work, ignore_errors=True)
+    return folder
 
 
 def _photos(folder: Path) -> list[Path]:
@@ -522,11 +559,14 @@ def write_results(out: Path, records: list[dict], sides: dict[str, str], version
              f"API: {', '.join(sorted({r['api'] for r in records}))}. Times are wall times; the alignment's "
              "includes starting Python. Peak VRAM is the dedicated video memory of our own processes "
              "(Windows' GPU Process Memory counter).", ""]
-    datasets = [d for d in DATASETS if any(r["dataset"] == d for r in main)]
+    datasets = [d for d in DATASETS + EXTRA_DATASETS if any(r["dataset"] == d for r in main)]
     failures: dict[str, list[str]] = {}
     for dataset in datasets:
-        lines += [f"## {dataset.capitalize()}", "",
-                  "| Seed | " + " | ".join(title for _, title, _, _ in METRICS) + " | Shared |",
+        lines += [f"## {dataset.capitalize()}", ""]
+        if dataset in EXTRA_DATASETS:
+            taken = sorted({r["photos"] for r in main if r["dataset"] == dataset})
+            lines += [f"{', '.join(map(str, taken))} photos from the video. Seed 0 only; PSNR on every 8th photo.", ""]
+        lines += ["| Seed | " + " | ".join(title for _, title, _, _ in METRICS) + " | Shared |",
                   "|---|" + "---|" * len(METRICS) + "---|"]
         rows = {}
         for side in ("before", "after"):
@@ -570,7 +610,7 @@ def write_results(out: Path, records: list[dict], sides: dict[str, str], version
 def run(a: argparse.Namespace) -> None:
     out = a.out
     out.mkdir(parents=True, exist_ok=True)
-    data = prepare(a.data)
+    data = prepare(a.data, frana=a.frana)
     sides = {"before": checkout("before", a.before, out, a.before_python),
              "after": checkout("after", a.after, out, a.after_python)}
     for c in sides.values():
@@ -582,6 +622,8 @@ def run(a: argparse.Namespace) -> None:
     meta = {"before": sides["before"].label, "after": sides["after"].label, "version": a.version}
     (out / "sides.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
     plan = [(seed, dataset, side, False) for seed in a.seeds for dataset in a.datasets for side in ("before", "after")]
+    if a.frana:
+        plan += [(a.seeds[0], "frana", side, False) for side in ("before", "after")]
     if a.repeat:
         plan += [(a.seeds[0], dataset, "after", True) for dataset in a.datasets]
     records = []
@@ -611,6 +653,7 @@ def main() -> None:
     sub = parser.add_subparsers(dest="do", required=True)
     c = sub.add_parser("prepare")
     c.add_argument("--data", type=Path, default=BENCH / "data")
+    c.add_argument("--frana", action="store_true", help="also take Frana's photos from its video")
     c = sub.add_parser("run")
     c.add_argument("--before", required=True, help="folder of an Aertak checkout, or a git ref (main, v0.5.2)")
     c.add_argument("--after", required=True, help="folder of an Aertak checkout, or a git ref")
@@ -625,12 +668,14 @@ def main() -> None:
                    help="longest wait for a free graphics card before a run; then it runs, marked shared")
     c.add_argument("--no-repeat", dest="repeat", action="store_false",
                    help="skip running the after side's first seed again (the repeatability check)")
+    c.add_argument("--frana", action="store_true",
+                   help="also Frana (a video, about 6M splats), seed 0 only: for the releases the plan names")
     c.add_argument("--version", default="", help="for the title of results.md")
     c = sub.add_parser("report")
     c.add_argument("out", type=Path)
     a = parser.parse_args()
     if a.do == "prepare":
-        prepare(a.data)
+        prepare(a.data, frana=a.frana)
     elif a.do == "run":
         unknown = set(a.datasets) - set(DATASETS)
         if unknown:

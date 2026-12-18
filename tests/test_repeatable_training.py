@@ -82,7 +82,35 @@ def test_children_take_their_slots_in_parent_order(gpu_device, mode, sh_degree) 
     np.testing.assert_array_equal(np.rint(means[n:, 0] / SPACING).astype(np.int64), owners)
 
 
-def _write_scene(root, views: int = 6, size: int = 48, points: int = 3_000):
+@pytest.mark.parametrize("sh_degree", [0, 3])
+@pytest.mark.parametrize("mode", ["simple", "structure"])
+def test_a_densify_tick_repeats(gpu_device, mode, sh_degree) -> None:
+    """The same splats, densified again from the same state, come out the same, SH coefficients too."""
+    results = set()
+    for _ in range(4):
+        p = TestPipeline(device=gpu_device, width=64, height=64, max_splats=12_000,
+                         max_sort_pairs=1024, appearance_config=AppearanceConfig(sh_degree=sh_degree))
+        _parents(p, 3_000)
+        if sh_degree:
+            sh = p.buffers.sh
+            rest = np.random.default_rng(1).standard_normal(3_000 * sh.feat_uints * 2).astype(np.float16)
+            words = np.zeros(p.max_splats * sh.feat_uints, np.uint32)
+            words[:rest.size // 2] = rest.view(np.uint32)
+            p.buffers.sh.features_rest.storage.copy_from_numpy(words)
+        if mode == "simple":
+            p.simple_densifier.run(DensifyConfig(), grad_thresh=0.0, scale_thresh=0.2, allow_scale_prune=False)
+        else:
+            p.structure_densifier.densify(StructureConfig(dense_scale=0.2, grad_threshold=0.0, max_split_factor=4,
+                                                          split_power=0.5, opacity_cap=0))
+        p.runtime.wait_for_idle()
+        count = p.primitives.count()
+        rest = p.buffers.sh.features_rest.storage.to_numpy().tobytes()[:count * p.buffers.sh.feat_uints * 4] \
+            if sh_degree else b""
+        results.add(p.primitives.read().tobytes() + rest)
+    assert len(results) == 1, f"{len(results)} different results from 4 runs of the same densify tick"
+
+
+def _write_scene(root, views: int = 8, size: int = 256, points: int = 20_000):
     """A small textured scene: enough gradient for every densify tick to add thousands of splats."""
     import cv2
 
@@ -109,11 +137,14 @@ def _write_scene(root, views: int = 6, size: int = 48, points: int = 3_000):
 
 def _train(device, scene, mode: DensificationMode, monkeypatch) -> tuple[bytes, bytes, int]:
     args = build_parser().parse_args([
-        "--scene", str(scene), "--no-viewer", "--iters", "120", "--max-splats", "60000",
-        "--sh-degree", "1", "--seed", "3", "--eval-holdout-stride", "0",
+        "--scene", str(scene), "--no-viewer", "--iters", "120", "--max-splats", "1000000",
+        "--sh-degree", "1", "--seed", "3", "--eval-holdout-stride", "8", "--grad-thresh", "0.00005",
         "--no-evaluation", "--no-write-ground-truths", "--preview-every", "0",
         "--densify-mode", mode.value, "--densify-from", "10", "--densify-to", "110",
         "--densify-every", "25", "--sad-accum-every", "1", "--sad-structure-every", "25",
+        # Loose gates, so each structure pass splits thousands of parents into up to 4x4x4 children.
+        "--sad-tau-split", "0.2", "--sad-tau-prune", "1.0", "--sad-grad-threshold", "0",
+        "--sad-max-split-factor", "4", "--sad-structure-min-opacity", "0", "--sad-freq-grad-threshold", "0",
     ])
     monkeypatch.setattr("engine.frontend.app.create_training_device", lambda _args: device)
     monkeypatch.setattr("engine.frontend.app.available_bytes", lambda *_: None)
