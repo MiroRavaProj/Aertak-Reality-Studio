@@ -2,6 +2,10 @@
 
 Each release's section here is the top of its release page on GitHub.
 
+## Unreleased
+
+- The Mac app updates itself when only the program's code changed: a download of a few MB instead of the whole app, kept in `~/.aertak` beside the app, which stays as it was signed.
+
 ## 0.5.1
 
 **New**

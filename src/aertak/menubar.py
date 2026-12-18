@@ -33,7 +33,7 @@ def app_of(root: Path) -> Path | None:
 
 
 def studio_command(root: Path) -> list[str]:
-    app = app_of(root)
+    app = app_of(root) or app_of(Path(sys.executable).resolve())  # The code of an update is outside the app.
     if app is None:
         return [sys.executable, "-u", "-m", "aertak.studio"]
     home = os.environ.get("AERTAK_HOME")

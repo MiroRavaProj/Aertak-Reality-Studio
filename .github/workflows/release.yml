@@ -75,7 +75,7 @@ jobs:
 
           On a Mac (Apple chip, macOS 26 or later), download ``Aertak-Reality-Studio-${{ steps.version.outputs.version }}-macos-arm64.dmg`` (it can follow some hours after the Windows one), drag the app to Applications and open it. It is not signed by Apple, so macOS stops it the first time: allow it under **System Settings > Privacy & Security > Open Anyway**.
 
-          **Already installed:** the program offers the update itself. When only the program's code changed, it downloads the small ``Update`` file instead of the full installer. On a Mac it opens the download page.
+          **Already installed:** the program offers the update itself. When only the program's code changed, it downloads the small ``Update`` file instead of the full installer, and on a Mac the small ``code`` zip. When a Mac needs the whole app, it opens the download page.
           "@
           gh release create "${{ github.ref_name }}" (Get-ChildItem dist\Aertak-Reality-Studio-*.exe).FullName `
             --title "Aertak Reality Studio ${{ steps.version.outputs.version }}" --notes $notes --generate-notes --verify-tag
@@ -93,4 +93,4 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-        run: gh release upload "$GITHUB_REF_NAME" dist/*.dmg --clobber
+        run: gh release upload "$GITHUB_REF_NAME" dist/*.dmg dist/*-code-r*.zip --clobber

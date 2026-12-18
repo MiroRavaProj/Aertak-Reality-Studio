@@ -1,4 +1,5 @@
-// The Mac app's program: starts Studio with the app's own Python. Its output goes to ~/.aertak/studio.log.
+// The Mac app's program: starts Studio with the app's own Python, and the newer code of a code-only update when there
+// is one. Its output goes to ~/.aertak/studio.log.
 // A second process waits until Studio ends, and starts the error window's program, which shows it after a crash.
 #include <errno.h>
 #include <fcntl.h>
@@ -20,8 +21,33 @@ static void wait_for_end(pid_t studio) {
     if (queue >= 0) close(queue);
 }
 
+// The first word of a file, such as runtime/id.txt; 0 when there is none.
+static int word(const char *dir, const char *name, char *out, int size) {
+    char path[PATH_MAX], format[16];
+    snprintf(path, sizeof path, "%s/%s", dir, name);
+    snprintf(format, sizeof format, "%%%ds", size - 1);
+    FILE *f = fopen(path, "r");
+    int ok = f && fscanf(f, format, out) == 1;
+    if (f) fclose(f);
+    return ok;
+}
+
+// The version of the code in a folder, as one number to compare; -1 when it has none.
+static long version_of(const char *dir) {
+    char path[PATH_MAX], line[256];
+    int a, b, c;
+    long v = -1;
+    snprintf(path, sizeof path, "%s/src/aertak/__init__.py", dir);
+    FILE *f = fopen(path, "r");
+    while (f && v < 0 && fgets(line, sizeof line, f))
+        if (sscanf(line, "__version__ = \"%d.%d.%d", &a, &b, &c) == 3) v = (a * 1000L + b) * 1000L + c;
+    if (f) fclose(f);
+    return v;
+}
+
 int main(int argc, char **argv) {
-    char raw[PATH_MAX], exe[PATH_MAX], python[PATH_MAX], path[PATH_MAX];
+    char raw[PATH_MAX], exe[PATH_MAX], python[PATH_MAX], path[PATH_MAX], app[PATH_MAX], update[PATH_MAX];
+    char want[64], have[64], name[64];
     uint32_t size = sizeof raw;
     if (_NSGetExecutablePath(raw, &size) != 0 || !realpath(raw, exe)) return 1;
     for (int i = 0; i < 2; i++) *strrchr(exe, '/') = 0;  // .../Contents
@@ -39,6 +65,15 @@ int main(int argc, char **argv) {
     setenv("PYTHONUTF8", "1", 1);
     setenv("PYTHONNOUSERSITE", "1", 1);
     setenv("PYTHONDONTWRITEBYTECODE", "1", 1);  // The signed app must not change.
+    // A code-only update (aertak/update.py) is outside the signed app, in the folder of <home> that app.txt names.
+    // Its code comes first when it was made for this app's runtime and is newer than the app's own.
+    snprintf(app, sizeof app, "%s/Resources/app", exe);
+    if (word(path, "app.txt", name, sizeof name) && snprintf(update, sizeof update, "%s/%s", path, name) > 0
+        && word(app, "runtime/id.txt", want, sizeof want) && word(update, "runtime/id.txt", have, sizeof have)
+        && strcmp(want, have) == 0 && version_of(update) > version_of(app)) {
+        strncat(update, "/src", sizeof update - strlen(update) - 1);
+        setenv("PYTHONPATH", update, 1);
+    }
     pid_t studio = getpid();  // Kept by execv.
     if (fork() == 0) {
         char pid[16];

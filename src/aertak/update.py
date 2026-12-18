@@ -2,6 +2,9 @@
 
     python -m aertak.update      a small window: what is new, download the installer and run it
 
+A Mac app takes only the code, when its runtime is still the one the release uses, into a folder of ~/.aertak that
+~/.aertak/app.txt names: never into the signed app. Its program (installer/launcher.c) runs that code when it is newer than the app's own.
+
 Off in the preferences (``update_check``), or with AERTAK_NO_UPDATE_CHECK=1: never look.
 """
 from __future__ import annotations
@@ -10,12 +13,14 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
 import time
 import urllib.parse
 import urllib.request
+import zipfile
 from pathlib import Path
 
 from aertak import APP_NAME, __version__, config
@@ -89,16 +94,16 @@ def _asset(asset: dict | None) -> dict:
 
 def release(data: dict) -> dict:
     """The parts of a GitHub release that matter here: the full installer and the code-only update; on a Mac the
-    disk image."""
+    disk image and the code-only zip."""
     assets = data.get("assets", [])
-    if sys.platform == "darwin":
-        image = next((a for a in assets if re.search(r"-macos-arm64\.dmg$", a["name"])), None)
-        return {"version": data["tag_name"].lstrip("vV"), "page": data.get("html_url") or PAGE, **_asset(image)}
-    setup = next((a for a in assets if re.search(r"-Setup-[^/]*\.exe$", a["name"])), None)
-    code = next((a for a in assets if re.search(r"-Update-[^/]*-r[0-9a-f]+\.exe$", a["name"])), None)
+    mac = sys.platform == "darwin"
+    full, small = (r"-macos-arm64\.dmg$", r"-macos-arm64-code-r[0-9a-f]+\.zip$") if mac else \
+        (r"-Setup-[^/]*\.exe$", r"-Update-[^/]*-r[0-9a-f]+\.exe$")
+    setup = next((a for a in assets if re.search(full, a["name"])), None)
+    code = next((a for a in assets if re.search(small, a["name"])), None)
     found = {"version": data["tag_name"].lstrip("vV"), "page": data.get("html_url") or PAGE, **_asset(setup)}
     if code:
-        found["code"] = {**_asset(code), "runtime": re.search(r"-r([0-9a-f]+)\.exe$", code["name"]).group(1)}
+        found["code"] = {**_asset(code), "runtime": re.search(r"-r([0-9a-f]+)\.(?:exe|zip)$", code["name"]).group(1)}
     return found
 
 
@@ -201,6 +206,38 @@ def download(found: dict, progress=None) -> Path:
     return target
 
 
+def install_code(path: Path) -> Path:
+    """A Mac's code-only update into a folder of its own in HOME, whole or not at all: unpacked, tried with the app's
+    Python, then named in HOME/app.txt, which the app's program reads. The folder before stays, for a Studio that
+    still runs from it; older ones go. The app itself is not touched."""
+    home = config.HOME
+    home.mkdir(parents=True, exist_ok=True)
+    pointer = home / "app.txt"
+    before = pointer.read_text(encoding="ascii").strip() if pointer.is_file() else None
+    work = Path(tempfile.mkdtemp(prefix="app-", dir=home))
+    try:
+        with zipfile.ZipFile(path) as z:
+            z.extractall(work)
+        if (work / "runtime" / "id.txt").read_text(encoding="ascii").strip() != runtime_id():
+            raise OSError("This update needs the full Mac app, from the download page.")
+        env = {**os.environ, "PYTHONPATH": str(work / "src"), "PYTHONDONTWRITEBYTECODE": "1"}
+        tried = subprocess.run([sys.executable, "-s", "-c", "import aertak.studio, aertak.update, engine; from aertak "
+                                "import config; from engine.backend.compute.device import SHADERS_DIR; "
+                                "assert config.installed() and SHADERS_DIR.is_dir()"],
+                               cwd=str(home), env=env, capture_output=True, text=True)
+        if tried.returncode:
+            raise OSError("The new version does not start: " + (tried.stderr.strip().splitlines() or ["?"])[-1])
+        pointer.with_suffix(".new").write_text(work.name + "\n", encoding="ascii")
+        os.replace(pointer.with_suffix(".new"), pointer)
+    except BaseException:
+        shutil.rmtree(work, ignore_errors=True)
+        raise
+    for old in home.glob("app-*"):
+        if old.name not in (work.name, before):
+            shutil.rmtree(old, ignore_errors=True)
+    return work
+
+
 def open_window(found: bool = False) -> None:
     """The update window, beside whatever runs now; ``found``: a look just now found a newer version."""
     python = Path(sys.executable)
@@ -282,7 +319,7 @@ class Window:
         self.title.configure(text=f"Version {found['version']} is available")
         self.words.configure(text=f"You have {__version__}.{size} Your projects and settings are kept.")
         self._show_news(news(found))
-        if installed() and found.get("installer"):
+        if found.get("installer") and (installed() or (sys.platform == "darwin" and found.get("small"))):
             self._button("Update now", self.blue, self.start)
         else:
             import webbrowser
@@ -335,9 +372,12 @@ class Window:
         def fetch():
             try:
                 path = download(self.found, lambda done, total: setattr(self, "state", ("progress", done, total)))
+                if sys.platform == "darwin":
+                    install_code(path)
                 self.state = ("ready", path)
             except Exception as error:
-                self.state = ("error", str(error), "The update could not be downloaded")
+                self.state = ("error", str(error), "The update could not be " +
+                              ("installed" if sys.platform == "darwin" else "downloaded"))
         self.threading.Thread(target=fetch, daemon=True).start()
 
     def _progress(self, done: int, total: int) -> None:
@@ -346,6 +386,12 @@ class Window:
                                   f"{total / 1e6:.0f} MB")
 
     def _ready(self, path: Path) -> None:
+        if sys.platform == "darwin":
+            self.bar.pack_forget()
+            self.words.configure(text=f"Version {self.found['version']} is installed. Quit Studio and open it again "
+                                      "to use it.")
+            self._button("Close", self.raised, self.root.destroy)
+            return
         try:
             # The shell, not CreateProcess, so Windows can ask for the installer's admin rights.
             os.startfile(str(path), "open", "/update", str(path.parent))  # noqa: S606
