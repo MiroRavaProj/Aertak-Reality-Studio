@@ -2,6 +2,18 @@
 
 Each release's section here is the top of its release page on GitHub.
 
+## 0.5.3
+
+This version is for Windows. The Mac app stays at 0.5.2 for now.
+
+**Better**
+- The Large scene presets now refine their splats along the edges and fine detail of the photos, as the standard presets do. Before, the steps of a large scene never fell on that pass, so it never ran (#66).
+- The Large scene presets keep removing splats that hardly change any photo. Before, they switched that off for every scene (#67).
+- A training takes about 110 MB less video memory on the baseline survey: the sort of tile pairs keeps the extra key words it needs for one key per splat, not one per pair (#100).
+
+**Fixed**
+- Very large trainings could read and write the wrong data without an error: one graphics buffer may not pass 4 GiB, which happened at about 12 million splats with full-precision optimizer moments and SH degree 3. A training now keeps the number of splats below that and says which buffer limited it. The sort of tile pairs no longer reserves more pairs than the graphics card can sort at once (#99).
+
 ## 0.5.2
 
 **Fixed**
