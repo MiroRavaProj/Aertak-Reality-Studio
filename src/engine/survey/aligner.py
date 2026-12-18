@@ -23,7 +23,7 @@ from engine.survey.photos import Photo
 CHUNK_PHOTOS = 1000
 MAX_ERROR = 2.0
 OPENCV, FULL_OPENCV = 4, 6
-LOGGED = r"(adjust|chunk|not enough|[\d,]+ (photos|points))"
+LOGGED = r"(adjust|chunk|not enough|[\d,]+ (photos|points)|focal|warning|kept the EXIF|the (focal|EXIF|photos do not align))"
 
 
 class AlignError(RuntimeError):
@@ -60,6 +60,7 @@ class Aligner:
         self.chunk_photos, self.memory_gb, self.backend = chunk_photos, memory_gb, backend
         self.cg_precision = cg_precision
         self.gpu: Gpu | None = None  # The survey's, else one of its own per alignment.
+        self.focal: list[dict] = []  # Each camera's focal length against its start, of the last refine.
         self._stop = threading.Event()
 
     def stop(self) -> None:
@@ -91,9 +92,9 @@ class Aligner:
                              "their matches do not join enough of them")
         return [name for name, k in zip(sv.names, ok) if k], rot[ok], pos[ok]
 
-    def refine(self, names: list[str], rotations, centres, looks, sparse: Path) -> None:
+    def refine(self, names: list[str], rotations, centres, looks, sparse: Path, gps: bool = True) -> None:
         """Adjust the photos from these poses; one COLMAP model per separate site in ``sparse``,
-        the biggest first."""
+        the biggest first. Without ``gps``, focal lengths are held softly to their EXIF values."""
         self._stop.clear()
         out = self.work / "adjust"
         shutil.rmtree(out, ignore_errors=True)
@@ -102,12 +103,14 @@ class Aligner:
                  looks=looks)
         job = {"start": str(out / "start.npz"), "database": str(self.database),
                "images": str(self.images), "out": str(out / "models"),
-               "chunk_photos": self.chunk_photos, "memory_gb": self.memory_gb, "cg_precision": self.cg_precision}
+               "chunk_photos": self.chunk_photos, "memory_gb": self.memory_gb, "cg_precision": self.cg_precision,
+               "focal_prior": not gps}
         try:
             models = self._slang(job)
         except NotImplementedError as error:
             raise AlignError(str(error)) from None
         ids = {n: i + 1 for i, n in enumerate(names)}
+        self.focal = [entry for z in models for entry in z.get("focal", [])]
         shutil.rmtree(sparse, ignore_errors=True)
         for k, z in enumerate(models):
             error = float(z["error"])

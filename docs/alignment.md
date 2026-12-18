@@ -123,6 +123,18 @@ of the tracks chosen to fit the GPU's free memory, then every point triangulated
 - Surveys past `chunk_photos` photos are adjusted whole on few tracks, then in overlapping chunks
   on many, each laid back onto the whole by the photos they share.
 
+**Focal guard.** A camera's focal length is read from EXIF by the 35 mm equivalent, else by
+FocalLength × FocalPlaneXResolution (in the unit the photo states, rescaled when the file was resized);
+a value outside 0.1× to 100× the long side is not believed. The log says where each camera's came from.
+Without GPS nothing else pins the focal length: on flat ground seen from above, focal, height and
+distortion trade against each other while the error hardly changes. So for a set aligned without GPS
+the EXIF value is a measurement in the adjustment, `(ln f − ln f_exif) / 0.05` (0.15 for a focal found
+from the matches): the data can move it a few percent, and a change of 28 % costs as much as about
+50 residuals of one pixel. If it still moves more than 20 %, the whole adjustment runs again with it
+held, and that result is kept unless its error is more than 1.1 times the free one's. Every camera's
+focal against its start is in the log (a warning past 10 %) and in `alignment.json` (`focal`). Sets with
+GPS adjust as before: their geometry pins the focal (Charlie: 2,804 px against 2,795 from EXIF).
+
 The **Large-survey solver precision** setting (alignment step, advanced) sets how far the
 conjugate gradients solve each step: Fast (relative residual 0.1, at most 200 iterations) is the
 default; Balanced and Precise solve further and take longer. Surveys small enough for the exact

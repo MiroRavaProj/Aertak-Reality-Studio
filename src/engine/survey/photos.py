@@ -159,8 +159,12 @@ def read_photo(path: Path, root: Path | None = None, label: str = "", need_gps: 
 
 
 def _camera(rel: Path, exif, sub, width: int, height: int) -> str:
-    """Photos with the same key share one set of lens parameters."""
+    """Photos with the same key share one set of lens parameters: folder, maker and model, focal
+    length in mm and size."""
     model = str(exif.get(272) or "").replace("\0", "").strip()
+    maker = str(exif.get(271) or "").replace("\0", "").strip()
+    if maker and not model.lower().startswith(maker.lower()):
+        model = f"{maker} {model}".strip()
     try:
         focal = f"{float(sub.get(37386) or 0.0):.1f}"
     except (TypeError, ValueError, ZeroDivisionError):
