@@ -52,6 +52,18 @@ def test_repeats_report_any_difference_but_time() -> None:
     assert "DIFFERENT: psnr 23.82 vs 23.83" in cr.repeats(differ)[0]
 
 
+def test_repeats_compare_the_trained_models(tmp_path) -> None:
+    ply = tmp_path / "output.ply"
+    ply.write_bytes(b"ply\n" + bytes(range(256)) * 9000)
+    digest = cr._model_digest(ply)
+    assert len(digest) == 64 and not ply.exists()
+    assert cr._model_digest(ply) == ""
+    same = [_run("after", 0, model_sha256=digest), _run("after", 0, model_sha256=digest)]
+    assert cr.repeats(same) == ["- charlie, seed 0, afterafte: identical, the same model byte for byte"]
+    other = [_run("after", 0, model_sha256=digest), _run("after", 0, model_sha256="f" * 64)]
+    assert cr.repeats(other) == [f"- charlie, seed 0, afterafte: DIFFERENT: model_sha256 {digest[:12]} vs ffffffffffff"]
+
+
 @pytest.mark.parametrize("after_psnr,word", [(23.82, "**PASS**"), (23.5, "**FAIL**")])
 def test_results_table(tmp_path, after_psnr, word) -> None:
     runs = [_run("before", 0), _run("before", 1), _run("after", 0, psnr=after_psnr), _run("after", 1, psnr=after_psnr)]

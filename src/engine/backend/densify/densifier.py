@@ -31,6 +31,7 @@ class Densifier(ComputePass):
 
     KERNELS = {
         "snapshot_count": (_DISPATCH, "snapshotCount"),
+        "commit_growth": (_DISPATCH, "commitGrowth"),
         "prepare_dispatch": (_DISPATCH, "prepareDensifyArgs"),
         "build_prune_mask": ("densify/build_prune_mask.slang", "buildPruneMask"),
         "scatter_compact_gaussian": (_COMPACT, "scatterCompactGaussian"),
@@ -100,6 +101,28 @@ class Densifier(ComputePass):
             dispatch_args=self._resources.dispatch_args.storage,
             max_splats=self._capacity,
         )
+
+    def _reserve_tail_slots(self, count_kernel, name: str, **count_kwargs) -> spy.Tensor:
+        """Give every growing parent its tail slots: pre_count + the exclusive scan of its growth.
+
+        The same parents get the same slots on every run, so a fixed seed repeats exactly. Sets the
+        live count and ``post_count`` to pre_count + the growth asked for, and returns the offsets.
+        """
+        r, capacity = self._resources, self._capacity
+        offsets = self._scan.resources.work
+        self._dispatch(count_kernel, name,
+            thread_count=[capacity, 1, 1],
+            pre_count_buf=r.pre_count.storage,
+            growth=offsets.storage,
+            max_splats=capacity,
+            **count_kwargs)
+        self._scan.scan(capacity, offsets, offsets, total_buf=r.post_count)
+        self._dispatch(self._k.commit_growth, "densify_commit_growth",
+            thread_count=[1, 1, 1],
+            pre_count_buf=r.pre_count.storage,
+            total=r.post_count.storage,
+            num_gaussians_counter=self._primitive.active_count.storage)
+        return offsets
 
     def _build_prune_mask(self) -> None:
         r = self._resources

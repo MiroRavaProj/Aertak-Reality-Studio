@@ -17,7 +17,8 @@ else with this Python.
 Before each run it waits until no other process uses the graphics card; a run that had to share it is marked
 shared. It records the alignment's wall time and registered photos, the training's wall time, splats, held-out
 PSNR and SSIM, and the peak dedicated video memory of its own processes (Windows' GPU Process Memory counter).
-It runs the after side's first seed twice more to check that the results repeat (times aside), and writes
+It runs the after side's first seed once more to check that the results repeat (times aside): the same numbers
+and the same trained model, byte for byte, by the SHA-256 of its .ply. It writes
 ``results.md`` with before, after, the difference and PASS or FAIL by the campaign's limits. Finished runs are
 kept: run again with the same --out to resume. ``report`` writes results.md again from runs.json.
 """
@@ -25,6 +26,7 @@ from __future__ import annotations
 
 import argparse
 import ctypes
+import hashlib
 import json
 import os
 import re
@@ -405,7 +407,7 @@ def one_run(c: Checkout, dataset: str, folder: Path, seed: int, where: Path, api
     command = [str(c.python), "-m", "engine.frontend.app", "--scene", str(scene), "--backend", api,
                "--preset", "balanced", "--downsample", "1", "--eval", "1", "--eval-holdout-stride", "8",
                "--seed", str(seed), "--stbn-source", "white", "--stbn-seed", str(seed), "--no-viewer",
-               "--run-report"]
+               "--run-report", "--save-ply"]
     code, wall, watch = run_logged(command, train, env, where / "train.log", counters)
     text = (where / "train.log").read_text(encoding="utf-8")
     found = re.search(r"^\[run-report\].*-> (.+)$", text, re.MULTILINE)
@@ -413,6 +415,7 @@ def one_run(c: Checkout, dataset: str, folder: Path, seed: int, where: Path, api
         raise SystemExit(f"the training failed ({c.side}, {dataset}, seed {seed}): see {where / 'train.log'}")
     report = json.loads(Path(found[1].strip()).read_text(encoding="utf-8"))
     shutil.copyfile(found[1].strip(), where / "run_report.json")
+    record["model_sha256"] = _model_digest(Path(found[1].strip()).parent / "output.ply")
     record.update(train_wall_s=float(report["timing"]["train_wall_s"]), train_process_s=wall,
                   splats=int(report["model"]["n_gaussians"]), psnr=float(report["quality"]["psnr_srgb"]),
                   ssim=float(report["quality"]["ssim_srgb"]), test_views=int(report["quality"]["n_test_views"]),
@@ -421,6 +424,18 @@ def one_run(c: Checkout, dataset: str, folder: Path, seed: int, where: Path, api
     record["peak_vram_bytes"] = max(record["align_vram_bytes"], record["train_vram_bytes"])
     done.write_text(json.dumps(record, indent=2), encoding="utf-8")
     return record
+
+
+def _model_digest(ply: Path) -> str:
+    """The SHA-256 of the trained model, which is then deleted: only the digest is kept."""
+    if not ply.is_file():
+        return ""
+    digest = hashlib.sha256()
+    with ply.open("rb") as f:
+        for block in iter(lambda: f.read(1 << 22), b""):
+            digest.update(block)
+    ply.unlink()
+    return digest.hexdigest()
 
 
 # ---------------------------------------------------------------- results
@@ -434,7 +449,7 @@ METRICS = (  # key, title, format, which way is better
     ("ssim", "SSIM", "{:.4f}", "higher"),
     ("peak_vram_bytes", "Peak VRAM MB", "{:,.0f}", "lower"),
 )
-REPEATED = ("registered", "points", "splats", "psnr", "ssim", "allocated_mb")
+REPEATED = ("registered", "points", "splats", "psnr", "ssim", "allocated_mb", "model_sha256")
 
 
 def mean(records: list[dict], key: str) -> float:
@@ -466,10 +481,16 @@ def repeats(records: list[dict]) -> list[str]:
     found = []
     for (commit, dataset, seed), runs in sorted(groups.items()):
         for other in runs[1:]:
-            differ = [f"{k} {runs[0][k]} vs {other[k]}" for k in REPEATED if runs[0].get(k) != other.get(k)]
-            found.append(f"- {dataset}, seed {seed}, {commit[:9]}: " + ("identical" if not differ else
+            differ = [f"{k} {_short(runs[0].get(k))} vs {_short(other.get(k))}"
+                      for k in REPEATED if runs[0].get(k) != other.get(k)]
+            same = "identical" + (", the same model byte for byte" if runs[0].get("model_sha256") else "")
+            found.append(f"- {dataset}, seed {seed}, {commit[:9]}: " + (same if not differ else
                                                                          "DIFFERENT: " + "; ".join(differ)))
     return found
+
+
+def _short(value):
+    return value[:12] if isinstance(value, str) and len(value) == 64 else value
 
 
 def _show(key: str, fmt: str, value: float | None) -> str:

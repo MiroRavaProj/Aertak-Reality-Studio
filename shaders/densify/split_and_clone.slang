@@ -2,6 +2,8 @@
 
 // Densify phase B: SPLIT replaces slot i with child-1 and appends child-2 (scale / 1.6, jittered; 3DGS §5.2);
 // CLONE appends an exact copy. Children get zeroed Adam state so clone twins don't take identical steps.
+// The appended slot of parent i is pre_count + the exclusive scan of countSimpleGrowth at i, so the same
+// parents always land in the same slots: an atomic counter would hand them out in a different order each run.
 
 #include "../common/types.slang"
 #include "../common/math.slang"
@@ -64,6 +66,22 @@ Gaussian3D _child_for_split(Gaussian3D parent, uint seed)
     return child;
 }
 
+// One appended slot per split or clone parent; the host scans these into tail offsets.
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void countSimpleGrowth(
+    uint3 dtid: SV_DispatchThreadID,
+    StructuredBuffer<uint> action,
+    StructuredBuffer<uint> pre_count_buf,
+    RWStructuredBuffer<uint> growth,
+    uniform uint max_splats)
+{
+    uint i = dtid.x;
+    if (i >= max_splats) return;
+    uint a = i < pre_count_buf[0] ? action[i] : ACTION_KEEP;
+    growth[i] = (a == ACTION_SPLIT || a == ACTION_CLONE) ? 1u : 0u;
+}
+
 // Zero-init cast, so new AdamState fields need no edit here.
 AdamState _zero_adam()
 {
@@ -76,7 +94,7 @@ void splitAndClone(
     uint3 dtid: SV_DispatchThreadID,
     RWStructuredBuffer<Gaussian3D> gaussians,
     RWStructuredBuffer<AdamState> adam_state,
-    RWStructuredBuffer<uint> num_gaussians_counter,
+    StructuredBuffer<uint> tail_offsets,
     RWStructuredBuffer<uint> action,
     // Pre-dispatch count snapshot (snapshotCount), so bumping the counter can't race the bounds check.
     StructuredBuffer<uint> pre_count_buf,
@@ -97,8 +115,7 @@ void splitAndClone(
         Gaussian3D c1 = _child_for_split(parent, i * 2u);
         Gaussian3D c2 = _child_for_split(parent, i * 2u + 1u);
 
-        uint tail;
-        InterlockedAdd(num_gaussians_counter[0], 1u, tail);
+        uint tail = pre_count + tail_offsets[i];
         if (tail >= max_splats)
         {
             action[i] = ACTION_KEEP;
@@ -113,8 +130,7 @@ void splitAndClone(
     {
         Gaussian3D clone = parent;
 
-        uint tail;
-        InterlockedAdd(num_gaussians_counter[0], 1u, tail);
+        uint tail = pre_count + tail_offsets[i];
         if (tail < max_splats)
         {
             gaussians[tail] = clone;
@@ -123,14 +139,14 @@ void splitAndClone(
     }
 }
 
-// splitAndClone plus the SH rest carry; must replace it, not run alongside (same atomic append).
+// splitAndClone plus the SH rest carry; must replace it, not run alongside (same tail slots).
 [shader("compute")]
 [numthreads(256, 1, 1)]
 void splitAndCloneSH(
     uint3 dtid: SV_DispatchThreadID,
     RWStructuredBuffer<Gaussian3D> gaussians,
     RWStructuredBuffer<AdamState> adam_state,
-    RWStructuredBuffer<uint> num_gaussians_counter,
+    StructuredBuffer<uint> tail_offsets,
     RWStructuredBuffer<uint> action,
     StructuredBuffer<uint> pre_count_buf,
     RWStructuredBuffer<uint> features_rest,
@@ -152,8 +168,7 @@ void splitAndCloneSH(
         Gaussian3D c1 = _child_for_split(parent, i * 2u);
         Gaussian3D c2 = _child_for_split(parent, i * 2u + 1u);
 
-        uint tail;
-        InterlockedAdd(num_gaussians_counter[0], 1u, tail);
+        uint tail = pre_count + tail_offsets[i];
         if (tail >= max_splats)
         {
             action[i] = ACTION_KEEP;
@@ -171,8 +186,7 @@ void splitAndCloneSH(
     {
         Gaussian3D clone = parent;
 
-        uint tail;
-        InterlockedAdd(num_gaussians_counter[0], 1u, tail);
+        uint tail = pre_count + tail_offsets[i];
         if (tail < max_splats)
         {
             gaussians[tail] = clone;
