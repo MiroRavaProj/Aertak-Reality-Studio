@@ -143,3 +143,64 @@ def test_a_mac_is_offered_only_a_release_with_a_mac_app(tmp_path, monkeypatch):
     monkeypatch.setattr(update, "latest", lambda: update.release({**RELEASE, "assets": [*RELEASE["assets"], image]}))
     found = update.check(force=True)
     assert found["size"] == 9 and found["installer"].endswith("/m") and "code" not in found
+
+
+MAC = {"tag_name": "v0.2.0", "assets": [
+    {"name": "Aertak-Reality-Studio-0.2.0-macos-arm64.dmg", "browser_download_url": "https://example.invalid/m", "size": 9},
+    {"name": "Aertak-Reality-Studio-0.2.0-macos-arm64-code-r0123abcd45.zip", "browser_download_url": "https://example.invalid/z",
+     "size": 3, "digest": "sha256:AB"}, *RELEASE["assets"]]}
+
+
+def test_a_mac_takes_only_the_code_when_the_runtime_is_the_same(monkeypatch):
+    monkeypatch.setattr(update.sys, "platform", "darwin")
+    found = update.release(MAC)
+    assert found["installer"].endswith("/m") and found["code"]["installer"].endswith("/z")
+    monkeypatch.setattr(update, "runtime_id", lambda: "0123abcd45")
+    small = update.pick(found)
+    assert small["small"] and small["installer"].endswith("/z") and small["size"] == 3 and small["sha256"] == "AB"
+    monkeypatch.setattr(update, "runtime_id", lambda: "ffffffffff")
+    assert not update.pick(found)["small"] and update.pick(found)["installer"].endswith("/m")
+    monkeypatch.setattr(update.sys, "platform", "win32")  # Windows keeps its own files.
+    assert update.release(MAC)["code"]["installer"] == "https://example.invalid/u"
+
+
+def code_zip(path, runtime="0123abcd45", version="0.2.0"):
+    import zipfile
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("runtime/id.txt", runtime)
+        z.writestr("src/aertak/__init__.py", f'__version__ = "{version}"\n')
+    return path
+
+
+def test_a_mac_update_goes_beside_the_app_whole_or_not_at_all(tmp_path, monkeypatch):
+    import subprocess
+    import zipfile
+    home = tmp_path / "home"
+    monkeypatch.setattr(update.config, "HOME", home)
+    monkeypatch.setattr(update, "runtime_id", lambda: "0123abcd45")
+    starts, fails = [], []
+
+    def run(command, **kw):  # Trying the new code with the app's Python.
+        starts.append(kw["env"]["PYTHONPATH"])
+        return subprocess.CompletedProcess(command, 1 if fails else 0, "", "ImportError: no")
+    monkeypatch.setattr(update.subprocess, "run", run)
+
+    def now():
+        return home / (home / "app.txt").read_text().strip()
+
+    first = update.install_code(code_zip(tmp_path / "a.zip"))
+    assert now() == first and starts == [str(first / "src")]
+    assert (now() / "runtime" / "id.txt").read_text() == "0123abcd45"
+    second = update.install_code(code_zip(tmp_path / "b.zip", version="0.3.0"))
+    third = update.install_code(code_zip(tmp_path / "c.zip", version="0.4.0"))
+    assert now() == third and second.is_dir() and not first.exists()  # The one before stays.
+
+    def refused(zip_path, error):
+        with pytest.raises(error):
+            update.install_code(zip_path)
+        assert now() == third and sorted(p.name for p in home.glob("app-*")) == sorted([second.name, third.name])
+    refused(code_zip(tmp_path / "d.zip", runtime="ffffffffff"), OSError)    # Made for another runtime.
+    (tmp_path / "e.zip").write_bytes(b"half a zip")
+    refused(tmp_path / "e.zip", zipfile.BadZipFile)
+    fails.append(True)
+    refused(code_zip(tmp_path / "f.zip", version="0.5.0"), OSError)          # Does not start.

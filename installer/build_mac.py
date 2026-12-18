@@ -1,4 +1,9 @@
-"""Build the Mac app in dist/: Aertak-Reality-Studio-<version>-macos-arm64.dmg
+"""Build the Mac app in dist/:
+
+    Aertak-Reality-Studio-<version>-macos-arm64.dmg                 everything, for a new install
+    Aertak-Reality-Studio-<version>-macos-arm64-code-r<runtime>.zip  the app's code only, for an app whose runtime
+                                                                    has that ID; it goes to ~/.aertak/app, never
+                                                                    into the signed app (launcher.c, aertak/update.py)
 
     python3 installer/build_mac.py --slangpy slangpy-...-cp311-cp311-macosx_26_0_arm64.whl
 
@@ -17,6 +22,7 @@ import subprocess
 import sys
 import tarfile
 import urllib.request
+import zipfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -108,6 +114,19 @@ def signed_code(app: Path) -> list[Path]:
     return sorted(found, key=lambda p: -len(p.parts))
 
 
+def code_zip(at: Path, out: Path) -> Path:
+    """The app's folder ``at`` without its Python, but with runtime/id.txt, which says which runtime it needs."""
+    out = out.with_name(f"{out.stem}-code-r{(at / 'runtime' / 'id.txt').read_text(encoding='ascii').strip()}.zip")
+    out.unlink(missing_ok=True)
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+        for path in sorted(at.rglob("*")):
+            name = path.relative_to(at).as_posix()
+            if path.is_file() and not path.is_symlink() and not name.startswith("runtime/python/"):
+                z.write(path, name)
+    print(f"{out.name}: {out.stat().st_size / 1e6:.1f} MB")
+    return out
+
+
 def build(slangpy: Path) -> Path:
     v = version()
     work = DIST / "build-mac"
@@ -147,6 +166,7 @@ def build(slangpy: Path) -> Path:
     run("hdiutil", "create", "-volname", NAME, "-srcfolder", work / "dmg", "-format", "UDZO", "-ov", dmg)
     size = sum(p.stat().st_size for p in app.rglob("*") if p.is_file() and not p.is_symlink())
     print(f"{dmg.name}: {dmg.stat().st_size / 1e6:.0f} MB, {size / 1e6:.0f} MB installed")
+    code_zip(at, dmg.with_suffix(".zip"))
     return dmg
 
 

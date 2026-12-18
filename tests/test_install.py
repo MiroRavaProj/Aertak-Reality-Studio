@@ -65,3 +65,21 @@ def test_the_small_windows_open(window, tmp_path):
     done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60, cwd=tmp_path,
                           env={**os.environ, "PYTHONPATH": str(ROOT / "src"), "AERTAK_HOME": str(tmp_path)})
     assert done.returncode == 0 and "Error" not in done.stderr, done.stderr
+
+
+def test_the_mac_code_zip_has_the_code_and_the_runtime_id_but_not_python(tmp_path):
+    sys.path.insert(0, str(ROOT / "installer"))
+    try:
+        import build_mac
+    finally:
+        sys.path.remove(str(ROOT / "installer"))
+    at = tmp_path / "app"
+    for name, text in (("runtime/id.txt", "0123abcd45"), ("runtime/python/bin/python3", "x"),
+                       ("src/aertak/__init__.py", '__version__ = "1.2.3"\n'), ("shaders/a.slang", "//")):
+        (at / name).parent.mkdir(parents=True, exist_ok=True)
+        (at / name).write_text(text, encoding="ascii")
+    import zipfile
+    out = build_mac.code_zip(at, tmp_path / "Aertak-Reality-Studio-1.2.3-macos-arm64.zip")
+    assert out.name == "Aertak-Reality-Studio-1.2.3-macos-arm64-code-r0123abcd45.zip"
+    with zipfile.ZipFile(out) as z:
+        assert sorted(z.namelist()) == ["runtime/id.txt", "shaders/a.slang", "src/aertak/__init__.py"]

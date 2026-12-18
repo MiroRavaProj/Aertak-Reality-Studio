@@ -41,7 +41,9 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: Aertak-Reality-Studio-macos-arm64
-          path: dist/*.dmg
+          path: |
+            dist/*.dmg
+            dist/*-code-r*.zip
           if-no-files-found: error
 
       # The trial, as a user without Xcode. A virtual graphics card: this shows that the app works, not how fast,
@@ -158,6 +160,25 @@ jobs:
         run: |
           base=$(dirname "$(find data -name baseline.json)")
           time ./py -B apart/scripts/baseline.py train "$base/training/scene" out/train --api metal
+      # A code-only update goes to the folder of $AERTAK_HOME that app.txt names. The launcher runs it only when it is newer and made for this
+      # runtime: here a copy of this version with its number raised, whose Studio only says where it runs from.
+      - name: A code-only update
+        run: |
+          app="/Applications/Aertak Reality Studio.app"
+          launch() { : > "$AERTAK_HOME/studio.log"; "$app/Contents/MacOS/Aertak Reality Studio" > /dev/null 2>&1 & sleep 25; pkill -f aertak.crash || true; cat "$AERTAK_HOME/studio.log"; }
+          ./py -B -c "import sys; from pathlib import Path; from aertak import update; print(update.install_code(Path(sys.argv[1])))" dist/*-code-r*.zip
+          code="$AERTAK_HOME/$(cat "$AERTAK_HOME/app.txt")"
+          test -f "$code/runtime/id.txt" && ! test -d "$code/runtime/python"
+          sed -i '' -E 's/^__version__ = "[^"]*"/__version__ = "99.0.0"/' "$code/src/aertak/__init__.py"
+          echo 'import aertak; print("studio from", aertak.__file__, aertak.__version__)' > "$code/src/aertak/studio/__main__.py"
+          rm "$code"/src/aertak/__pycache__/__init__.* "$code"/src/aertak/studio/__pycache__/__main__.*  # Unchecked: used as they are.
+          launch | grep "studio from $code/src/aertak/__init__.py 99.0.0"
+          echo 0000000000 > "$code/runtime/id.txt"  # Another runtime: the app's own code.
+          launch; grep -q "studio from" "$AERTAK_HOME/studio.log" && exit 1
+          pgrep -fl aertak.studio
+          pkill -f aertak.studio
+          sleep 5; pkill -f aertak.crash || true
+          rm -rf "$AERTAK_HOME"/app.txt "$AERTAK_HOME"/app-*
       - name: The app is unchanged after use
         run: codesign --verify --deep --strict "/Applications/Aertak Reality Studio.app"
       - uses: actions/upload-artifact@v4
