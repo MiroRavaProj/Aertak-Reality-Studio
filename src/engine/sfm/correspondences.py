@@ -185,11 +185,16 @@ class Correspondences:
             # Decoding runs ahead in threads; reading descriptors back and storing them, behind.
             with ThreadPoolExecutor(DECODERS) as pool, ThreadPoolExecutor(1) as writer:
                 pending, resident = [], sum(128 * len(f.keypoints) for f in self.features.values())
-                for k, (name, (image, size, sky)) in enumerate(zip(todo, pool.map(self._load_image, todo))):
+                loaded = zip(todo, pool.map(self._load_image, todo))
+                following = next(loaded, None)
+                for k in range(len(todo)):
+                    (name, (image, size, sky)), following = following, next(loaded, None)
                     if self.stopped():
                         raise RuntimeError("stopped")
+                    # The next photo's pyramid is made while this one's results are read.
+                    ahead = following[1][0] if following and following[0] not in self.panoramas else None
                     features = (self._cube_features(image, sky) if name in self.panoramas
-                                else self.sift.extract(image, sky))
+                                else self.sift.extract(image, sky, ahead))
                     if image.shape[::-1] != size:
                         features.keypoints[:, [0, 2, 3]] *= size[0] / image.shape[1]
                         features.keypoints[:, [1, 4, 5]] *= size[1] / image.shape[0]
@@ -236,6 +241,7 @@ class Correspondences:
 
     def _store(self, db: Database, image: int, features: Features, k: int, n: int) -> None:
         db.write_features(image, features.keypoints, features.read_descriptors())
+        features.host = None  # Stored: kept on the GPU only, as the matching reads them there.
         self.progress(k, n)
 
     def pixel_scale(self, longest: int) -> float:

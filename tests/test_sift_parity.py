@@ -77,3 +77,29 @@ def test_a_photo_with_more_than_there_is_room_for_gets_the_same_features(gpu, mo
     assert np.array_equal(tight.keypoints, keypoints)
     assert np.array_equal(tight.read_descriptors(), descriptors)
 
+
+
+def test_the_bytes_read_back_are_those_kept_on_the_gpu(gpu, monkeypatch):
+    """One read after the wait gives the descriptors for the database; the GPU copy is for matching."""
+    image = _image(9)
+    for raw in (features.RAW, 64):  # As usual, and with too little room: described again and read apart.
+        monkeypatch.setattr(features, "RAW", raw)
+        found = Sift(gpu.commands, gpu.kernels).extract(image)
+        assert found.host is not None and len(found.host) == len(found.keypoints) > 1000
+        on_gpu = found.descriptors.to_numpy().view(np.uint8)[:128 * len(found.keypoints)].reshape(-1, 128)
+        assert np.array_equal(found.host, on_gpu)
+
+
+@pytest.mark.parametrize("raw", [None, 64], ids=["room", "described-again"])
+def test_the_next_pyramid_queued_ahead_changes_nothing(gpu, monkeypatch, raw):
+    """Photos one after another, each with the next queued behind it (sizes differ), give the features
+    each gives alone; also when a photo must be described again after the next one's pyramid started."""
+    if raw is not None:
+        monkeypatch.setattr(features, "RAW", raw)
+    images = [_image(21), _image(22)[:900, :1300], _image(23)]
+    alone = [Sift(gpu.commands, gpu.kernels).extract(image) for image in images]
+    sift = Sift(gpu.commands, gpu.kernels)
+    for k, image in enumerate(images):
+        found = sift.extract(image, None, images[k + 1] if k + 1 < len(images) else None)
+        assert np.array_equal(found.keypoints, alone[k].keypoints)
+        assert np.array_equal(found.read_descriptors(), alone[k].read_descriptors())

@@ -43,13 +43,17 @@ class SiftKernels(ComputePass):
 
 @dataclass
 class Features:
-    """Keypoints (n, 6) on the host; descriptors (n x 128 bytes) in a GPU buffer, None when n = 0."""
+    """Keypoints (n, 6) on the host; descriptors (n x 128 bytes) in a GPU buffer, None when n = 0,
+    and their bytes on the host where the extraction read them back anyway."""
     keypoints: np.ndarray
     descriptors: spy.Buffer | None
+    host: np.ndarray | None = None
 
     def read_descriptors(self) -> np.ndarray:
         if self.descriptors is None:
             return np.zeros((0, 128), np.uint8)
+        if self.host is not None:
+            return self.host
         return self.descriptors.to_numpy().view(np.uint8)[:128 * len(self.keypoints)].reshape(-1, 128)
 
 
@@ -75,6 +79,8 @@ class Sift:
             ("histogram", "uint"), ("chosen", "uint"), ("placed", "float4"), ("placed_level", "uint"),
             ("raw", "uint"), ("order", "uint"), ("fine", "uint"), ("cuts", "uint"), ("sky", "uint"))}
         self.args = spy.Tensor.empty(device=self.device, dtype="uint", shape=(9,), usage=_ARGS)
+        self._ahead: np.ndarray | None = None  # The image whose pyramid is queued.
+        self._plan: tuple = ((), None)
 
     def _octaves(self, width: int, height: int) -> list[tuple[int, int, int]]:
         out, offset, w, h = [], 0, 2 * width, 2 * height
@@ -84,17 +90,15 @@ class Sift:
             w, h = w // 2, h // 2
         return out
 
-    def extract(self, gray: np.ndarray, sky: np.ndarray | None = None) -> Features:
+    def extract(self, gray: np.ndarray, sky: np.ndarray | None = None, next: np.ndarray | None = None) -> Features:
         """The features of a float image in [0, 1], without those in its ``sky`` (see
-        :mod:`engine.data.sky`); their descriptors stay on the GPU."""
+        :mod:`engine.data.sky`); their descriptors stay on the GPU. ``next``: the image of the following
+        call, whose upload and pyramid are queued behind this one's descriptors and run while the host
+        reads this one's results."""
         height, width = gray.shape
         o, b, k = self.options, self.b, self.k
-        octaves = self._octaves(width, height)
-        b["image"].write(np.ascontiguousarray(gray, np.float32).ravel())
-        self.middle = 4 * width * height
-        b["tmp"].ensure(2 * self.middle)
-        pyramid = b["pyramid"].ensure(octaves[-1][0] + LEVELS * octaves[-1][1] * octaves[-1][2])
-        b["octaves"].write(np.array([(*x, 0) for x in octaves], np.uint32))
+        queued = self._ahead is gray
+        self._ahead = None
         b["counters"].write(np.zeros(4, np.uint32))
         b["histogram"].write(np.zeros(HISTOGRAM, np.uint32))
         b["fine"].write(np.zeros(FINE_BINS, np.uint32))
@@ -111,21 +115,12 @@ class Sift:
             sky = None
         else:
             b["sky"].ensure(1)
-        sigmas = SIGMA0 * 2.0 ** ((np.arange(LEVELS) - 1) / S)
-        tmp = b["tmp"].storage
         with self.commands.recording("sfm_sift"):
-            w0, h0 = octaves[0][1], octaves[0][2]
-            self.commands.dispatch(k.upsample, "sfm_sift", thread_count=[w0, h0, 1], image=b["image"].storage,
-                                   out=tmp, w=width, h=height)
-            self._blur(tmp, 0, pyramid, 0, w0, h0, float(np.sqrt(sigmas[0] ** 2 - 1.0)))
+            self.commands.batch.encoder.global_barrier()  # After a pyramid queued last call.
+            if not queued:
+                self._pyramid(gray)
+            octaves, pyramid = self._plan
             for index, (base, w, h) in enumerate(octaves):
-                if index:
-                    prev_base, pw, ph = octaves[index - 1]
-                    self.commands.dispatch(k.downsample, "sfm_sift", thread_count=[w, h, 1], pyramid=pyramid,
-                                           src_base=prev_base + S * pw * ph, dst_base=base, w=pw, w2=w, h2=h)
-                for level in range(1, LEVELS):
-                    step = float(np.sqrt(sigmas[level] ** 2 - sigmas[level - 1] ** 2))
-                    self._blur(pyramid, base + (level - 1) * w * h, pyramid, base + level * w * h, w, h, step)
                 self.commands.dispatch(k.detect, "sfm_sift", thread_count=[w, h, 1], pyramid=pyramid,
                                        keypoints=b["keypoints"].storage, levels=b["levels"].storage,
                                        counters=b["counters"].storage, base=base, w=w, h=h, octave=index,
@@ -152,20 +147,35 @@ class Sift:
                                    counters=b["counters"].storage, args=self.args.storage, capacity=room)
             self.commands.dispatch_indirect(k.describeCooperative, "sfm_sift", self.args, 24,
                                             **self._describing(pyramid, room))
-        self._wait()
-        count = int(b["counters"].read(np.uint32, 4)[2])
+            stage = self._stage_all(room)
+        mine = self.commands.last_submit_id
+        if next is not None:
+            self._queue(next)
+        self.commands.runtime.wait_for_submit(mine)
+        counters, placed, level, raw = self._read_stage(stage, room)
+        count = int(counters[2])
         if not count:
             return Features(np.zeros((0, 6), np.float32), None)
         if count > room:  # More than there was room for: all of them again, with room for them.
             b["raw"].ensure(32 * count)
             groups = -(-count // SHARED_KEYPOINTS)
+            ahead = self._ahead
             with self.commands.recording("sfm_sift"):
+                self.commands.batch.encoder.global_barrier()
+                if ahead is not None:  # The next image's pyramid took this one's place: made again.
+                    self._pyramid(gray)
+                    pyramid = self._plan[1]
                 self.commands.dispatch(k.describeCooperative, "sfm_sift",
                                        thread_count=[64 * min(groups, 65535), -(-groups // 65535), 1],
                                        **self._describing(pyramid, count))
             self._wait()
-        placed = b["placed"].read(np.float32, 4 * count).reshape(count, 4)
-        level = b["placed_level"].read(np.uint32, count).astype(np.int64)
+            placed = b["placed"].read(np.float32, 4 * count).reshape(count, 4)
+            level = b["placed_level"].read(np.uint32, count)
+            raw = b["raw"].read(np.uint32, 32 * count)
+            if ahead is not None:
+                self._queue(ahead)
+        placed, level = placed[:count], level[:count].astype(np.int64)
+        raw = raw[:32 * count].view(np.uint8).reshape(count, 128)
         if o.exact:
             top = np.lexsort((placed[:, 3], placed[:, 0], placed[:, 1], -placed[:, 2]))[:o.max_features]
             order = top[np.lexsort((placed[top, 3], placed[top, 0], placed[top, 1], -level[top]))]
@@ -187,7 +197,67 @@ class Sift:
         x, y, sigma = placed[order, 0], placed[order, 1], placed[order, 2]
         angle = -placed[order, 3]  # Counter-clockwise with y up, as SiftGPU's.
         c, s = sigma * np.cos(angle), sigma * np.sin(angle)
-        return Features(np.stack([x, y, c, -s, s, c], 1).astype(np.float32), descriptors)
+        return Features(np.stack([x, y, c, -s, s, c], 1).astype(np.float32), descriptors, raw[order])
+
+    def _stage_all(self, room: int) -> spy.Buffer:
+        """Records copies of the counters and of the first ``room`` placed keypoints, their levels and
+        descriptors into one host-readable buffer: a photo's results come back in one read, after the
+        one wait, and nothing reads a GPU-only buffer later."""
+        size = 16 + room * (16 + 4 + 128)
+        stage = getattr(self, "_stage", None)
+        if stage is None or stage.size < size:
+            stage = self._stage = self.device.create_buffer(size=size, usage=spy.BufferUsage.copy_destination,
+                                                            memory_type=spy.MemoryType.read_back)
+        b, encoder = self.b, self.commands.batch.encoder
+        offset = 0
+        for name, nbytes in (("counters", 16), ("placed", 16 * room), ("placed_level", 4 * room), ("raw", 128 * room)):
+            encoder.copy_buffer(stage, offset, b[name].storage, 0, nbytes)
+            offset += nbytes
+        return stage
+
+    @staticmethod
+    def _read_stage(stage: spy.Buffer, room: int):
+        """(counters, placed (room, 4), levels, descriptor words) from ``_stage_all``'s buffer."""
+        data = stage.to_numpy().view(np.uint8)
+        ends = np.cumsum([0, 16, 16 * room, 4 * room, 128 * room])
+        counters, placed, level, raw = (data[a:e] for a, e in zip(ends[:-1], ends[1:]))
+        return (counters.view(np.uint32), placed.view(np.float32).reshape(room, 4), level.view(np.uint32),
+                raw.view(np.uint32))
+
+    def _queue(self, gray: np.ndarray) -> None:
+        """Submit ``gray``'s upload and pyramid now, behind the work already queued."""
+        with self.commands.recording("sfm_sift"):
+            self.commands.batch.encoder.global_barrier()  # The last image's descriptors read the pyramid.
+            self._pyramid(gray)
+        self._ahead = gray
+
+    def _pyramid(self, gray: np.ndarray) -> None:
+        """Records the upload of ``gray`` and its Gaussian pyramid; ``_plan``: its octaves and buffer."""
+        height, width = gray.shape
+        b, k = self.b, self.k
+        octaves = self._octaves(width, height)
+        encoder = self.commands.batch.encoder
+        image = np.ascontiguousarray(gray, np.float32).ravel()
+        encoder.upload_buffer_data(b["image"].ensure(len(image)), 0, image)
+        table = np.array([(*x, 0) for x in octaves], np.uint32).ravel()
+        encoder.upload_buffer_data(b["octaves"].ensure(len(octaves)), 0, table)
+        self.middle = 4 * width * height
+        tmp = b["tmp"].ensure(2 * self.middle)
+        pyramid = b["pyramid"].ensure(octaves[-1][0] + LEVELS * octaves[-1][1] * octaves[-1][2])
+        sigmas = SIGMA0 * 2.0 ** ((np.arange(LEVELS) - 1) / S)
+        w0, h0 = octaves[0][1], octaves[0][2]
+        self.commands.dispatch(k.upsample, "sfm_sift", thread_count=[w0, h0, 1], image=b["image"].storage,
+                               out=tmp, w=width, h=height)
+        self._blur(tmp, 0, pyramid, 0, w0, h0, float(np.sqrt(sigmas[0] ** 2 - 1.0)))
+        for index, (base, w, h) in enumerate(octaves):
+            if index:
+                prev_base, pw, ph = octaves[index - 1]
+                self.commands.dispatch(k.downsample, "sfm_sift", thread_count=[w, h, 1], pyramid=pyramid,
+                                       src_base=prev_base + S * pw * ph, dst_base=base, w=pw, w2=w, h2=h)
+            for level in range(1, LEVELS):
+                step = float(np.sqrt(sigmas[level] ** 2 - sigmas[level - 1] ** 2))
+                self._blur(pyramid, base + (level - 1) * w * h, pyramid, base + level * w * h, w, h, step)
+        self._plan = (octaves, pyramid)
 
     def _describing(self, pyramid, room: int) -> dict:
         b = self.b
