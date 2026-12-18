@@ -699,7 +699,8 @@ Score ransac(Points pts, uint n, bool homography, float thr2, uint seed, uint li
 }
 
 // pairs: (matches offset, count, keypoint offset a, keypoint offset b); norms: (centre a, centre
-// b), scales: (scale a, scale b). Results per pair: F (9), H (9), F inliers, H inliers (as
+// b), scales: (scale a, scale b, pixel a, pixel b), a pixel being the stored pixels in a pixel of the
+// image the features were found in: max_error counts those. Results per pair: F (9), H (9), F inliers, H inliers (as
 // floats); flags per match: bit 0 an F inlier, bit 1 an H inlier. keys: each pair's own seed, so
 // that its result does not depend on the other pairs.
 [shader("compute")]
@@ -711,7 +712,7 @@ void verify(uint3 gid: SV_GroupID, uint lid: SV_GroupIndex,
             StructuredBuffer<float2> kp,
 #endif
             StructuredBuffer<uint2> matches, StructuredBuffer<uint4> pairs, StructuredBuffer<float4> norms,
-            StructuredBuffer<float2> scales, StructuredBuffer<uint> counts, StructuredBuffer<uint> keys,
+            StructuredBuffer<float4> scales, StructuredBuffer<uint> counts, StructuredBuffer<uint> keys,
             RWStructuredBuffer<float> results,
             RWStructuredBuffer<uint> flags, uniform uint first, uniform float max_error, uniform uint min_inliers,
             uniform uint seed)
@@ -719,8 +720,9 @@ void verify(uint3 gid: SV_GroupID, uint lid: SV_GroupIndex,
     uint pair = first + gid.x;
     uint4 p = pairs[pair];
     uint n = counts[pair];
-    Points pts = { kp, matches, p.x, p.z, p.w, norms[pair], scales[pair] };
-    float scale = sqrt(scales[pair].x * scales[pair].y);
+    float4 sc = scales[pair];
+    Points pts = { kp, matches, p.x, p.z, p.w, norms[pair], sc.xy };
+    float scale = sqrt(sc.x * sc.y) * sqrt(sc.z * sc.w);
     float thr2 = (max_error * scale) * (max_error * scale);
 #ifdef SFM_RAYS
     thr2 = max_error * max_error;
