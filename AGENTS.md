@@ -43,7 +43,7 @@ $env:AERTAK_FEEDBACK_URL = "http://127.0.0.1:9/none"
 | `src/engine/frontend` | training application and 3D viewer |
 | `shaders` | Slang compute shaders |
 | `installer` | Windows installer and pinned packages |
-| `scripts` | `baseline.py` (compare with the [baseline dataset](docs/baseline.md)), website upload |
+| `scripts` | `baseline.py` (compare with the [baseline dataset](docs/baseline.md)), `compare_release.py` (before against after, for a release), website upload |
 | `site` | the website, studio.aertak.com |
 | `docs` | [guide](docs/studio.md), [alignment](docs/alignment.md), [survey mode](docs/survey-plan.md) |
 
