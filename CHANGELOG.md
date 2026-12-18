@@ -6,6 +6,7 @@ Each release's section here is the top of its release page on GitHub.
 
 **Fixed**
 - The "RUNNING" label at the top right no longer shakes while the frame rate next to it changes.
+- A model of photos or a video without GPS opens upright in the 3D view, from above: it takes "up" from the alignment, as the orthophoto does, instead of guessing it again from the cameras.
 
 ## 0.5.0
 
