@@ -234,3 +234,31 @@ def test_photos_that_look_alike_are_paired():
               .astype(np.uint8) for k in range(9)]  # photo k shows scene k % 3
     pairs = alike(photos, nearest=2)
     assert pairs and all(i % 3 == j % 3 for i, j in pairs)
+
+
+def test_a_model_without_gps_is_placed_at_the_spacing_it_started_from(tmp_path, monkeypatch):
+    """The refinement leaves the scale of photos without GPS free; however far it drifted, the placed
+    model has the photos LOCAL_SPACING apart, so the same photos give the same scale."""
+    from types import SimpleNamespace
+
+    from engine.survey import engine as E
+    centres = np.c_[np.arange(12) % 4 * 2.0, np.arange(12) // 4 * 2.0, np.full(12, 10.0)]
+    rotations = np.tile(np.diag([1.0, -1.0, -1.0]), (12, 1, 1))
+    points = np.c_[np.random.default_rng(0).uniform(0, 6, (50, 2)), np.zeros(50)]
+    placed = []
+    for drift in (1.0, 1e8, 1.089e8):
+        (tmp_path / str(drift) / "0").mkdir(parents=True)
+        (tmp_path / str(drift) / "0" / "images.bin").write_bytes(b"")
+        model = SimpleNamespace(names=[f"p{i}" for i in range(12)], centres=drift * centres,
+                                rotations=rotations, points=drift * points)
+        monkeypatch.setattr(E.io, "read_model", lambda d, m=model: m)
+        engine = object.__new__(E.SurveyEngine)
+        engine.frame, engine.sites = SimpleNamespace(local=True), []
+        engine._views = lambda names, r: r
+        engine._add_placed = lambda m, fit: None
+        (_, fit), = engine._place(tmp_path / str(drift))
+        placed.append(fit.apply(model.centres))
+    for p in placed:
+        spacing = np.sort(np.linalg.norm(p[:, None] - p[None], axis=2), axis=1)[:, 1]
+        assert np.median(spacing) == pytest.approx(E.LOCAL_SPACING)
+        assert np.allclose(p, placed[0])

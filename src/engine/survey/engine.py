@@ -459,7 +459,10 @@ class SurveyEngine(threading.Thread):
             if len(model.names) < MIN_MODEL:
                 continue
             if self.frame.local:
-                fit = A.level(model.centres, self._views(model.names, model.rotations), ground=model.points)
+                # The refinement leaves the scale free, and it drifts (to 1e8 on some sets); training is
+                # not indifferent to it: the photos go back to the spacing they started from.
+                fit = A.level(model.centres, self._views(model.names, model.rotations), LOCAL_SPACING,
+                              ground=model.points)
                 self.sites.append({"label": f"site {len(self.sites) + 1}", "photos": len(model.names),
                                    "fit": fit.summary(), "used": fit.used})
                 placed.append((d, fit))
