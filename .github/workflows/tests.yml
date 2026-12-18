@@ -1,10 +1,8 @@
 # Installs on Linux as a user does, then runs the tests that need no graphics card.
+# Runs only when started by hand ("Run workflow") while Windows comes first; Linux parity is checked later.
 name: Tests
 
 on:
-  push:
-    branches: ["**"]
-  pull_request:
   workflow_dispatch:
 
 permissions:
