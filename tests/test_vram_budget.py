@@ -289,21 +289,20 @@ def test_a_macs_budget_is_what_the_other_programs_leave() -> None:
     assert macos.shared_budget(recommended, 0, (total, 2 * GIB)) == recommended // 2
 
 
-def test_photos_in_ram_count_where_the_gpu_shares_it(monkeypatch) -> None:
-    """648 frames of a video take 3.5 GB that the splats cannot have on a Mac."""
-    monkeypatch.setattr("engine.frontend.app.available_bytes", lambda *_: 5 * GIB)
+@pytest.mark.parametrize("kind", [spy.DeviceType.vulkan, spy.DeviceType.metal])
+def test_less_memory_never_means_fewer_splats(monkeypatch, capsys, kind) -> None:
+    """A 7 GB Mac has 1.83 GiB for the training: the 2.6 million splats asked for are kept, as on main."""
+    monkeypatch.setattr("engine.frontend.app.available_bytes", lambda *_: int(1.83 * GIB))
     monkeypatch.setattr("engine.frontend.app._module_for_reflection", lambda *_: None)
     monkeypatch.setattr("engine.frontend.app.query_video_memory", lambda *_: None)
     monkeypatch.setattr("engine.frontend.app.estimate_pipeline_bytes", lambda *_, max_splats, **__: 1000 * max_splats)
-    scene = SimpleNamespace(train_indices=range(648), width=1600, height=899, initial_gaussian_count=10)
-    planned = {}
-    for kind in (spy.DeviceType.vulkan, spy.DeviceType.metal):
-        app = TrainingApplication(build_parser().parse_args(["--no-viewer", "--max-splats", "5000000"]))
-        app.device = SimpleNamespace(info=SimpleNamespace(adapter_name="", type=kind))
-        app.config = SimpleNamespace(ppisp=False, densify_mode=None)
-        planned[kind] = app._plan_memory(scene, None)
-    assert planned[spy.DeviceType.vulkan] == 5_000_000
-    assert 1000 * planned[spy.DeviceType.metal] + 648 * 1600 * 899 * 4 == pytest.approx(5 * GIB, abs=1000)
+    scene = SimpleNamespace(train_indices=range(77), width=1600, height=1200, initial_gaussian_count=10)
+    app = TrainingApplication(build_parser().parse_args(["--no-viewer", "--max-splats", "2600000"]))
+    app.device = SimpleNamespace(info=SimpleNamespace(adapter_name="", type=kind))
+    app.config = SimpleNamespace(ppisp=False, densify_mode=None)
+    assert app._plan_memory(scene, None) == 2_600_000
+    assert app._stream_targets
+    assert "they are kept" in capsys.readouterr().out
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS-only")
