@@ -22,12 +22,13 @@ import slangpy as spy
 from engine.backend.densify.morton import morton_bounds
 from engine.backend.densify.structure_tensor import StructureTensor
 from engine.backend.memory.budget import (
-    GIB, allocated_bytes, available_bytes, fit_capacity, host_memory_bytes, in_use)
+    GIB, allocated_bytes, available_bytes, fit_capacity, host_memory_bytes, in_use, max_buffer_bytes)
 from engine.backend.platform import query_video_memory
 from engine.backend.render.pipeline import (
     TrainingPipeline,
     _module_for_reflection,
     estimate_pipeline_bytes,
+    estimate_pipeline_largest_buffer,
 )
 from engine.config.config import (
     DensificationProperties,
@@ -622,7 +623,18 @@ class TrainingApplication:
                 total += estimate_pipeline_bytes(module, viewer_only=True, **shape)
             return total + (streamed_bytes if self._stream_targets else resident_bytes)
 
-        requested = args.max_splats
+        def largest(capacity: int) -> tuple[str, int]:
+            shape = {"max_splats": capacity, "width": scene.width,
+                     "height": scene.height, "sh_degree": args.sh_degree}
+            found = estimate_pipeline_largest_buffer(
+                module, structure_aware=structure, max_sort_pairs=args.max_sort_pairs,
+                ppisp_view_count=ppisp_view_count, **shape)
+            if not args.no_viewer:
+                found = max(found, estimate_pipeline_largest_buffer(module, viewer_only=True, **shape),
+                            key=lambda item: item[1])
+            return found
+
+        requested = self._fit_buffer_limit(args.max_splats, largest, scene.initial_gaussian_count)
         available = available_bytes(args.vram_budget_gib, self.device.info.adapter_name)
         if available is None:
             self._stream_targets = args.image_residency != "gpu"
@@ -657,6 +669,24 @@ class TrainingApplication:
               f"{cost(capacity) / GIB:.2f} GiB for {capacity:,} splats")
         return capacity
 
+
+    def _fit_buffer_limit(self, requested: int, largest: Callable[[int], tuple[str, int]], least: int) -> int:
+        """The capacity whose largest buffer stays within what one buffer may hold on this API (#99), on every
+        platform: past it shaders would read and write the wrong elements."""
+        device_type = self.device.info.type
+        limit = max_buffer_bytes(device_type)
+        label, size = largest(requested)
+        if size <= limit:
+            return requested
+        capacity = fit_capacity(requested, limit, lambda c: largest(c)[1])
+        api = {spy.DeviceType.d3d12: "Direct3D 12", spy.DeviceType.vulkan: "Vulkan",
+               spy.DeviceType.metal: "Metal"}.get(device_type, str(device_type))
+        reason = (f"{label} would be {size / GIB:.1f} GiB, above the {(limit + 1) / GIB:.0f} GiB one buffer "
+                  f"may have on {api}")
+        if capacity < least:
+            raise RuntimeError(f"The model's {least:,} starting splats are too many for one graphics buffer: {reason}.")
+        print(f"[memory] capacity limited to {capacity:,} splats: {reason}", flush=True)
+        return capacity
 
     def _prepare_textures(self) -> None:
         """Upload training targets, then build their structure fields.

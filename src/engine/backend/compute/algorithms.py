@@ -7,6 +7,7 @@ from __future__ import annotations
 import slangpy as spy
 
 from engine.backend.compute.execution import (
+    MAX_SORT_PAIRS,
     RADIX_GLOBAL_HIST_SIZE,
     RADIX_PART_SIZE,
     SCAN_BLOCK_SIZE,
@@ -98,9 +99,14 @@ class RadixSort(ComputePass):
         """Sort the staged pairs on their low ``key_bits``; return the sorted buffers.
 
         ``count[0]`` holds the pair count and is clamped in place to capacity. Keys of at
-        most 32 bits live in ``keys_lo`` alone; ``keys_hi`` is then left untouched.
+        most 32 bits live in ``keys_lo`` alone; ``keys_hi`` is then left untouched. Wider
+        keys are sorted for at most ``wide_capacity`` pairs, and never more than one dispatch
+        dimension takes (MAX_SORT_PAIRS): pairs past either are dropped and counted.
         """
         r = self.resources
+        if key_bits > 32 and r.wide_capacity <= 1 < r.capacity:
+            raise ValueError("these sort buffers hold no keys wider than 32 bits")
+        limit = min(r.capacity, MAX_SORT_PAIRS, r.wide_capacity if key_bits > 32 else r.capacity)
         src = (r.keys_lo, r.keys_hi, r.values)
         dst = (r.keys_lo_alt, r.keys_hi_alt, r.values_alt)
         max_blocks = (r.capacity + RADIX_PART_SIZE - 1) // RADIX_PART_SIZE
@@ -112,7 +118,7 @@ class RadixSort(ComputePass):
             dispatch_args=r.dispatch_args.storage,
             sort_stats=r.stats.storage,
             max_blocks=max_blocks,
-            max_sort_pairs=r.capacity)
+            max_sort_pairs=limit)
         self._dispatch(self._k.init_global_hist, "radix_init_global_hist",
             thread_count=[RADIX_GLOBAL_HIST_SIZE, 1, 1],
             b_global_hist=r.global_hist.storage)

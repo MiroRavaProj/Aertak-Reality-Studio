@@ -13,6 +13,7 @@ import slangpy as spy
 
 from engine.backend.compute.algorithms import PrefixScan, RadixSort
 from engine.backend.compute.device import SHADERS_DIR
+from engine.backend.compute.execution import MAX_SORT_PAIRS
 from engine.backend.compute.gpu import CommandRecorder, GpuRuntime
 from engine.backend.compute.kernels import KernelLibrary
 from engine.backend.densify.morton import MortonReorder
@@ -58,8 +59,20 @@ def default_sort_pairs(max_splats: int, viewer_only: bool = False) -> int:
     """Sort-pair capacity for ``max_splats``; pairs past it are dropped (and counted)."""
     if viewer_only:
         return min(12_000_000, max(2_000_000, max_splats * 6))
-    # A splat may overlap many tiles even when the population fits its growth budget.
-    return max(buffers.DEFAULT_MAX_SORT_PAIRS, max_splats * 6)
+    # A splat may overlap many tiles even when the population fits its growth budget; the sort never takes more
+    # than MAX_SORT_PAIRS, so a larger buffer would only hold pairs it drops (#99).
+    return min(MAX_SORT_PAIRS, max(buffers.DEFAULT_MAX_SORT_PAIRS, max_splats * 6))
+
+
+def _pipeline_sizes(max_splats: int, width: int, height: int, sh_degree: int, structure_aware: bool,
+                    viewer_only: bool, max_sort_pairs: int | None, ppisp_view_count: int) -> dict:
+    sizes = {"max_splats": max_splats, "width": width, "height": height,
+             "max_sort_pairs": max_sort_pairs or default_sort_pairs(max_splats, viewer_only),
+             "sh_rest_floats": sh_rest_coeffs(sh_degree) * 3}
+    if not viewer_only:
+        sizes["structure_aware"] = structure_aware
+        sizes["ppisp_view_count"] = ppisp_view_count
+    return sizes
 
 
 def estimate_pipeline_bytes(module: spy.Module, *, max_splats: int, width: int,
@@ -67,13 +80,19 @@ def estimate_pipeline_bytes(module: spy.Module, *, max_splats: int, width: int,
                             viewer_only: bool = False, max_sort_pairs: int | None = None,
                             ppisp_view_count: int = 0) -> int:
     """Base GPU bytes a pipeline of this shape allocates (no GPU work)."""
-    sizes = {"max_splats": max_splats, "width": width, "height": height,
-             "max_sort_pairs": max_sort_pairs or default_sort_pairs(max_splats, viewer_only),
-             "sh_rest_floats": sh_rest_coeffs(sh_degree) * 3}
-    if not viewer_only:
-        sizes["structure_aware"] = structure_aware
-        sizes["ppisp_view_count"] = ppisp_view_count
+    sizes = _pipeline_sizes(max_splats, width, height, sh_degree, structure_aware, viewer_only,
+                            max_sort_pairs, ppisp_view_count)
     return buffers.estimate_allocation_bytes(module, viewer_only=viewer_only, **sizes)
+
+
+def estimate_pipeline_largest_buffer(module: spy.Module, *, max_splats: int, width: int,
+                                     height: int, sh_degree: int, structure_aware: bool = False,
+                                     viewer_only: bool = False, max_sort_pairs: int | None = None,
+                                     ppisp_view_count: int = 0) -> tuple[str, int]:
+    """The label and bytes of the largest single buffer a pipeline of this shape allocates."""
+    sizes = _pipeline_sizes(max_splats, width, height, sh_degree, structure_aware, viewer_only,
+                            max_sort_pairs, ppisp_view_count)
+    return buffers.estimate_largest_buffer(module, viewer_only=viewer_only, **sizes)
 
 
 class TrainingPipeline:

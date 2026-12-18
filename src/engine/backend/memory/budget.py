@@ -15,6 +15,15 @@ from engine.backend.platform import query_video_memory
 
 GIB = 1024 ** 3
 
+# The most one buffer may hold. Shaders index buffers in 32 bits, and byte offsets past 2^32 are not safe on any
+# API; Direct3D 12 is held below 2 GiB, as the alignment already does (sfm/bundle.py), until measured (#99).
+_MAX_BUFFER_BYTES = {spy.DeviceType.d3d12: 2 * GIB - 1}
+
+
+def max_buffer_bytes(device_type: spy.DeviceType | None) -> int:
+    """The largest single buffer the trainer allocates on ``device_type``."""
+    return _MAX_BUFFER_BYTES.get(device_type, 4 * GIB - 1)
+
 
 def _resource_bytes(resource: Any) -> int:
     resource = getattr(resource, "storage", resource)    # NDBuffer views report their buffer

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from engine.backend.compute.execution import MAX_SORT_PAIRS
 from engine.config.config_types import DensificationMode
 
 if TYPE_CHECKING:
@@ -31,7 +32,7 @@ def validate_training_config(args: argparse.Namespace, *, n_cams: int, n_train: 
     if not 0.0 < args.final_splat_fraction <= 1.0:
         raise ConfigError("--final-splat-fraction must be in (0, 1].")
     # The radix sort dispatches one group per 2,048 keys along a single GPU dimension.
-    max_pairs = 65_535 * 2_048
+    max_pairs = MAX_SORT_PAIRS
     if args.max_sort_pairs is not None and not 1 <= args.max_sort_pairs <= max_pairs:
         raise ConfigError(f"--max-sort-pairs must be between 1 and {max_pairs:,}.")
 
