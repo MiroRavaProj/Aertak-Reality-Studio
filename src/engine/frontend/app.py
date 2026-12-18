@@ -21,7 +21,8 @@ import slangpy as spy
 
 from engine.backend.densify.morton import morton_bounds
 from engine.backend.densify.structure_tensor import StructureTensor
-from engine.backend.memory.budget import GIB, allocated_bytes, available_bytes, fit_capacity, host_memory_bytes
+from engine.backend.memory.budget import (
+    GIB, allocated_bytes, available_bytes, fit_capacity, host_memory_bytes, in_use)
 from engine.backend.platform import query_video_memory
 from engine.backend.render.pipeline import (
     TrainingPipeline,
@@ -78,6 +79,7 @@ from engine.sfm.cube import hidden_in, split_name
 # t0 for the run report's process_wall_s; trails the true process start by the import cost.
 PLENTY = 0.6  # "auto" keeps the photos on the GPU when they and the splats take up to this share of its free memory.
 _PROCESS_STARTED_AT = time.time()
+MEMORY_LOG_EVERY = 500  # iterations between [memory] lines
 
 
 @dataclass(frozen=True)
@@ -596,8 +598,8 @@ class TrainingApplication:
 
     def _plan_memory(self, scene: SceneContext, session: Any) -> int:
         """Fit splat capacity to the VRAM budget and return it.
-        Lowering capacity changes the trained model, so it is a reported last resort; the
-        viewer is budgeted at full capacity since it grows to the trainer's splat count."""
+        Lowering capacity changes the trained model, so it is a reported last resort, and never
+        taken on a Mac; the viewer is budgeted at full capacity since it grows to the trainer's splat count."""
         args = self.args
         self._stream_targets = args.image_residency == "stream"
         structure = self._densify_mode == DensificationMode.STRUCTURE_AWARE
@@ -605,6 +607,9 @@ class TrainingApplication:
         resident_bytes = (
             len(scene.train_indices) * scene.width * scene.height
             * (4 + (8 if structure else 0)))
+        # Photos kept in RAM take from the same memory where the GPU has none of its own.
+        streamed_bytes = (len(scene.train_indices) * scene.width * scene.height * 4
+                          if self.device.info.type == spy.DeviceType.metal else 0)
         ppisp_view_count = len(scene.train_indices) if self._config.ppisp else 0
 
         def cost(capacity: int) -> int:
@@ -615,7 +620,7 @@ class TrainingApplication:
                 ppisp_view_count=ppisp_view_count, **shape)
             if not args.no_viewer:
                 total += estimate_pipeline_bytes(module, viewer_only=True, **shape)
-            return total + (0 if self._stream_targets else resident_bytes)
+            return total + (streamed_bytes if self._stream_targets else resident_bytes)
 
         requested = args.max_splats
         available = available_bytes(args.vram_budget_gib, self.device.info.adapter_name)
@@ -631,6 +636,11 @@ class TrainingApplication:
             print("[memory] the photos do not fit on the GPU beside the splats: streaming them", flush=True)
             self._stream_targets = True
             capacity = fit_capacity(requested, available, cost)
+        if self.device.info.type == spy.DeviceType.metal and capacity < requested:
+            # A Mac's memory is shared and macOS pages it: fewer splats would only make a worse model.
+            print(f"[memory] WARNING: {requested:,} splats need more than the budget; they are kept, "
+                  f"and the training may be slower", flush=True)
+            capacity = requested
         if capacity < scene.initial_gaussian_count:
             raise RuntimeError(
                 f"Not enough video memory: {max(0.0, available / GIB):.1f} GB can be used, and "
@@ -1215,6 +1225,7 @@ class TrainingLoop:
     def _record_current_timing(self) -> None:
         # Drain the GPU so the final timing includes all submitted work.
         self.runtime.pipeline.runtime.wait_for_idle()
+        self.runtime.viewer.raise_gpu_failure()
         self.post_iteration_clean_timing = time.time() - self.started_at
 
 
@@ -1270,6 +1281,8 @@ class TrainingLoop:
 
     def _produce_observations(self, context: IterationContext) -> bool:
         self.runtime.viewer.checkpoint()
+        if context.step_number % MEMORY_LOG_EVERY == 0:     # does it grow during a run?
+            print(f"[memory] iter {context.step_number}: {in_use(self.runtime.pipeline.device.info.adapter_name)}", flush=True)
         self.runtime.reporter.report_throughput(context)
 
         if context.step_number > 1 and (context.events.log or context.events.preview):

@@ -7,9 +7,17 @@ Each release's section here is the top of its release page on GitHub.
 **New**
 - A new project asks for its photos or videos at once, in a window you can drop them on. Adding a video: the window shows it, to play and seek, and takes only the part between **Start here** and **End here**; photos can be one every N frames, 1 for all, and it says about how many that gives. The command line has `--video-every`, `--video-start` and `--video-end`.
 
+**Better**
+- A training holds its photos in a quarter of the memory it took.
+
 **Fixed**
 - The "RUNNING" label at the top right no longer shakes while the frame rate next to it changes.
 - A model of photos or a video without GPS opens upright in the 3D view, from above: it takes "up" from the alignment, as the orthophoto does, instead of guessing it again from the cameras.
+- On a Mac, Studio no longer closes by itself when the graphics memory runs out, such as when a finished project is opened (#34). It stays open and says so in plain words; open the project again once more memory is free. An alignment or a training that runs out of memory stops with a message. Continuing a training keeps the tiles that were finished and starts the unfinished one again.
+- On a Mac, a training or an alignment takes into account how much memory macOS and the other programs leave. Before, it planned with nearly all of it and could run out in the middle (#34). It still plans with at least half of what Metal recommends, also when less is free, so close large programs first.
+- On a Mac, a training with little memory keeps every splat it was asked for, so its model is as good as with more memory; it only takes longer, while macOS pages the memory.
+- A training on a small graphics card that is continued keeps its finished tiles, also when more or less memory is free than before.
+- A project whose model could not be loaded keeps it: before, the project could be saved without its model.
 
 ## 0.5.0
 

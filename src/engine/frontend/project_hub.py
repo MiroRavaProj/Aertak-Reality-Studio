@@ -15,6 +15,7 @@ from dataclasses import asdict, fields
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from engine.backend.errors import NOT_SHOWN
 from engine.frontend.geo import guess_crs
 from engine.frontend.project import (
     PROJECT_SUFFIX,
@@ -102,6 +103,7 @@ class ProjectController:
         self.model_live = False
         self._pending_open: Path | None = None
         self.model_shift: tuple[float, float, float] | None = None
+        self.model_not_shown = ""     # the project's model that could not be loaded: saving keeps it
         self.created = 0.0
         import threading
         from engine.frontend.autosave import Autosaver
@@ -166,7 +168,7 @@ class ProjectController:
     def _project(self, snap, path: Path) -> Project:
         project = Project(
             dataset=snap.dataset.path or "", scene_dir=snap.dataset.scene_dir or "",
-            model=self.model_file or "",
+            model=self.model_file or self.model_not_shown,
             setup=self.state.setup.values() if self.state.setup is not None else {},
             viewport=asdict(self.app._viewer._viewer.view_settings),
             created=self.created)
@@ -229,6 +231,7 @@ class ProjectController:
         self.model_file = ""
         self.model_live = False
         self.model_shift = None
+        self.model_not_shown = ""
 
     def title(self) -> str:
         return self.path.name if self.path else ""
@@ -282,7 +285,7 @@ class ProjectController:
             return str(target)
         if self.model_file and Path(self.model_file).is_file():
             return self.model_file
-        return ""
+        return self.model_not_shown
 
 
     def ask_open(self, path: Path | None = None) -> None:
@@ -349,7 +352,9 @@ class ProjectController:
                 state.log(f"[project] ignored unknown settings: {', '.join(skipped)}")
         if project.model:
             if not self._show_model_file(Path(project.model)):
-                state.notify("The project's model file is missing", WARN)
+                self.model_not_shown = project.model
+                if self.app.viewer.load_failure is None:
+                    state.notify("The project's model file is missing", WARN)
         viewer = self.app._viewer._viewer
         for f in fields(viewer.view_settings):
             if f.name in project.viewport:
@@ -363,7 +368,8 @@ class ProjectController:
         self.path = path.resolve()
         if scene_dir is not None and hub.survey.attach(scene_dir) and self.workspace is not None:
             self.workspace.set_georef(level=True)
-        state.notify(f"Opened {path.name}", OK)
+        if self.app.viewer.load_failure is None:
+            state.notify(f"Opened {path.name}", OK)
         state.log(f"[project] opened {path} in {time.time() - started:.1f} s")
 
     def open_model(self, path: Path) -> None:
@@ -408,7 +414,8 @@ class ProjectController:
             count = self.app.viewer.show_model(data)
         except Exception as error:                 # noqa: BLE001
             state.end_activity()
-            state.notify(f"Could not load {path.name}", ERROR)
+            short = self.app.viewer.load_failure is error
+            state.notify(NOT_SHOWN if short else f"Could not load {path.name}", ERROR)
             report_exception(f"[project] cannot load {path}", error, state)
             return False
         finally:
@@ -418,7 +425,7 @@ class ProjectController:
             state.result_loaded(str(path.resolve()), path.stat().st_size / 1024 ** 2, count)
         self.model_shift = shift
         self.model_file = str(path.resolve())
-        self.model_live = False
+        self.model_live, self.model_not_shown = False, ""
         state.log(f"[project] showing {count:,} splats from {path.name}")
         return True
 

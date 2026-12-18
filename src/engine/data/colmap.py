@@ -403,6 +403,13 @@ def load_colmap_image(entry: ColmapImageEntry, image_dir: Path, width: int, heig
     (H, W, 4) when ``load_alpha`` and the image has alpha, else (H, W, 3). EXIF
     orientation is ignored: rotating would disagree with the COLMAP intrinsics.
     """
+    return unit_float(read_colmap_image(entry, image_dir, width, height, load_alpha))
+
+
+def read_colmap_image(entry: ColmapImageEntry, image_dir: Path, width: int, height: int,
+                      load_alpha: bool = False) -> np.ndarray:
+    """:func:`load_colmap_image` with the file's own values: 8 or 16 bits a channel take 4 or 2 times
+    less memory than float32. :func:`unit_float` turns them into the same floats."""
     import cv2
     path = image_dir / entry.image_name
     # IMREAD_COLOR collapses grayscale/alpha sources to 3-channel 8-bit BGR.
@@ -435,6 +442,12 @@ def load_colmap_image(entry: ColmapImageEntry, image_dir: Path, width: int, heig
         array = cv2.resize(array, (width, height),
                            interpolation=cv2.INTER_AREA if shrinking
                            else cv2.INTER_LINEAR)
+    return array
+
+
+def unit_float(array: np.ndarray) -> np.ndarray:
+    """A decoded image as float32 in [0, 1]."""
+    import cv2
     # cv2.multiply frees the GIL numpy's cast holds; a bare scalar would only scale channel 0.
     if array.dtype.kind in "ui":
         scale = 1.0 / float(np.iinfo(array.dtype).max)

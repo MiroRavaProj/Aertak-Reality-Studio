@@ -10,7 +10,8 @@ from aertak.studio import link as L
 from aertak.work.__main__ import in_words
 
 
-def test_memory_errors_are_in_plain_words():
+def test_memory_errors_are_in_plain_words(monkeypatch):
+    monkeypatch.setattr("sys.platform", "win32")     # a Mac has its own words: tests/test_out_of_memory.py
     assert "graphics card ran out of memory" in in_words(RuntimeError("vkAllocateMemory: VK_ERROR_OUT_OF_DEVICE_MEMORY"))
     assert "(RAM)" in in_words(MemoryError())
     assert in_words(RuntimeError("no photo sees the region")) == "no photo sees the region"

@@ -219,7 +219,8 @@ def test_a_scene_aligned_without_gps_opens_upright(tmp_path: Path) -> None:
                           survey=SimpleNamespace(attach=lambda folder: Path(folder) == scene))
     viewer = SimpleNamespace(view_settings=Settings())
     hub_self = SimpleNamespace(state=state, hub=hub, cleared=noop, workspace=ws,
-                               app=SimpleNamespace(_viewer=SimpleNamespace(_viewer=viewer)))
+                               app=SimpleNamespace(_viewer=SimpleNamespace(_viewer=viewer),
+                                                  viewer=SimpleNamespace(load_failure=None)))
     ProjectController._open_project(hub_self, path, P.load_project(path))
     assert not ws.georef.georeferenced and ws.georef.crs == geo.LOCAL
     assert np.allclose(ws.vertical(), [0, 0, 1]) and np.allclose(rig.cam.world_down, [0, 0, -1])

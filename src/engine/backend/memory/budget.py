@@ -63,6 +63,20 @@ def available_bytes(budget_gib: float, adapter_name: str) -> int | None:
     return budget - usage - max(GIB // 2, budget // 10)
 
 
+def in_use(adapter_name: str = "") -> str:
+    """What this process holds now: on the graphics card (Metal's currentAllocatedSize, DXGI's usage),
+    and resident in RAM. A Mac's graphics card uses the same memory."""
+    parts = []
+    measured = query_video_memory(adapter_name)
+    if measured is not None:
+        parts.append(f"{measured[1] / GIB:.2f} GiB on the graphics card, of {measured[0] / GIB:.2f} GiB it can have")
+    try:
+        parts.append(f"{spy.platform.memory_stats().rss / GIB:.2f} GiB resident")
+    except Exception:       # noqa: BLE001 - only for the log
+        pass
+    return "in use by this program: " + ", ".join(parts) if parts else ""
+
+
 def fit_capacity(requested: int, available: int, cost: Callable[[int], int]) -> int:
     """Largest capacity <= ``requested`` with ``cost(capacity) <= available``.
 

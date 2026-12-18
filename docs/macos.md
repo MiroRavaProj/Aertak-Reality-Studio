@@ -49,7 +49,7 @@ python3.13 -m venv .venv
 Then install our SlangPy over it. Alignment on Metal needs Slang 2026.24 or later for precise
 floating-point compilation, and no SlangPy release has it yet; with an older one the alignment stops
 and says so. Download the file for your Python (`cp311` or `cp313`) from
-[SlangPy for macOS](https://github.com/MiroRavaProj/Aertak-Reality-Studio/releases/tag/slangpy-macos-aertak.3):
+[SlangPy for macOS](https://github.com/MiroRavaProj/Aertak-Reality-Studio/releases/tag/slangpy-macos-aertak.4):
 
 ```bash
 .venv/bin/pip install --force-reinstall --no-deps ~/Downloads/slangpy-*.whl
@@ -108,6 +108,23 @@ The studio UI (imgui_bundle) requires two fixes to slangpy, saved in
 2. **Explicit `IMGUI_ENABLE_STB_TRUETYPE`** in `imgui_config.h` (since imgui 1.92 the
    stb loader is opt-in).
 
+## Too little memory
+
+A Mac's programs share one memory, so others can leave too little for Aertak, and Metal then refuses
+its work. `patches/slang-rhi-metal-command-errors.patch` turns that into a Python error; without it
+slang-rhi aborts the process. The wheel `aertak.4` above has it.
+The Studio window stays open. A model that could not be loaded or drawn is not shown, with a message, and
+opening it again tries again. When only a larger sort buffer was refused, the old one goes on with the most
+visible splats: a few that each cover the whole picture can ask for gigabytes of it, also in a small
+model. The log says how much memory was in use and how many sort pairs there were.
+An alignment or a training stops with a message; continuing a training keeps its finished tiles and starts
+the unfinished one again.
+
+So that it does not come to that, the memory a step plans with (`engine/backend/platform/macos.py`) is the
+smaller of what Metal recommends and what the other programs leave, less an eighth of the Mac's memory, but
+at least half of what Metal recommends, also when less is free: macOS can make some room. Photos that a training keeps in RAM count too.
+`tests/test_out_of_memory.py` pretends such a failure with `AERTAK_TEST_METAL_FAILURE=1`.
+
 ### Developer note: rebuilding slangpy from source
 
 Only needed to change slangpy itself — the wheel is the supported install. The exact
@@ -120,7 +137,7 @@ git submodule update --init --recursive   # ESSENTIAL: the `data` submodule
 git lfs install && git lfs pull           # holds the fonts via Git LFS!
 cd data && git lfs pull && cd ..
 git apply /path/to/patches/slangpy-metal-imgui-fixes.patch /path/to/patches/slangpy-metal-runtime-compile.patch
-git -C external/slang-rhi apply /path/to/patches/slang-rhi-metal-runtime-compile.patch
+git -C external/slang-rhi apply /path/to/patches/slang-rhi-metal-runtime-compile.patch /path/to/patches/slang-rhi-metal-command-errors.patch
 cmake --preset macos-arm64-clang
 cmake --build --preset macos-arm64-clang-release
 cp build/macos-arm64-clang/Release/libsgl.dylib .venv/lib/python3.13/site-packages/slangpy/

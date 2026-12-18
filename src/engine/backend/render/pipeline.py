@@ -315,6 +315,11 @@ class TrainingPipeline:
             **self._allocation_sizes())
         self._build_components()
 
+    def restore(self, old: buffers.GaussianBuffers) -> None:
+        """Go back to the buffers from before a :meth:`resize` that failed, with their sizes set again."""
+        self.buffers = old
+        self._build_components()
+
     def resize_frame(self, width: int, height: int) -> None:
         """Re-allocate a render-only pipeline for a larger maximum frame; contents are lost.
 

@@ -243,6 +243,19 @@ class ViewerSession:
         self.wait_while_paused()
         if self.stop_requested():
             raise RunStopped()
+        self.raise_gpu_failure()
+
+    @property
+    def load_failure(self) -> Exception | None:
+        """Why the last scene or model is not shown, when memory was short."""
+        return getattr(self._viewer, "load_failure", None)
+
+    def raise_gpu_failure(self) -> None:
+        """Stop the run if the viewer was told of failed work on the shared graphics card: it may be
+        the run's own, and then its results are wrong."""
+        failure = self._viewer.gpu_failure if self._viewer is not None else None
+        if failure is not None:
+            raise RuntimeError(f"work on the graphics card was lost: {failure}") from failure
 
     def push_snapshot(self, pipeline: TrainingPipeline) -> None:
         """Push a gaussian snapshot: a GPU->GPU copy of the active splat range plus a 4-byte count readback."""

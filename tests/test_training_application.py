@@ -355,6 +355,7 @@ class _FakeHubViewer:
         self.snapped = False
         self.suspend_depth = 0
         self.suspended_during_upload = False
+        self.load_failure = None
 
     @property
     def messages(self) -> list[str]:
@@ -535,3 +536,15 @@ def test_prepare_run_creates_viewer_only_when_absent() -> None:
         if not has_viewer:
             expected.insert(3, "viewer")
         assert steps == expected
+
+
+def test_photos_are_kept_as_decoded_and_read_as_before(tmp_path) -> None:
+    """A run keeps every photo for its whole length: as float32 they took 4 times the memory of 8 bits."""
+    from engine.data.colmap import load_colmap, load_colmap_image
+    scene = load_colmap(write_colmap_scene(tmp_path / "scene"))
+    targets = TargetDataset(scene, 40, 30, use_alpha=False)
+    assert targets.host_image_bytes()["decoded_images_bytes"] == len(scene.images) * 40 * 30 * 3
+    assert len(targets.srgb) == len(scene.images)
+    for i, entry in enumerate(scene.images):
+        before = load_colmap_image(entry, scene.image_dir, 40, 30)
+        assert targets.srgb[i].dtype == np.float32 and np.array_equal(targets.srgb[i], before)

@@ -17,6 +17,7 @@ from engine.backend.compute import memory
 from engine.backend.densify.structure_tensor import StructureTensor
 from engine.backend.memory import budget, buffers
 from engine.backend.platform import linux as linux_platform
+from engine.backend.platform import macos
 from engine.backend.platform import query_video_memory as platform_query_video_memory
 from engine.backend.platform.dxgi import query_video_memory
 from engine.backend.render.pipeline import TrainingPipeline, default_sort_pairs, estimate_pipeline_bytes
@@ -249,7 +250,7 @@ def _train_scene(device, tmp_path, monkeypatch, residency: str) -> np.ndarray:
         app.pipeline.runtime.wait_for_idle()
         memory = app._report_memory()
         ram, cache = memory["host_ram"], memory["gpu_view_cache"]
-        assert ram["decoded_images_bytes"] == 4 * 16 * 16 * 3 * 4
+        assert ram["decoded_images_bytes"] == 4 * 16 * 16 * 3     # 8 bits a channel, as in the files
         assert ram["linear_cache_bytes"] == 0
         packed_bytes = 2 * 16 * 16 * 4
         if residency == "stream":
@@ -271,11 +272,62 @@ def test_photos_stay_on_the_gpu_only_with_plenty_of_memory(monkeypatch, free, st
     monkeypatch.setattr("engine.frontend.app.query_video_memory", lambda *_: None)
     monkeypatch.setattr("engine.frontend.app.estimate_pipeline_bytes", lambda *_, max_splats, **__: 8 * max_splats)
     app = TrainingApplication(build_parser().parse_args(["--no-viewer", "--max-splats", "1000000"]))
-    app.device = SimpleNamespace(info=SimpleNamespace(adapter_name=""))
+    app.device = SimpleNamespace(info=SimpleNamespace(adapter_name="", type=spy.DeviceType.vulkan))
     app.config = SimpleNamespace(ppisp=False, densify_mode=None)
     scene = SimpleNamespace(train_indices=range(2), width=1600, height=1200, initial_gaussian_count=10)
     assert app._plan_memory(scene, None) == 1_000_000
     assert app._stream_targets is streamed
+
+
+def test_a_macs_budget_is_what_the_other_programs_leave() -> None:
+    """36 GB, as in issue 34: Metal always recommends 27.5 GB, however much the others use."""
+    total, recommended = 36 * GIB, int(27.5 * GIB)
+    assert macos.shared_budget(recommended, 0, None) == recommended
+    assert macos.shared_budget(recommended, 0, (total, 34 * GIB)) == recommended
+    assert macos.shared_budget(recommended, 0, (total, 24 * GIB)) == 24 * GIB - total // 8
+    assert macos.shared_budget(recommended, 5 * GIB, (total, 19 * GIB)) == 24 * GIB - total // 8  # its own counts once
+    assert macos.shared_budget(recommended, 0, (total, 2 * GIB)) == recommended // 2
+
+
+def test_photos_in_ram_count_where_the_gpu_shares_it(monkeypatch, capsys) -> None:
+    """648 frames of a video take 3.5 GB that the splats cannot have on a Mac: there they are kept, and paged."""
+    monkeypatch.setattr("engine.frontend.app.available_bytes", lambda *_: 5 * GIB)
+    monkeypatch.setattr("engine.frontend.app._module_for_reflection", lambda *_: None)
+    monkeypatch.setattr("engine.frontend.app.query_video_memory", lambda *_: None)
+    monkeypatch.setattr("engine.frontend.app.estimate_pipeline_bytes", lambda *_, max_splats, **__: 1000 * max_splats)
+    scene = SimpleNamespace(train_indices=range(648), width=1600, height=899, initial_gaussian_count=10)
+    for kind, over in ((spy.DeviceType.vulkan, False), (spy.DeviceType.metal, True)):
+        app = TrainingApplication(build_parser().parse_args(["--no-viewer", "--max-splats", "5000000"]))
+        app.device = SimpleNamespace(info=SimpleNamespace(adapter_name="", type=kind))
+        app.config = SimpleNamespace(ppisp=False, densify_mode=None)
+        assert app._plan_memory(scene, None) == 5_000_000
+        assert ("more than the budget" in capsys.readouterr().out) is over
+
+
+@pytest.mark.parametrize("kind", [spy.DeviceType.vulkan, spy.DeviceType.d3d12, spy.DeviceType.metal])
+def test_less_memory_means_fewer_splats_only_where_the_gpu_has_its_own(monkeypatch, capsys, kind) -> None:
+    """1.83 GiB for the training, as on a 7 GB Mac. A Mac pages its shared memory, and keeps the 2.6 million
+    splats asked for, as 0.5.0 did; a graphics card with its own memory may not, and gets fewer."""
+    monkeypatch.setattr("engine.frontend.app.available_bytes", lambda *_: int(1.83 * GIB))
+    monkeypatch.setattr("engine.frontend.app._module_for_reflection", lambda *_: None)
+    monkeypatch.setattr("engine.frontend.app.query_video_memory", lambda *_: None)
+    monkeypatch.setattr("engine.frontend.app.estimate_pipeline_bytes", lambda *_, max_splats, **__: 1000 * max_splats)
+    scene = SimpleNamespace(train_indices=range(77), width=1600, height=1200, initial_gaussian_count=10)
+    app = TrainingApplication(build_parser().parse_args(["--no-viewer", "--max-splats", "2600000"]))
+    app.device = SimpleNamespace(info=SimpleNamespace(adapter_name="", type=kind))
+    app.config = SimpleNamespace(ppisp=False, densify_mode=None)
+    capacity, out = app._plan_memory(scene, None), capsys.readouterr().out
+    assert app._stream_targets
+    if kind == spy.DeviceType.metal:
+        assert capacity == 2_600_000 and "they are kept" in out
+    else:
+        assert 1000 * capacity == pytest.approx(1.83 * GIB, abs=1000) and "capacity lowered" in out
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS-only")
+def test_a_macs_unused_memory_is_read() -> None:
+    total, unused = macos.unused_memory()
+    assert total == budget.host_memory_bytes() and 0 < unused < total
 
 
 def test_streamed_training_matches_resident(gpu_device, tmp_path, monkeypatch) -> None:
@@ -283,3 +335,13 @@ def test_streamed_training_matches_resident(gpu_device, tmp_path, monkeypatch) -
     resident = _train_scene(gpu_device, tmp_path, monkeypatch, "gpu")
     streamed = _train_scene(gpu_device, tmp_path, monkeypatch, "stream")
     np.testing.assert_array_equal(resident, streamed)
+
+
+def test_the_memory_in_use_is_told(monkeypatch) -> None:
+    """The [memory] line of a training every 500 iterations, and of a step that failed."""
+    monkeypatch.setattr(budget, "query_video_memory", lambda _name: (16 * GIB, 3 * GIB))
+    text = budget.in_use()
+    assert text.startswith("in use by this program: 3.00 GiB on the graphics card, of 16.00 GiB")
+    assert text.endswith(" GiB resident") and float(text.split(", ")[-1].split()[0]) > 0
+    monkeypatch.setattr(budget, "query_video_memory", lambda _name: None)
+    assert ", " not in budget.in_use() and budget.in_use().endswith(" GiB resident")

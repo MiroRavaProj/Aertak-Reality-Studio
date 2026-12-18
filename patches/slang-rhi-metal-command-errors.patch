@@ -1,0 +1,499 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index f795d4c..60c92d3 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -955,6 +955,7 @@ if(SLANG_RHI_ENABLE_METAL)
+         src/metal/metal-buffer.cpp
+         src/metal/metal-clear-engine.cpp
+         src/metal/metal-command.cpp
++        src/metal/metal-command-errors.cpp
+         src/metal/metal-device.cpp
+         src/metal/metal-fence.cpp
+         src/metal/metal-input-layout.cpp
+diff --git a/src/metal/metal-buffer.cpp b/src/metal/metal-buffer.cpp
+index 6cdbb26..1caa1e6 100644
+--- a/src/metal/metal-buffer.cpp
++++ b/src/metal/metal-buffer.cpp
+@@ -81,7 +81,7 @@ Result DeviceImpl::createBuffer(const BufferDesc& desc_, const void* initData, I
+     }
+     if (!buffer->m_buffer)
+     {
+-        return SLANG_FAIL;
++        return bufferSize > m_device->maxBufferLength() ? SLANG_FAIL : SLANG_E_OUT_OF_MEMORY;
+     }
+ 
+     // GPU virtual address is stable immediately after allocation on Apple Silicon.
+@@ -104,7 +104,7 @@ Result DeviceImpl::createBuffer(const BufferDesc& desc_, const void* initData, I
+             NS::SharedPtr<MTL::Buffer> stagingBuffer =
+                 NS::TransferPtr(m_device->newBuffer(initData, bufferSize, stagingOpts));
+             if (!stagingBuffer)
+-                return SLANG_FAIL;
++                return SLANG_E_OUT_OF_MEMORY;
+             MTL::CommandBuffer* commandBuffer = m_commandQueue->commandBuffer();
+             if (!commandBuffer)
+                 return SLANG_FAIL;
+@@ -115,8 +115,7 @@ Result DeviceImpl::createBuffer(const BufferDesc& desc_, const void* initData, I
+             encoder->copyFromBuffer(stagingBuffer.get(), 0, buffer->m_buffer.get(), 0, bufferSize);
+             encoder->updateFence(m_queue->m_queueFence.get());
+             encoder->endEncoding();
+-            commandBuffer->commit();
+-            commandBuffer->waitUntilCompleted();
++            SLANG_RETURN_ON_FAIL(commitAndWait(this, commandBuffer));
+         }
+         else
+         {
+diff --git a/src/metal/metal-command-errors.cpp b/src/metal/metal-command-errors.cpp
+new file mode 100644
+index 0000000..3dd8f04
+--- /dev/null
++++ b/src/metal/metal-command-errors.cpp
+@@ -0,0 +1,121 @@
++#include "metal-command-errors.h"
++
++#include <cstdlib>
++
++namespace rhi::metal {
++
++static CommandError describeError(MTL::CommandBuffer* commandBuffer, bool pretended)
++{
++    if (pretended)
++    {
++        return {SLANG_E_OUT_OF_MEMORY, "Insufficient Memory (pretended for a test)"};
++    }
++    CommandError result = {SLANG_FAIL, "unknown"};
++    if (NS::Error* error = commandBuffer->error())
++    {
++        if (error->code() == NS::Integer(MTL::CommandBufferErrorOutOfMemory))
++        {
++            result.result = SLANG_E_OUT_OF_MEMORY;
++        }
++        NS::String* description = error->localizedDescription();
++        if (const char* text = description ? description->utf8String() : nullptr)
++        {
++            result.message = text;
++        }
++    }
++    return result;
++}
++
++static Result report(Device* device, const CommandError& error)
++{
++    device->printError("Metal command buffer error: %s\n", error.message.c_str());
++    return error.result;
++}
++
++void CommandErrors::store(CommandError error)
++{
++    std::lock_guard<std::mutex> lock(m_mutex);
++    if (!m_pending)
++    {
++        m_error = std::move(error);
++    }
++    m_hadFailure = true;
++    m_pending = true;
++}
++
++Result CommandErrors::take(Device* device)
++{
++    if (!m_pending)
++    {
++        return SLANG_OK;
++    }
++    CommandError error;
++    {
++        std::lock_guard<std::mutex> lock(m_mutex);
++        if (!m_pending)
++        {
++            return SLANG_OK;
++        }
++        error = std::move(m_error);
++        m_pending = false;
++    }
++    return report(device, error);
++}
++
++void CommandErrors::raise(const EventSignals& signals)
++{
++    if (!m_hadFailure)
++    {
++        return;
++    }
++    std::lock_guard<std::mutex> lock(m_raiseMutex);
++    for (const auto& [event, value] : signals)
++    {
++        if (event->signaledValue() < value)
++        {
++            event->setSignaledValue(value);
++        }
++    }
++}
++
++bool pretendFailure()
++{
++    const char* value = std::getenv("AERTAK_TEST_METAL_FAILURE");
++    return value && *value;
++}
++
++void commitWithErrors(MTL::CommandBuffer* commandBuffer, std::shared_ptr<CommandErrors> errors, EventSignals signals)
++{
++    const bool pretended = pretendFailure();
++    // A command buffer that fails does not signal its events, so a pretended failure must not either.
++    if (!pretended)
++    {
++        for (const auto& [event, value] : signals)
++        {
++            commandBuffer->encodeSignalEvent(event.get(), value);
++        }
++    }
++    commandBuffer->addCompletedHandler(^(MTL::CommandBuffer* cb) {
++      if (pretended || cb->status() == MTL::CommandBufferStatusError)
++      {
++          // Before the signals, so that whoever they wake finds the failure.
++          errors->store(describeError(cb, pretended));
++      }
++      errors->raise(signals);
++    });
++    commandBuffer->commit();
++}
++
++Result commitAndWait(Device* device, MTL::CommandBuffer* commandBuffer)
++{
++    const bool pretended = pretendFailure();
++    commandBuffer->commit();
++    commandBuffer->waitUntilCompleted();
++    if (pretended || commandBuffer->status() != MTL::CommandBufferStatusCompleted)
++    {
++        return report(device, describeError(commandBuffer, pretended));
++    }
++    return SLANG_OK;
++}
++
++} // namespace rhi::metal
+diff --git a/src/metal/metal-command-errors.h b/src/metal/metal-command-errors.h
+new file mode 100644
+index 0000000..6451184
+--- /dev/null
++++ b/src/metal/metal-command-errors.h
+@@ -0,0 +1,62 @@
++#pragma once
++
++#include "metal-base.h"
++
++#include <atomic>
++#include <memory>
++#include <mutex>
++#include <string>
++#include <utility>
++#include <vector>
++
++namespace rhi::metal {
++
++/// The values a command buffer signals when it completes.
++using EventSignals = std::vector<std::pair<NS::SharedPtr<MTL::SharedEvent>, uint64_t>>;
++
++/// What Metal says about a failed command buffer.
++struct CommandError
++{
++    Result result = SLANG_FAIL;
++    std::string message;
++};
++
++/// Keeps the first failure of a submitted command buffer until a call on the CPU reports it.
++///
++/// Metal reports a failure, such as too little memory, in a completion handler on a thread of its
++/// own, where nothing can return a Result. waitOnHost, waitForFences, getCurrentValue and
++/// readBuffer take it from here. submit does not: its own command buffers are committed by then.
++/// The completion handlers share ownership, because they can run after the device is gone.
++class CommandErrors
++{
++public:
++    void store(CommandError error);
++
++    /// The stored failure, reported once through the device's debug callback, or SLANG_OK.
++    Result take(Device* device);
++
++    /// Raise the signals that the GPU did not. Does nothing until a command buffer failed.
++    /// Completion handlers call this for every command buffer: raising a value here can cross the
++    /// GPU raising a higher one, and lower it. The handler of the higher one then restores it.
++    void raise(const EventSignals& signals);
++
++private:
++    std::atomic<bool> m_hadFailure = false;
++    std::atomic<bool> m_pending = false;
++    std::mutex m_mutex;
++    std::mutex m_raiseMutex;
++    CommandError m_error;
++};
++
++/// For tests: while the environment variable AERTAK_TEST_METAL_FAILURE is set and not empty, the
++/// command buffers committed count as failed for lack of memory.
++bool pretendFailure();
++
++/// Encode the signals and commit the command buffer. If it fails, the failure is stored and the
++/// signals are raised from the CPU, so that nothing waits forever for a command buffer that never ran.
++void commitWithErrors(MTL::CommandBuffer* commandBuffer, std::shared_ptr<CommandErrors> errors, EventSignals signals);
++
++/// Commit the command buffer, wait for it and report its failure at once.
++Result commitAndWait(Device* device, MTL::CommandBuffer* commandBuffer);
++
++} // namespace rhi::metal
+diff --git a/src/metal/metal-command.cpp b/src/metal/metal-command.cpp
+index 9fc2ce2..c9009a5 100644
+--- a/src/metal/metal-command.cpp
++++ b/src/metal/metal-command.cpp
+@@ -10,26 +10,8 @@
+ #include "metal-utils.h"
+ #include "../strings.h"
+ 
+-#include <cstdio>
+-
+ namespace rhi::metal {
+ 
+-static void addErrorHandler(MTL::CommandBuffer* commandBuffer)
+-{
+-    commandBuffer->addCompletedHandler(^(MTL::CommandBuffer* cb) {
+-      if (cb->status() == MTL::CommandBufferStatusError)
+-      {
+-          NS::Error* error = cb->error();
+-          std::fprintf(
+-              stderr,
+-              "Metal command buffer error: %s\n",
+-              error ? error->localizedDescription()->utf8String() : "unknown"
+-          );
+-          SLANG_RHI_ASSERT_FAILURE("Metal command buffer error");
+-      }
+-    });
+-}
+-
+ template<typename T>
+ inline bool arraysEqual(uint32_t countA, uint32_t countB, const T* a, const T* b)
+ {
+@@ -1311,7 +1293,8 @@ void CommandQueueImpl::executeDeferredDeletes()
+ 
+ uint64_t CommandQueueImpl::updateLastFinishedID()
+ {
+-    m_lastFinishedID = m_trackingEvent->signaledValue();
++    // Never backwards: after a failure the value can drop for a moment (see commitWithErrors).
++    m_lastFinishedID = max(m_lastFinishedID, m_trackingEvent->signaledValue());
+     return m_lastFinishedID;
+ }
+ 
+@@ -1346,7 +1329,8 @@ Result CommandQueueImpl::waitOnHost()
+         dispatch_semaphore_wait(semaphore, DISPATCH_TIME_FOREVER);
+         dispatch_release(semaphore);
+ 
+-        updateLastFinishedID();
++        // The wait itself proves it.
++        m_lastFinishedID = m_lastSubmittedID;
+     }
+ 
+     for (const auto& commandBuffer : m_commandBuffersInFlight)
+@@ -1360,7 +1344,7 @@ Result CommandQueueImpl::waitOnHost()
+     SLANG_RHI_ASSERT(m_lastFinishedID == m_lastSubmittedID);
+     SLANG_RHI_ASSERT(m_commandBuffersInFlight.size() == 0);
+ 
+-    return SLANG_OK;
++    return m_errors->take(m_device);
+ }
+ 
+ Result CommandQueueImpl::getNativeHandle(NativeHandle* outHandle)
+@@ -1388,8 +1372,7 @@ Result CommandQueueImpl::submit(const SubmitDesc& desc)
+             FenceImpl* fence = checked_cast<FenceImpl*>(desc.waitFences[i]);
+             commandBuffer->encodeWait(fence->m_event.get(), desc.waitFenceValues[i]);
+         }
+-        addErrorHandler(commandBuffer);
+-        commandBuffer->commit();
++        commitWithErrors(commandBuffer, m_errors, {});
+     }
+ 
+     // Commit any pending residency set changes.
+@@ -1418,20 +1401,20 @@ Result CommandQueueImpl::submit(const SubmitDesc& desc)
+         m_commandBuffersInFlight.push_back(commandBuffer);
+ 
+         // Signal fences if this is the last command buffer.
++        EventSignals signals;
+         if (i == desc.commandBufferCount - 1)
+         {
+             for (uint32_t j = 0; j < desc.signalFenceCount; ++j)
+             {
+                 FenceImpl* fence = checked_cast<FenceImpl*>(desc.signalFences[j]);
+-                commandBuffer->m_commandBuffer->encodeSignalEvent(fence->m_event.get(), desc.signalFenceValues[j]);
++                signals.emplace_back(fence->m_event, desc.signalFenceValues[j]);
+             }
+ 
+             // Signal the submission event for tracking finished command buffers.
+-            commandBuffer->m_commandBuffer->encodeSignalEvent(m_trackingEvent.get(), m_lastSubmittedID);
++            signals.emplace_back(m_trackingEvent, m_lastSubmittedID);
+         }
+ 
+-        addErrorHandler(commandBuffer->m_commandBuffer.get());
+-        commandBuffer->m_commandBuffer->commit();
++        commitWithErrors(commandBuffer->m_commandBuffer.get(), m_errors, std::move(signals));
+     }
+ 
+     // If no command buffers are passed, we still submit a command buffer to signal the fences and tracking event.
+@@ -1442,14 +1425,14 @@ Result CommandQueueImpl::submit(const SubmitDesc& desc)
+         {
+             return SLANG_FAIL;
+         }
++        EventSignals signals;
+         for (uint32_t i = 0; i < desc.signalFenceCount; ++i)
+         {
+             FenceImpl* fence = checked_cast<FenceImpl*>(desc.signalFences[i]);
+-            commandBuffer->encodeSignalEvent(fence->m_event.get(), desc.signalFenceValues[i]);
++            signals.emplace_back(fence->m_event, desc.signalFenceValues[i]);
+         }
+-        commandBuffer->encodeSignalEvent(m_trackingEvent.get(), m_lastSubmittedID);
+-        addErrorHandler(commandBuffer);
+-        commandBuffer->commit();
++        signals.emplace_back(m_trackingEvent, m_lastSubmittedID);
++        commitWithErrors(commandBuffer, m_errors, std::move(signals));
+     }
+ 
+     // Retire command buffers that are finished
+diff --git a/src/metal/metal-command.h b/src/metal/metal-command.h
+index 85c359c..7377707 100644
+--- a/src/metal/metal-command.h
++++ b/src/metal/metal-command.h
+@@ -1,6 +1,7 @@
+ #pragma once
+ 
+ #include "metal-base.h"
++#include "metal-command-errors.h"
+ #include "metal-shader-object.h"
+ 
+ #include "core/ring-queue.h"
+@@ -103,6 +104,9 @@ public:
+     uint64_t m_lastFinishedID;
+     std::list<InternalRefPtr<CommandBufferImpl>> m_commandBuffersInFlight;
+ 
++    /// The failure of a submitted command buffer, until a call reports it.
++    std::shared_ptr<CommandErrors> m_errors = std::make_shared<CommandErrors>();
++
+     // Deferred delete queue for GPU resources.
+     // Resources are held here until the GPU has finished using them.
+     struct DeferredDelete
+diff --git a/src/metal/metal-device.cpp b/src/metal/metal-device.cpp
+index 4a3000a..70a5f72 100644
+--- a/src/metal/metal-device.cpp
++++ b/src/metal/metal-device.cpp
+@@ -437,7 +437,7 @@ Result DeviceImpl::readBuffer(IBuffer* buffer, Offset offset, Size size, void* o
+     NS::SharedPtr<MTL::Buffer> stagingBuffer = NS::TransferPtr(m_device->newBuffer(size, stagingOpts));
+     if (!stagingBuffer)
+     {
+-        return SLANG_FAIL;
++        return SLANG_E_OUT_OF_MEMORY;
+     }
+ 
+     MTL::CommandBuffer* commandBuffer = m_commandQueue->commandBuffer();
+@@ -450,8 +450,9 @@ Result DeviceImpl::readBuffer(IBuffer* buffer, Offset offset, Size size, void* o
+     blitEncoder->copyFromBuffer(bufferImpl->m_buffer.get(), offset, stagingBuffer.get(), 0, size);
+     blitEncoder->updateFence(m_queue->m_queueFence.get());
+     blitEncoder->endEncoding();
+-    commandBuffer->commit();
+-    commandBuffer->waitUntilCompleted();
++    SLANG_RETURN_ON_FAIL(commitAndWait(this, commandBuffer));
++    // This command buffer ran after all submitted ones. If one of those failed, the data may be wrong.
++    SLANG_RETURN_ON_FAIL(m_queue->m_errors->take(this));
+ 
+     std::memcpy(outData, stagingBuffer->contents(), size);
+ 
+@@ -566,12 +567,7 @@ Result DeviceImpl::initializeDummyAccelerationStructure()
+     encoder->buildAccelerationStructure(dummy.get(), descriptor.get(), scratch.get(), 0);
+     encoder->updateFence(m_queue->m_queueFence.get());
+     encoder->endEncoding();
+-    commandBuffer->commit();
+-    commandBuffer->waitUntilCompleted();
+-    if (commandBuffer->status() != MTL::CommandBufferStatusCompleted)
+-    {
+-        return SLANG_FAIL;
+-    }
++    SLANG_RETURN_ON_FAIL(commitAndWait(this, commandBuffer.get()));
+ 
+     registerResource(dummy.get());
+     m_accelerationStructures.dummy = std::move(dummy);
+diff --git a/src/metal/metal-fence.cpp b/src/metal/metal-fence.cpp
+index bfd5e28..bb2e36d 100644
+--- a/src/metal/metal-fence.cpp
++++ b/src/metal/metal-fence.cpp
+@@ -1,4 +1,5 @@
+ #include "metal-fence.h"
++#include "metal-command.h"
+ #include "metal-device.h"
+ #include "metal-utils.h"
+ 
+@@ -67,7 +68,8 @@ bool FenceImpl::waitForFence(uint64_t value, uint64_t timeout)
+ Result FenceImpl::getCurrentValue(uint64_t* outValue)
+ {
+     *outValue = m_event->signaledValue();
+-    return SLANG_OK;
++    // A caller that finds its value reached does not wait, so this must report a failure too.
++    return getDevice<DeviceImpl>()->m_queue->m_errors->take(m_device);
+ }
+ 
+ Result FenceImpl::setCurrentValue(uint64_t value)
+@@ -117,7 +119,7 @@ Result DeviceImpl::waitForFences(
+         }
+         if (waitCount == 0 || (!waitForAll && waitCount < fenceCount))
+         {
+-            return SLANG_OK;
++            return m_queue->m_errors->take(this);
+         }
+     }
+     return SLANG_E_TIME_OUT;
+diff --git a/src/metal/metal-surface.cpp b/src/metal/metal-surface.cpp
+index d3f2e93..505a593 100644
+--- a/src/metal/metal-surface.cpp
++++ b/src/metal/metal-surface.cpp
+@@ -1,4 +1,5 @@
+ #include "metal-surface.h"
++#include "metal-command.h"
+ #include "metal-device.h"
+ #include "metal-texture.h"
+ #include "metal-utils.h"
+@@ -101,8 +102,12 @@ Result SurfaceImpl::present()
+     AUTORELEASEPOOL
+ 
+     MTL::CommandBuffer* commandBuffer = m_device->m_commandQueue->commandBuffer();
++    if (!commandBuffer)
++    {
++        return SLANG_FAIL;
++    }
+     commandBuffer->presentDrawable(m_currentDrawable.get());
+-    commandBuffer->commit();
++    commitWithErrors(commandBuffer, m_device->m_queue->m_errors, {});
+     m_currentDrawable.reset();
+ 
+     return SLANG_OK;
+diff --git a/src/metal/metal-texture.cpp b/src/metal/metal-texture.cpp
+index 3e89cfa..6198515 100644
+--- a/src/metal/metal-texture.cpp
++++ b/src/metal/metal-texture.cpp
+@@ -108,7 +108,7 @@ Result DeviceImpl::createTexture(const TextureDesc& desc_, const SubresourceData
+     }
+     if (!textureImpl->m_texture)
+     {
+-        return SLANG_FAIL;
++        return SLANG_E_OUT_OF_MEMORY;
+     }
+     textureImpl->m_textureType = textureDesc->textureType();
+     textureImpl->m_pixelFormat = textureDesc->pixelFormat();
+@@ -129,7 +129,7 @@ Result DeviceImpl::createTexture(const TextureDesc& desc_, const SubresourceData
+         NS::SharedPtr<MTL::Texture> stagingTexture = NS::TransferPtr(m_device->newTexture(textureDesc.get()));
+ 
+         if (!stagingTexture)
+-            return SLANG_FAIL;
++            return SLANG_E_OUT_OF_MEMORY;
+         MTL::CommandBuffer* commandBuffer = m_commandQueue->commandBuffer();
+         if (!commandBuffer)
+             return SLANG_FAIL;
+@@ -167,8 +167,7 @@ Result DeviceImpl::createTexture(const TextureDesc& desc_, const SubresourceData
+         encoder->copyFromTexture(stagingTexture.get(), textureImpl->m_texture.get());
+         encoder->updateFence(m_queue->m_queueFence.get());
+         encoder->endEncoding();
+-        commandBuffer->commit();
+-        commandBuffer->waitUntilCompleted();
++        SLANG_RETURN_ON_FAIL(commitAndWait(this, commandBuffer));
+     }
+ 
+     returnComPtr(outTexture, textureImpl);
