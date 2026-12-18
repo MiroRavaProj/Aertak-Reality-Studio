@@ -32,6 +32,7 @@ class TrainingSchedule:
 
     def __init__(self, cfg: ScheduleConfig) -> None:
         self._cfg = cfg
+        self._last_structure: int | None = None
 
     @property
     def config(self) -> ScheduleConfig:
@@ -48,8 +49,11 @@ class TrainingSchedule:
         # Reset wins: a reset iter never also densifies.
         if do_densify and do_opacity_reset:
             do_densify = False
+        # The first densify tick at or after each multiple of sad_structure_every: scaled schedules start their
+        # ticks off the hundreds (densify_from 130: 230, 330, ...), and would otherwise never land on one (#66).
+        period = c.sad_structure_every
         do_structure = (c.densify_mode == DensificationMode.STRUCTURE_AWARE
-                        and do_densify and (it % c.sad_structure_every == 0))
+                        and do_densify and it // period != (it - c.densify_every) // period)
 
         do_preview = False
         if c.preview_every > 0:
@@ -95,6 +99,18 @@ class TrainingSchedule:
             mip_periodic=mip_periodic,
             blend_prune=blend_prune,
         )
+
+    def last_structure_tick(self) -> int:
+        """The last step with a structure pass (0 when none): structure scores after it are never read."""
+        if self._last_structure is None:
+            c = self._cfg
+            self._last_structure = 0
+            if c.densify_mode == DensificationMode.STRUCTURE_AWARE and c.densify_every > 0:
+                for it in range(c.densify_to, c.densify_from, -1):
+                    if (it - c.densify_from) % c.densify_every == 0 and self.events_at(it).structure:
+                        self._last_structure = it
+                        break
+        return self._last_structure
 
     def _reset_in_window(self, it: int) -> bool:
         """Whether an opacity reset fired during the densify window ending at

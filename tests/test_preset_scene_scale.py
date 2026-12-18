@@ -5,6 +5,12 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+import pytest
+
+from engine.config.config import ScheduleConfig
+from engine.config.config_types import DensificationMode
+from engine.frontend.schedule import TrainingSchedule
+
 from engine.frontend.settings import (
     LARGE,
     SCENE_SIZE,
@@ -45,7 +51,7 @@ def test_standard_presets_are_never_scaled() -> None:
 
 def test_large_family_paces_small_scenes_too() -> None:
     paced = scale_for_scene(_base(), SMALL)
-    assert paced["iters"] == _base()["iters"] and paced["prune_blend_weight"] == 0.0
+    assert paced["iters"] == _base()["iters"] and paced["prune_blend_weight"] == _base()["prune_blend_weight"]
 
 
 def test_large_scenes_follow_the_measured_recipe() -> None:
@@ -54,7 +60,7 @@ def test_large_scenes_follow_the_measured_recipe() -> None:
     assert big["densify_to"] == 6_000
     assert big["reset_every"] == 1_500
     assert base["max_splats"] < big["max_splats"] <= 6_000_000
-    assert big["prune_blend_weight"] == 0.0
+    assert big["prune_blend_weight"] == base["prune_blend_weight"] > 0.0
 
 
 def test_quality_tiers_get_more_steps_splats_and_resolution() -> None:
@@ -149,3 +155,30 @@ def test_half_resolution_respects_choices_and_ram(monkeypatch) -> None:
     monkeypatch.setattr(app_module, "host_memory_bytes", lambda: 16 * 2**30)
     stub, _ = _app_stub()
     assert not method(stub, LARGE_SCENE) and stub.args.downsample is None
+
+
+def _scaled_schedule(preset: str, scene: SceneScale) -> TrainingSchedule:
+    keys = ("iters", "densify_from", "densify_to", "densify_every", "reset_every", "prune_blend_weight",
+            "prune_blend_from")
+    values = preset_values(preset)
+    v = scale_for_scene({k: values.get(k, SETTINGS_MAP[k].default) for k in keys}, scene, preset)
+    return TrainingSchedule(ScheduleConfig(
+        iterations=int(v["iters"]), densify_from=int(v["densify_from"]), densify_to=int(v["densify_to"]),
+        densify_every=int(v["densify_every"]), reset_every=int(v["reset_every"]),
+        densify_mode=DensificationMode.STRUCTURE_AWARE, sad_structure_every=500,
+        sad_accum_every=10, preview_every=0, log_every=0, render_all_every=0,
+        eval_every=0, psnr_curve_enabled=False, psnr_curve_every=0, morton_every=0, stream_every=10,
+        mip_enabled=True, prune_blend_weight=float(v["prune_blend_weight"]),
+        prune_blend_from=int(v["prune_blend_from"])))
+
+
+@pytest.mark.parametrize("preset,images", [("ultrafast", 284), ("ultrafast", 1000), ("balanced", 530),
+                                           ("quality", 321), ("quality", 1000)])
+def test_scaled_presets_keep_structure_passes_and_blend_pruning(preset: str, images: int) -> None:
+    """Large scene presets run the structure pass (#66) and blend-weight pruning (#67)."""
+    schedule = _scaled_schedule(preset, SceneScale(images=images, points=1_000_000))
+    c = schedule.config
+    events = [schedule.events_at(it) for it in range(1, c.iterations + 1)]
+    structure = [e.iteration for e in events if e.structure]
+    assert len(structure) >= (c.densify_to - c.densify_from) // c.sad_structure_every - 1
+    assert any(e.blend_prune for e in events)

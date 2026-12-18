@@ -38,7 +38,10 @@ Python is `runtime/python/bin/python3`.
 # The code check, as the release build runs it
 .\runtime\python\python.exe -m ruff check src tests installer
 
-# Everything; a graphics API that does not work fails instead of being skipped
+# Everything on Vulkan; a graphics API that does not work fails instead of being skipped
+.\runtime\python\python.exe -m pytest -q --require-backends vulkan
+
+# The same on Direct3D 12 too (without it the GPU tests run on Vulkan only)
 .\runtime\python\python.exe -m pytest -q --require-backends vulkan,d3d12
 
 # Only the tests that need no graphics card
