@@ -33,6 +33,7 @@ The photos are called ``frame_<n>.jpg``, not ``<clip>_frame_<n>.jpg``: those the
 from __future__ import annotations
 
 import math
+import multiprocessing
 import os
 import shutil
 import subprocess
@@ -533,7 +534,8 @@ def extract(path: Path, folder: Path, rate: float = AUTO, every: int = 0, start:
     threads = max(1, (os.cpu_count() or 4) // workers) if workers > 1 else 0
     rules = (Rules(auto, blur, math.nan, repeat, SHIFT_360, LEAST_360) if whole
              else Rules(auto, blur, math.nan, repeat))
-    pool = ProcessPoolExecutor(workers) if workers > 1 else None
+    # Started afresh, as on Windows: a forked worker would inherit the decoders' threads and locks of this process.
+    pool = ProcessPoolExecutor(workers, mp_context=multiprocessing.get_context("spawn")) if workers > 1 else None
     run = pool.map if pool else map
     try:
         if blur > 0:
