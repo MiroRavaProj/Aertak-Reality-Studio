@@ -1317,7 +1317,7 @@ class TrainingLoop:
     def _should_accumulate_structure(self, training_step) -> bool:
         return (
             self.densify_mode == DensificationMode.STRUCTURE_AWARE
-            and self.args.densify_from < training_step <= self.args.densify_to
+            and self.args.densify_from < training_step <= self.schedule.last_structure_tick()
             and training_step % self.args.sad_accum_every == 0
         )
 

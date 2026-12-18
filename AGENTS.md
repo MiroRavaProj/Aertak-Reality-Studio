@@ -13,8 +13,12 @@ Run from the repository's root, in PowerShell. Always use the project's own Pyth
 .\runtime\python\python.exe -m ruff check src tests installer    # code check
 .\runtime\python\python.exe -m pytest -q tests/test_products.py  # one file
 .\runtime\python\python.exe -m pytest -q -m "not gpu"            # no graphics card needed
-.\runtime\python\python.exe -m pytest -q --require-backends vulkan,d3d12   # everything
+.\runtime\python\python.exe -m pytest -q --require-backends vulkan   # everything, on Vulkan
+.\runtime\python\python.exe -m pytest -q --require-backends vulkan,d3d12   # also on Direct3D 12 (later pass)
 ```
+
+The GPU tests run on Vulkan only unless `--require-backends` names `d3d12`. Direct3D 12 is checked in a later pass:
+note every known or suspected Direct3D 12 difference in your pull request under "D3D12 to check".
 
 On Linux: `./install.sh --dev`, then `runtime/python/bin/python3` with the same arguments.
 
@@ -49,7 +53,8 @@ $env:AERTAK_FEEDBACK_URL = "http://127.0.0.1:9/none"
   submit to the device or wait on it directly: the viewer and the trainer share one queue and one lock.
   `tests/test_runtime_ownership.py` checks this.
 - **Every shader must compile and give the same results on Vulkan and Direct3D 12.** A shared `.slang` file that
-  fails to compile breaks every step that includes it, so run the tests of all of them.
+  fails to compile breaks every step that includes it, so run the tests of all of them. Test on Vulkan first;
+  Direct3D 12 is checked in a later pass with `--require-backends vulkan,d3d12`.
 - **Do not assume 64-bit atomics.** Take the type and scale from `fixed_point_format()`.
 - **A layout shared by Python and a shader changes in both places at once.**
 - **Photos may have no GPS.** Then the model is in its own units, not metres, and has no coordinate system. Never

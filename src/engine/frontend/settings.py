@@ -245,8 +245,6 @@ def scale_for_scene(values: dict[str, Any], scene: SceneScale,
         steps("extinction_hardness_warmup", t, 50)
         steps("stbn_warmup_iters", t, 50)
         steps("sh_band_interval", t, 50)
-    if "prune_blend_weight" in out:
-        out["prune_blend_weight"] = 0.0
     if "max_splats" in out and c > 1.0:
         base = int(values["max_splats"])
         cap = max(base, p.splat_cap)

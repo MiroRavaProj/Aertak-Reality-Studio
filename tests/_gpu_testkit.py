@@ -19,6 +19,8 @@ from engine.backend.compute.device import create_device, create_slang_session
 from engine.backend.compute.kernels import KernelLibrary
 
 BACKENDS = ("metal",) if sys.platform == "darwin" else (("vulkan", "d3d12") if os.name == "nt" else ("vulkan",))
+# Vulkan first: Direct3D 12 is tested in a later pass, when asked for with --require-backends vulkan,d3d12.
+DEFAULT_BACKENDS = BACKENDS[:1]
 
 _devices: dict[str, spy.Device] = {}
 _errors: dict[str, str] = {}
@@ -26,11 +28,15 @@ _sessions: dict[tuple[int, tuple[tuple[str, str], ...]], spy.SlangSession] = {}
 _kernels: dict[tuple[int, int, str, str], spy.ComputeKernel] = {}
 _orig_kernel_method = None
 _required_backends: frozenset[str] = frozenset()
+_enabled_backends: frozenset[str] = frozenset(DEFAULT_BACKENDS)
 
 
 def configure_required_backends(raw: str) -> None:
-    """Record backends that must fail (not skip) if device creation fails."""
-    global _required_backends
+    """Record backends that must fail (not skip) if device creation fails.
+
+    They are also the backends the GPU tests run on; without any, only ``DEFAULT_BACKENDS``.
+    """
+    global _required_backends, _enabled_backends
     names = [part.strip().lower() for part in raw.split(",") if part.strip()]
     unknown = sorted(set(names) - set(BACKENDS))
     if unknown:
@@ -39,6 +45,23 @@ def configure_required_backends(raw: str) -> None:
             f"Expected a comma-separated subset of: {', '.join(BACKENDS)}."
         )
     _required_backends = frozenset(names)
+    _enabled_backends = frozenset(names) if names else frozenset(DEFAULT_BACKENDS)
+
+
+def backend_enabled(backend: str) -> bool:
+    """Whether the GPU tests run on ``backend`` in this session."""
+    return backend in _enabled_backends
+
+
+def unrequested_backends(params: object) -> list[str]:
+    """The known backends named in a test's parameters that this session does not run."""
+    values = params if isinstance(params, (tuple, list)) else (params,)
+    return [v for v in values if isinstance(v, str) and v in BACKENDS and not backend_enabled(v)]
+
+
+def skip_unrequested_backend(backend: str) -> None:
+    if not backend_enabled(backend):
+        pytest.skip(f"backend {backend!r} not requested (Vulkan first; add it with --require-backends)")
 
 
 def require_or_skip_backend(backend: str, exc: BaseException) -> None:
@@ -51,6 +74,7 @@ def require_or_skip_backend(backend: str, exc: BaseException) -> None:
 
 def get_gpu_device(backend: str) -> spy.Device:
     """Return the session-scoped default ``spy.Device`` for ``backend``."""
+    skip_unrequested_backend(backend)
     if backend in _devices:
         return _devices[backend]
     if backend in _errors:
