@@ -82,7 +82,7 @@ def test_only_the_chosen_part_is_used(tmp_path, how, made):
     assert video.extract(path, tmp_path / "out", **how) == len(made)
     assert names(tmp_path / "out") == [f"frame_{n:06d}.jpg" for n in made]
     every = how.get("every") or FPS // how["rate"]
-    assert video.probe(path).taken(every, how.get("start", 0.0), how.get("end", 0.0)) == (len(made), len(made))
+    assert video.probe(path).taken(every, how.get("start", 0.0), how.get("end", 0.0)) == len(made)
 
 
 def test_parts_of_a_range_make_the_same_photos_as_one_pass(tmp_path, monkeypatch):
@@ -98,14 +98,11 @@ def test_parts_of_a_range_make_the_same_photos_as_one_pass(tmp_path, monkeypatch
 
 def test_what_a_part_gives_is_said_before(tmp_path):
     seen = video.Video(30.0, 30.0, 1920, 1080)
-    assert seen.taken() == (45, 240)  # Following the camera: 1.5 to 8 a second.
-    assert seen.taken(0, 10.0, 20.0) == (15, 80)
-    assert seen.taken(15) == (60, 60) and seen.taken(1) == (900, 900)
-    assert seen.taken(15, 25.0, 99.0) == (10, 10)  # An end after the video's is its end.
-    assert video.Video(30.0, 30.0, 3840, 1920, panorama=True).taken() == (8, 120)
+    assert seen.taken(15) == 60 and seen.taken(1) == 900 and seen.taken(15, 10.0, 20.0) == 20
+    assert seen.taken(15, 25.0, 99.0) == 10  # An end after the video's is its end.
 
 
-@pytest.mark.parametrize("how", [{"every": -1}, {"every": 2.5}, {"start": -1.0}, {"start": 3.0, "end": 2.0}])
+@pytest.mark.parametrize("how", [{"every": -1}, {"start": -1.0}, {"start": 3.0, "end": 2.0}])
 def test_a_wrong_part_is_refused(how):
     with pytest.raises(ValueError):
         video.check_rate(video.AUTO, **{"every": 0, **how})
@@ -116,12 +113,34 @@ def test_the_preview_shows_the_frame_asked_for(tmp_path):
     path = clip(tmp_path / "walk.mp4", seconds=4.0)
     preview = Preview(path)
     try:
-        for want in (2.0, 2.5, 0.5):  # Read on, then looked for.
+        # Read on, looked for, and the very end of the video, which is its last frame.
+        for want, frame in ((2.0, 2.0), (2.5, 2.5), (0.5, 0.5), (video.probe(path).seconds, 3.95)):
             preview.show(want)
             ends = time.time() + 20
-            while abs(preview.at - want) > 0.01 and time.time() < ends:
+            while abs(preview.at - frame) > 0.01 and time.time() < ends:
                 time.sleep(0.01)
-            assert abs(preview.at - want) <= 0.01 and preview.pixels.shape == (240, 320, 4)
+            assert abs(preview.at - frame) <= 0.01 and preview.pixels.shape == (240, 320, 4)
+    finally:
+        preview.close()
+
+
+def test_the_preview_reads_on_while_the_window_holds_python(tmp_path):
+    """Studio's drawing holds Python's lock for long stretches; the preview must not wait for it."""
+    import random
+
+    from aertak.studio.preview import Preview
+    path = clip(tmp_path / "walk.mp4", seconds=4.0)
+    busy = [random.random() for _ in range(4_000_000)]
+    preview = Preview(path)
+    try:
+        ends = time.time() + 30
+        while preview.at < 0 and time.time() < ends:
+            time.sleep(0.01)
+        preview.show(2.5)
+        started = time.perf_counter()
+        sorted(busy)  # One long call that keeps the lock, as drawing a frame of the window does.
+        assert time.perf_counter() - started > 0.5
+        assert abs(preview.at - 2.5) <= 0.01
     finally:
         preview.close()
 

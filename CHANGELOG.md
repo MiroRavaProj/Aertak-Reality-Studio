@@ -5,7 +5,7 @@ Each release's section here is the top of its release page on GitHub.
 ## Unreleased
 
 **New**
-- A new project asks for its photos or videos at once, in a window you can drop them on. Adding a video: the window shows it, to play and seek, and takes only the part between **Start here** and **End here**; photos can be one every N frames or all of them, and it says about how many that gives. Photo folders say how many photos they hold. The command line has `--video-every`, `--video-start` and `--video-end`.
+- A new project asks for its photos or videos at once, in a window you can drop them on. Adding a video: the window shows it, to play and seek, and takes only the part between **Start here** and **End here**; photos can be one every N frames, 1 for all, and it says about how many that gives. The command line has `--video-every`, `--video-start` and `--video-end`.
 
 **Fixed**
 - The "RUNNING" label at the top right no longer shakes while the frame rate next to it changes.

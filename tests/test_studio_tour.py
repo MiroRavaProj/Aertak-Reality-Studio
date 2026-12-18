@@ -216,11 +216,9 @@ def test_the_dialog_says_how_many_photos_a_video_gives(context, monkeypatch, tmp
     said = []
     real = window.st._dim
     window.st._dim = lambda text, **how: (said.append(text), real(text, **how))[1]
-    texts, text = [], imgui.text_unformatted
-    monkeypatch.setattr(imgui, "text_unformatted", lambda line: (texts.append(line), text(line))[1])
     shown = []
-    monkeypatch.setattr(preview, "Preview", lambda path: SimpleNamespace(
-        path=path, pixels=None, problem="", show=shown.append, close=lambda: shown.append("closed")))
+    seen = SimpleNamespace(pixels=None, problem="", at=-1.0, show=shown.append, close=lambda: shown.append("closed"))
+    monkeypatch.setattr(preview, "Preview", lambda path: seen.__dict__.update(path=path) or seen)
     flight, clip = str(tmp_path / "flight"), str(tmp_path / "walk.mp4")
     window.ui._look_in = lambda found, path: found.__setitem__(path, {
         "photos": 40 if path == flight else 0, "videos": [Video(30.0, 30.0, 1920, 1080)],
@@ -229,29 +227,33 @@ def test_the_dialog_says_how_many_photos_a_video_gives(context, monkeypatch, tmp
     window.ui.ask_add([flight, clip])
     dialog = window.ui._dialog
     window.frames()
-    assert any(line.endswith("flight: 40 photos") for line in texts)
-    assert any(text.startswith("Photos are taken from 1 video, about 2 to 8 a second: some 45 to 240") for text in said)
+    assert "Photos are taken from 1 video, about 2 to 8 a second. They are saved in the project." in said
     assert window.ui._video_settings(dialog) == {"videos": None, "video_rate": 0}  # As before there was a choice.
     assert shown[-1] == 0.0
 
     def press(name: str) -> None:
         window.click(next(label for label in window.buttons if label.endswith(name)))
-    dialog["time"] = 10.0
+    dialog["time"], seen.at = 10.03, 0.0  # The frame at the slider is not shown yet: not taken.
     window.frames()
     press("Start here")
-    dialog["time"] = 20.0
+    assert dialog["start"] == 0.0
+    seen.at = 10.0  # Now it is: the one before the slider's time.
+    window.frames()
+    press("Start here")
+    dialog["time"], seen.at = 20.03, 20.0
     window.frames()
     press("End here")
-    assert (dialog["start"], dialog["end"]) == (10.0, 20.0) and shown[-1] == 20.0
-    assert "Uses 0:10.0 to 0:20.0 of 0:30.0." in said
+    assert (dialog["start"], round(dialog["end"], 4)) == (10.0, 20.0167) and round(shown[-1], 2) == 20.03
     dialog["how"], dialog["every"] = 1, 15
     window.frames()
-    assert "About 20 photos from 1 video, 2 a second. They are saved in the project." in said
+    assert "About 21 photos from 1 video, 2 a second. They are saved in the project." in said  # Both ends used.
     assert window.ui._video_settings(dialog) == {"videos": None, "video_rate": 0, "video_every": 15,
-                                                 "video_start": 10.0, "video_end": 20.0}
-    dialog["how"] = 2
+                                                 "video_start": 10.0, "video_end": 20.017}
+    dialog["every"], dialog["time"] = 1, 30.0
     window.frames()
-    assert "About 300 photos from 1 video, 30 a second. They are saved in the project." in said
+    assert shown[-1] == 30.0 - 1 / 30  # The end of the video is its last frame.
+    assert "About 301 photos from 1 video, 30 a second. They are saved in the project." in said
+    dialog["every"] = 15
     press("Whole video")
     assert (dialog["start"], dialog["end"]) == (0.0, 0.0)
     dialog["start"], dialog["videos"], dialog["how"] = 5.0, True, 1

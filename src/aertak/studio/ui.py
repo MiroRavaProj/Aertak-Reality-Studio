@@ -672,7 +672,7 @@ class StudioPanels:
     @staticmethod
     def _video_choices() -> dict:
         """``found``: what is in each chosen folder or video, None while it is being looked at. ``how``: let Aertak
-        choose the frames, one every ``every``, or all; from ``start`` to ``end`` seconds (0: the end) of one video,
+        choose the frames, or one every ``every``; from ``start`` to ``end`` seconds (0: the end) of one video,
         shown at ``time``."""
         return {"found": {}, "videos": False, "how": 0, "every": 10, "start": 0.0, "end": 0.0, "time": 0.0,
                 "playing": False, "preview": None, "texture": None}
@@ -700,7 +700,7 @@ class StudioPanels:
     def _video_settings(d: dict) -> dict:
         how = {"videos": d["videos"] or None, "video_rate": AUTO}
         if d["how"]:
-            how["video_every"] = d["every"] if d["how"] == 1 else 1
+            how["video_every"] = d["every"]
         if d["start"] or d["end"]:
             how["video_start"], how["video_end"] = round(d["start"], 3), round(d["end"], 3)
         return how
@@ -786,9 +786,13 @@ class StudioPanels:
         d = self._dialog
         if not d or d["kind"] not in ("new", "add"):
             return False
+        self._add_to(d, paths)
+        return True
+
+    @staticmethod
+    def _add_to(d: dict, paths: list[str]) -> None:
         there = set(d["photos"])
         d["photos"].extend(f for f in _whole(paths) if f not in there)
-        return True
 
     def _drop_here(self, st) -> None:
         """Where to drop photos and videos, while there are none yet."""
@@ -817,20 +821,20 @@ class StudioPanels:
                 gone = set(single) or {folder}
                 d["photos"][:] = [p for p in d["photos"] if p not in gone]
             imgui.same_line()
-            if not single and folder not in d["found"]:
-                self._look_in(d["found"], folder)
-            here = None if single else d["found"][folder]
-            count = len(single) if single else here["photos"] if here else 0
-            many = f": {count:,} photo{'s' if count > 1 else ''}" if count else ""
-            imgui.text_unformatted(_elide_end(Path(folder).name, (400 - 100 * bool(count)) * st.scale) + many)
+            many = f": {len(single):,} photo{'s' if len(single) > 1 else ''}" if single else ""
+            imgui.text_unformatted(_elide_end(Path(folder).name, (400 - 100 * bool(single)) * st.scale) + many)
             self._tip(folder)
             imgui.pop_id()
+            if single:
+                continue
+            if folder not in d["found"]:
+                self._look_in(d["found"], folder)
+            here = d["found"][folder]
             if here and here["problem"]:
                 st._colored(RED, here["problem"])
 
         def add(paths: list[str]) -> None:
-            there = set(d["photos"])
-            d["photos"].extend(f for f in _whole(paths) if f not in there)
+            self._add_to(d, paths)
         half = (imgui.get_content_region_avail().x - imgui.get_style().item_spacing.x) / 2
         if st._button(_label(ICON.FOLDER_PLUS, "Choose folders..."), width=half):
             self.link.pick_folders("Choose folders of photos or videos", add)
@@ -856,9 +860,9 @@ class StudioPanels:
             _, d["videos"] = imgui.checkbox(f"Also use the {beside:,} video{'s' if beside > 1 else ''} in the photo "
                                             f"folder{'s' if len(d['photos']) > 1 else ''}", d["videos"])
         chosen = [(v, p) for here in found if d["videos"] or not here["photos"]
-                  for v, p in zip(here["videos"], here.get("paths") or [""] * len(here["videos"]))]
+                  for v, p in zip(here["videos"], here["paths"])]
         videos = [v for v, _ in chosen]
-        if len(chosen) == 1 and chosen[0][1]:
+        if len(chosen) == 1:
             imgui.spacing()
             self._video_preview(st, d, *chosen[0])
         else:
@@ -871,8 +875,8 @@ class StudioPanels:
         some = (f"{len(videos):,}{' 360°' if around == len(videos) else ''} video{'s' if len(videos) > 1 else ''}")
         tips = ("Takes more photos where the camera moves or turns fast, so that they still overlap, and fewer where "
                 "it is slow. Each is the sharpest frame of its moment.",
-                "The sharpest of each run of so many frames.", "Every frame: many photos, that take long to align.")
-        for n, name in enumerate(("Let Aertak choose", "One every", "All frames")):
+                "The sharpest of each run of so many frames; 1 takes every frame.")
+        for n, name in enumerate(("Let Aertak choose", "One every")):
             if n:
                 imgui.same_line()
             if imgui.radio_button(name, d["how"] == n):
@@ -882,21 +886,20 @@ class StudioPanels:
                 imgui.same_line()
                 imgui.set_next_item_width(44 * st.scale)
                 _, every = imgui.input_int("##every", d["every"], 0)
-                d["every"] = max(2, min(1000, every))
+                d["every"] = max(1, min(1000, every))
                 imgui.same_line()
                 imgui.text_unformatted("frames")
         if around:
             st._dim("360°: its photos are panoramas. To leave out who or what carries the camera, set Hide below a 360° "
                     "camera in the alignment step's advanced settings.")
-        every = (0, d["every"], 1)[d["how"]]
-        low, high = (sum(v.taken(every, d["start"], d["end"])[k] for v in videos) for k in (0, 1))
-        if every:
-            rates = {v.fps / every for v in videos}
+        if d["how"]:
+            rates = {v.fps / d["every"] for v in videos}
             rate = f", {rates.pop():.3g} a second" if len(rates) == 1 else ""
-            st._dim(f"About {high:,} photos from {some}{rate}. They are saved in the project.")
+            st._dim(f"About {sum(v.taken(d['every'], d['start'], d['end']) for v in videos):,} photos from "
+                    f"{some}{rate}. They are saved in the project.")
         else:
             how = ("as the camera moves on, at most 4 a second" if around == len(videos) else "about 2 to 8 a second")
-            st._dim(f"Photos are taken from {some}, {how}: some {low:,} to {high:,}. They are saved in the project.")
+            st._dim(f"Photos are taken from {some}, {how}. They are saved in the project.")
 
     def _video_preview(self, st, d: dict, video, path: str) -> None:
         """A frame of the video, to play and seek, and the part of it to use."""
@@ -913,7 +916,7 @@ class StudioPanels:
         if d["playing"]:
             d["time"] = min(stop, d["time"] + imgui.get_io().delta_time)
             d["playing"] = d["time"] < stop
-        preview.show(d["time"])
+        preview.show(min(d["time"], length - 1.0 / video.fps) if length else d["time"])  # At most its last frame.
         if preview.pixels is not None and preview.pixels is not d.get("shown"):
             import slangpy as spy
             self._close_preview({"texture": d["texture"]})
@@ -949,19 +952,19 @@ class StudioPanels:
         imgui.get_window_draw_list().add_rect_filled(imgui.ImVec2(a, top.y - 3 * sc), imgui.ImVec2(b, top.y),
                                                      _u32(*ACCENT))
         third = (imgui.get_content_region_avail().x - 2 * imgui.get_style().item_spacing.x) / 3
-        if st._button(_label(ICON.BACKWARD_STEP, "Start here"), width=third):
-            d["start"] = d["time"]
+        shown = preview.at  # The time of the frame on screen: once it is the slider's.
+        ready = abs(shown - d["time"]) < 1.5 / video.fps
+        if st._button(_label(ICON.BACKWARD_STEP, "Start here"), enabled=ready, width=third):
+            d["start"] = shown
             d["end"] = d["end"] if d["end"] > d["start"] else 0.0
         self._tip("Use the video from the frame shown on")
         imgui.same_line()
-        if st._button(_label(ICON.FORWARD_STEP, "End here"), enabled=d["time"] > d["start"], width=third):
-            d["end"] = d["time"]
+        if st._button(_label(ICON.FORWARD_STEP, "End here"), enabled=ready and shown > d["start"], width=third):
+            d["end"] = shown + 0.5 / video.fps  # Half a frame on: this frame is used, the next is not.
         self._tip("Use the video up to the frame shown")
         imgui.same_line()
         if st._button("Whole video", enabled=bool(d["start"] or d["end"]), width=third):
             d["start"] = d["end"] = 0.0
-        if d["start"] or d["end"]:
-            st._dim(f"Uses {_minutes(d['start'])} to {_minutes(stop)} of {_minutes(length)}.")
 
     def _dialog_new(self, st, d: dict) -> bool:
         from imgui_bundle import imgui

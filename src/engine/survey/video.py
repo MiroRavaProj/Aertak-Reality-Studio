@@ -85,22 +85,17 @@ class Video:
         first = int(start * rate + 1e-6)
         return first, max(first + 1, math.ceil((start + self.length(start, end)) * rate - 1e-6))
 
-    def taken(self, every: int = 0, start: float = 0.0, end: float = 0.0) -> tuple[int, int]:
-        """About the fewest and the most photos from ``start`` to ``end``: one every ``every`` frames (1: all), or
-        following the camera (0)."""
-        if every:
-            first, last = self.stretches(self.fps / every, start, end)
-            return last - first, last - first
-        seconds = self.length(start, end)
-        least = LEAST_360 if self.panorama else LEAST
-        return max(1, math.ceil(seconds * least - 1e-6)), max(1, math.ceil(seconds * self.most - 1e-6))
+    def taken(self, every: int, start: float = 0.0, end: float = 0.0) -> int:
+        """How many photos from ``start`` to ``end``, one every ``every`` frames."""
+        first, last = self.stretches(self.fps / every, start, end)
+        return last - first
 
 
 def check_rate(rate: float, every: int = 0, start: float = 0.0, end: float = 0.0) -> None:
     if rate != AUTO and not MIN_RATE <= rate <= MAX_RATE:
         raise ValueError(f"photos per second of video: from {MIN_RATE:g} to {MAX_RATE:g}, or 0 to follow the camera")
-    if every < 0 or every != int(every):
-        raise ValueError("one photo every so many frames of video: a whole number, 1 for all, or 0 to not")
+    if every < 0:
+        raise ValueError("one photo every so many frames of video: 1 for all, or 0 to not")
     if start < 0 or end < 0 or (end and end <= start):
         raise ValueError("the part of the video: its end must come after its start (0: the end of the video)")
 
@@ -378,8 +373,8 @@ def _count(folder: Path) -> int:
 def main() -> None:
     sys.stderr.reconfigure(encoding="utf-8")  # As the log is read, whatever the computer's language.
     try:
-        extract(Path(sys.argv[1]), Path(sys.argv[2]), float(sys.argv[3]), *(int(a) for a in sys.argv[4:5]),
-                *(float(a) for a in sys.argv[5:7]))
+        extract(Path(sys.argv[1]), Path(sys.argv[2]), float(sys.argv[3]), int(sys.argv[4]), float(sys.argv[5]),
+                float(sys.argv[6]))
     except ValueError as error:
         sys.exit(str(error))  # Written to be read, without where in the program it was.
 

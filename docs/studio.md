@@ -63,7 +63,7 @@ stretches, and the sharpest frame of each becomes a photo.
   that part of it. **Whole video** uses all of it again.
 - **Let Aertak choose** takes about 2 photos a second where the camera is slow, up to 8 where it moves or turns
   fast, so that each still shows much of what the one before did. **One every N frames** takes the sharpest of each
-  run of N frames, and **All frames** every frame. The dialog says about how many photos that gives.
+  run of N frames; 1 takes every frame. The dialog says about how many photos that gives.
 - If parts of a walk are left out of the alignment, film it again more slowly, or take more photos.
 - The photos are saved in the project, also with **Leave the photos where they are**. The video is only read.
 - A folder of videos adds them all, each with a lens of its own. In a folder that also holds photos the videos are
