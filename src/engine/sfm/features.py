@@ -29,15 +29,16 @@ SIGMA0 = 1.6
 MIN_OCTAVE_SIZE = 16
 CAPACITY = 1 << 18
 HISTOGRAM = 16 * 16
+SHARED_KEYPOINTS = 4  # Described by a group of 64 threads, 16 each.
 FINE_BINS = 1024  # The shader's bins of log2 of a keypoint's scale.
 RAW = 1 << 14  # Descriptors there is room for before a photo with more needs more.
 _ARGS = _USAGE | spy.BufferUsage.indirect_argument
 
 
 class SiftKernels(ComputePass):
-    KERNELS = {name: (_SHADER, name) for name in ("upsample", "blur", "downsample", "detect", "launchOrient",
-                                                     "orient", "cut", "choose", "launchDescribe", "describe",
-                                                     "reorder")}
+    KERNELS = {name: (_SHADER, name) for name in ("upsample", "blur", "downsample", "detect",
+                                                     "launchOrient", "orient", "cut", "choose", "launchDescribe",
+                                                     "describeCooperative", "reorder")}
 
 
 @dataclass
@@ -149,15 +150,18 @@ class Sift:
                                             cuts=b["cuts"].storage, exact=int(o.exact), oriented_capacity=2 * CAPACITY)
             self.commands.dispatch(k.launchDescribe, "sfm_sift", thread_count=[1, 1, 1],
                                    counters=b["counters"].storage, args=self.args.storage, capacity=room)
-            self.commands.dispatch_indirect(k.describe, "sfm_sift", self.args, 24, **self._describing(pyramid, room))
+            self.commands.dispatch_indirect(k.describeCooperative, "sfm_sift", self.args, 24,
+                                            **self._describing(pyramid, room))
         self._wait()
         count = int(b["counters"].read(np.uint32, 4)[2])
         if not count:
             return Features(np.zeros((0, 6), np.float32), None)
         if count > room:  # More than there was room for: all of them again, with room for them.
             b["raw"].ensure(32 * count)
+            groups = -(-count // SHARED_KEYPOINTS)
             with self.commands.recording("sfm_sift"):
-                self.commands.dispatch(k.describe, "sfm_sift", thread_count=[count, 1, 1],
+                self.commands.dispatch(k.describeCooperative, "sfm_sift",
+                                       thread_count=[64 * min(groups, 65535), -(-groups // 65535), 1],
                                        **self._describing(pyramid, count))
             self._wait()
         placed = b["placed"].read(np.float32, 4 * count).reshape(count, 4)

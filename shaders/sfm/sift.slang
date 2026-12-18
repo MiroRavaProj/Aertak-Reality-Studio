@@ -367,12 +367,16 @@ void cut(StructuredBuffer<uint> counters, StructuredBuffer<uint> histogram, Stru
     groupsOf(args, 3u, (min(counters[1], oriented_capacity) + 127u) / 128u);
 }
 
-// After choose: describe's dispatch, one thread a chosen keypoint up to capacity (args 6..8).
+// After choose: describeCooperative's dispatch, a group per SHARED_KEYPOINTS chosen keypoints up to
+// capacity, rows of 65535 groups (args 6..8).
 [shader("compute")]
 [numthreads(1, 1, 1)]
 void launchDescribe(StructuredBuffer<uint> counters, RWStructuredBuffer<uint> args, uniform uint capacity)
 {
-    groupsOf(args, 6u, (min(counters[2], capacity) + 63u) / 64u);
+    uint groups = (min(counters[2], capacity) + 3u) / 4u;
+    args[6] = min(groups, 65535u);
+    args[7] = max((groups + 65534u) / 65535u, 1u);
+    args[8] = 1u;
 }
 
 // The oriented keypoints from cuts[0] up (fine bins when exact, else levels), in any order, with
@@ -412,7 +416,8 @@ void reorder(uint3 tid: SV_DispatchThreadID, StructuredBuffer<uint> descriptors,
 
 // --- descriptors --------------------------------------------------------------------------------
 
-// The descriptor of each chosen oriented keypoint: gradients within
+// The descriptor of each chosen oriented keypoint, one thread each: the reference that
+// describeCooperative, which the extraction runs, is tested against. Gradients within
 // sqrt(2) * 3 sigma * (4 + 1) / 2, Gaussian weighted (half the window), spread trilinearly into
 // 4 x 4 cells of 8 directions; normalised, clamped at 0.2 and normalised again (VLFeat), then
 // COLMAP's L1-root and bytes (min(255, round(512 v))), four to a uint.
@@ -494,6 +499,120 @@ void describe(uint3 tid: SV_DispatchThreadID, StructuredBuffer<float> pyramid, S
         for (uint j = 0; j < 4; j++)
         {
             float v = sqrt(hist[word * 4 + j] / l1);
+            packed |= uint(min(255.0, round(512.0 * v))) << (8 * j);
+        }
+        descriptors[slot * 32 + word] = packed;
+    }
+}
+
+// describe's descriptors, 16 threads a keypoint: thread c owns cell (c % 4, c / 4) of the 4 x 4 grid
+// and its 8 directions. It walks, in describe's order, only the samples whose trilinear spread can
+// reach its cell (the pixels around the cell's 2 x 2 bins, turned with the keypoint), and adds their
+// share of it as describe does; the others add nothing to its cell. Every bin is the same sum in the
+// same order. One thread then normalises the 128 bins with describe's code, in place: recomputed by
+// each thread instead, the GPU's compiler rounds some differently, and a byte in a million moves by
+// one. The bytes are describe's (tests/test_sift_parity.py).
+static const uint SHARED_KEYPOINTS = 4;  // A group of 64 threads.
+groupshared float _hist[SHARED_KEYPOINTS][NBP * NBP * NBO];
+groupshared float _l1[SHARED_KEYPOINTS];
+
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void describeCooperative(uint3 gid: SV_GroupID, uint3 lid: SV_GroupThreadID, StructuredBuffer<float> pyramid,
+                         StructuredBuffer<float4> keypoints, StructuredBuffer<uint> levels,
+                         StructuredBuffer<uint4> octaves, StructuredBuffer<float2> oriented,
+                         StructuredBuffer<uint> chosen, RWStructuredBuffer<uint> descriptors,
+                         StructuredBuffer<uint> counters, uniform uint capacity)
+{
+    uint local = lid.x / 16, c = lid.x % 16;
+    uint slot = (gid.y * 65535u + gid.x) * SHARED_KEYPOINTS + local;
+    bool active = slot < min(counters[2], capacity);
+    float h[NBO];
+    for (uint t = 0; t < NBO; t++) h[t] = 0.0;
+    if (active)
+    {
+        float2 o = oriented[chosen[slot]];
+        uint i = asuint(o.x);
+        float4 kp = keypoints[i];
+        float angle = o.y;
+        Level level = levelOf(pyramid, octaves[levels[i] >> 4], kp.z);
+        float sbp = MAGNIF * kp.z;
+        int radius = int(floor(sqrt(2.0) * sbp * float(NBP + 1) * 0.5 + 0.5));
+        int xi = int(round(kp.x)), yi = int(round(kp.y));
+        float ct = cos(angle), st = sin(angle);
+        float wsigma = float(NBP) * 0.5;
+        int ownX = int(c % NBP), ownY = int(c / NBP);
+        // The cell's reach in the turned frame: bx in [ownX - 1, ownX + 1], bx = nx + NBP / 2 - 0.5.
+        float nx0 = float(ownX) - 1.0 - float(NBP) * 0.5 + 0.5, nx1 = nx0 + 2.0;
+        float ny0 = float(ownY) - 1.0 - float(NBP) * 0.5 + 0.5, ny1 = ny0 + 2.0;
+        float lo_x = 1e30, hi_x = -1e30, lo_y = 1e30, hi_y = -1e30;
+        for (uint corner = 0; corner < 4; corner++)
+        {
+            float nx = (corner & 1u) != 0u ? nx1 : nx0, ny = (corner & 2u) != 0u ? ny1 : ny0;
+            float rx = sbp * (ct * nx - st * ny), ry = sbp * (st * nx + ct * ny);
+            lo_x = min(lo_x, rx); hi_x = max(hi_x, rx);
+            lo_y = min(lo_y, ry); hi_y = max(hi_y, ry);
+        }
+        int dx0 = max(-radius, int(floor(lo_x + kp.x)) - xi - 1), dx1 = min(radius, int(ceil(hi_x + kp.x)) - xi + 1);
+        int dy0 = max(-radius, int(floor(lo_y + kp.y)) - yi - 1), dy1 = min(radius, int(ceil(hi_y + kp.y)) - yi + 1);
+        for (int dy = dy0; dy <= dy1; dy++)
+            for (int dx = dx0; dx <= dx1; dx++)
+            {
+                float rx = float(xi + dx) - kp.x, ry = float(yi + dy) - kp.y;
+                float nx = (ct * rx + st * ry) / sbp, ny = (-st * rx + ct * ry) / sbp;
+                if (abs(nx) >= float(NBP) * 0.5 + 0.5 || abs(ny) >= float(NBP) * 0.5 + 0.5) continue;
+                float bx = nx + float(NBP) * 0.5 - 0.5, by = ny + float(NBP) * 0.5 - 0.5;
+                int x0 = int(floor(bx)), y0 = int(floor(by));
+                if (ownX < x0 || ownX > x0 + 1 || ownY < y0 || ownY > y0 + 1) continue;
+                float2 g = level.gradient(xi + dx, yi + dy);
+                if (g.x == 0.0) continue;
+                float theta = angle - g.y;  // Angles counter-clockwise with y up, as SiftGPU's.
+                theta = theta - 2.0 * PI * floor(theta / (2.0 * PI));
+                float nt = float(NBO) * theta / (2.0 * PI);
+                float wt = exp(-(nx * nx + ny * ny) / (2.0 * wsigma * wsigma)) * g.x;
+                int t0 = int(floor(nt));
+                float fx = bx - float(x0), fy = by - float(y0), ft = nt - float(t0);
+                float wx = ownX == x0 ? 1.0 - fx : fx;
+                float wy = ownY == y0 ? 1.0 - fy : fy;
+                for (int it = 0; it < 2; it++)
+                {
+                    int ctb = (t0 + it) % int(NBO);
+                    float wtt = it == 0 ? 1.0 - ft : ft;
+                    h[uint(ctb)] += wt * wx * wy * wtt;
+                }
+            }
+    }
+    for (uint t = 0; t < NBO; t++) _hist[local][c * NBO + t] = h[t];
+    GroupMemoryBarrierWithGroupSync();
+    if (active && c == 0)  // describe's normalisation, step by step, in place.
+    {
+        float norm = 0.0;
+        for (uint b = 0; b < NBP * NBP * NBO; b++) norm += _hist[local][b] * _hist[local][b];
+        norm = sqrt(max(norm, 1e-20));
+        float norm2 = 0.0;
+        for (uint b = 0; b < NBP * NBP * NBO; b++)
+        {
+            _hist[local][b] = min(_hist[local][b] / norm, 0.2);
+            norm2 += _hist[local][b] * _hist[local][b];
+        }
+        norm2 = sqrt(max(norm2, 1e-20));
+        float l1 = 0.0;
+        for (uint b = 0; b < NBP * NBP * NBO; b++)
+        {
+            _hist[local][b] /= norm2;
+            l1 += _hist[local][b];
+        }
+        _l1[local] = max(l1, 1e-20);
+    }
+    GroupMemoryBarrierWithGroupSync();
+    if (!active) return;
+    float l1 = _l1[local];
+    for (uint word = 2 * c; word < 2 * c + 2; word++)
+    {
+        uint packed = 0;
+        for (uint j = 0; j < 4; j++)
+        {
+            float v = sqrt(_hist[local][word * 4 + j] / l1);
             packed |= uint(min(255.0, round(512.0 * v))) << (8 * j);
         }
         descriptors[slot * 32 + word] = packed;
