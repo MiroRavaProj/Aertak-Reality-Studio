@@ -267,7 +267,8 @@ def test_videos_dropped_on_studio_open_the_dialog(tmp_path):
     one, two = str(clip(tmp_path / "a.mp4", 0.5)), str(clip(tmp_path / "b.mp4", 0.5))
     asked = []
     link = SimpleNamespace(page=EXPLORER, ui=SimpleNamespace(ask_new=lambda p: asked.append(("new", p)),
-                                                             ask_add=lambda p: asked.append(("add", p))))
+                                                             ask_add=lambda p: asked.append(("add", p)),
+                                                             take_dropped=lambda p: False))
     assert StudioLink.dropped(link, [one])
     link.page = PROJECT
     assert StudioLink.dropped(link, [one, two])
@@ -275,6 +276,8 @@ def test_videos_dropped_on_studio_open_the_dialog(tmp_path):
     assert not StudioLink.dropped(link, [str(tmp_path)])
     assert StudioLink.dropped(link, [one]) and link.page == EXPLORER
     assert asked == [("new", [one]), ("add", [one, two]), ("new", [one])]
+    link.ui.take_dropped = lambda p: asked.append(("taken", p)) or True  # A window for photos is open.
+    assert StudioLink.dropped(link, [two]) and asked[-1] == ("taken", [two])
 
 
 def test_a_folder_without_photos_does_not_lose_the_others(lib, tmp_path):

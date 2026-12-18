@@ -726,7 +726,8 @@ class StudioPanels:
         if not imgui.is_popup_open(name):
             if d.get("opened"):
                 self._close_preview(d)
-                self._dialog = None
+                if self._dialog is d:  # Not one asked for meanwhile, as after a new project.
+                    self._dialog = None
                 return
             imgui.open_popup(name)
             d["opened"] = True
@@ -739,7 +740,8 @@ class StudioPanels:
             if getattr(self, f"_dialog_{d['kind']}")(st, d) or imgui.is_key_pressed(imgui.Key.escape):
                 imgui.close_current_popup()
                 self._close_preview(d)
-                self._dialog = None
+                if self._dialog is d:
+                    self._dialog = None
             imgui.end_popup()
 
     def _dialog_live(self, st, _d: dict) -> bool:
@@ -779,8 +781,33 @@ class StudioPanels:
             closing = True
         return closing
 
+    def take_dropped(self, paths: list[str]) -> bool:
+        """Add dropped files to the open window for photos; False when there is none."""
+        d = self._dialog
+        if not d or d["kind"] not in ("new", "add"):
+            return False
+        there = set(d["photos"])
+        d["photos"].extend(f for f in _whole(paths) if f not in there)
+        return True
+
+    def _drop_here(self, st) -> None:
+        """Where to drop photos and videos, while there are none yet."""
+        from imgui_bundle import imgui
+        sc = st.scale
+        top, wide, high = imgui.get_cursor_screen_pos(), imgui.get_content_region_avail().x, 96 * sc
+        draw = imgui.get_window_draw_list()
+        draw.add_rect(top, imgui.ImVec2(top.x + wide, top.y + high), _u32(*BORDER), 8 * sc, 1.5 * sc)
+        for k, (line, color) in enumerate(((_label(ICON.IMAGES, "Drop photos or videos here"), TEXT),
+                                           ("or choose them below: folders, photos or videos", TEXT_DIM))):
+            size = imgui.calc_text_size(line)
+            draw.add_text(imgui.ImVec2(top.x + (wide - size.x) / 2, top.y + high / 2 + (k - 1) * size.y * 1.3),
+                          _u32(*color), line)
+        imgui.dummy(imgui.ImVec2(wide, high))
+
     def _photo_list(self, st, d: dict) -> None:
         from imgui_bundle import imgui
+        if not d["photos"]:
+            self._drop_here(st)
         if d.get("grouped") != d["photos"]:  # There may be thousands.
             d["grouped"], d["groups"] = list(d["photos"]), chosen(d["photos"])
         groups = d["groups"]
@@ -948,8 +975,11 @@ class StudioPanels:
         if st._button(_label(ICON.FOLDER_OPEN, "Choose the folder...")):
             self.link.pick_folders("Where to save the project",
                                    lambda p: d.__setitem__("folder", p[0]), False, d["folder"])
-        st._dim("Photos or videos (you can add them later)")
-        self._photo_list(st, d)
+        if d["photos"]:  # Dropped on the explorer: made in one step.
+            st._dim("Photos or videos")
+            self._photo_list(st, d)
+        else:
+            st._dim("Next, add its photos or videos.")
         if d["name"].strip() and d["folder"]:
             st._dim(f"Makes the folder {Path(d['folder']) / d['name'].strip()}")
         return self._yes_no(st, "Make the project", bool(d["name"].strip() and d["folder"]),

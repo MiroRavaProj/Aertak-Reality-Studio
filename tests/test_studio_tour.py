@@ -178,6 +178,37 @@ def test_the_installer_leaves_out_the_documentation_site(monkeypatch):
     assert not {"mkdocs.yml", "docs/CNAME", "docs/index.md"} & set(shipped)
 
 
+def test_a_new_project_asks_for_its_photos_at_once(context, monkeypatch, tmp_path):
+    from aertak.studio.link import StudioLink
+    window = Window(monkeypatch)
+    said = []
+    real = window.st._dim
+    window.st._dim = lambda text, **how: (said.append(text), real(text, **how))[1]
+    window.link.project = None
+    window.ui.ask_new([])
+    dialog = window.ui._dialog
+    window.frames()
+    assert "Next, add its photos or videos." in said and "Photos or videos" not in said
+    assert window.ui.take_dropped([str(tmp_path)]) and dialog["photos"] == [str(tmp_path)]
+    window.frames()
+    assert "Photos or videos" in said
+
+    posted, opened = [], []
+    client = SimpleNamespace(get=lambda path: {}, post=lambda path, **what: (
+        posted.append(path), {"id": "p1", "chunks": [{"id": "chunk-1"}]})[1])
+    link = SimpleNamespace(ask=lambda what: what(client), open_project=opened.append, ui=window.ui)
+    StudioLink.create(link, "House", str(tmp_path), [])
+    made = window.ui._dialog
+    assert posted == ["/projects"] and opened == ["p1"]
+    assert (made["kind"], made["chunk"], made["photos"]) == ("add", "chunk-1", [])
+    window.frames()  # The first window closes after its button: the new one stays.
+    assert window.ui._dialog is made
+    StudioLink.create(link, "Barn", str(tmp_path), [str(tmp_path)])
+    assert posted[-1] == "/projects/p1/chunks/chunk-1/folders" and window.ui._dialog is made
+    window.escape()
+    assert window.ui._dialog is None and not window.ui.take_dropped([str(tmp_path)])
+
+
 def test_the_dialog_says_how_many_photos_a_video_gives(context, monkeypatch, tmp_path):
     from aertak.studio import preview
     from engine.survey.video import Video

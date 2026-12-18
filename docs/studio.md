@@ -19,8 +19,12 @@ at the right of the menu bar.
 
 Only one Aertak window opens: starting it again brings the open one to the front.
 
-In Studio, **New project** asks where to save it and for the photos: whole folders, a group of photos, or videos. Dropping
-either on the window does the same.
+In Studio, **New project** asks where to save it, then for the photos: drop them on the window, or choose whole
+folders, a group of photos, or videos. It lists what was added before you press **Add**. Dropping photos or videos on
+the projects page makes a project of them at once.
+
+<img src="images/studio-add.jpg" alt="Add photos or videos, on a new project" width="420">
+
 Choose a preset and press **Start**. Work goes on if you close the window; open it again to see it.
 
 | Preset | Makes |
