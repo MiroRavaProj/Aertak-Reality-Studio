@@ -4,7 +4,11 @@ Each release's section here is the top of its release page on GitHub.
 
 ## Unreleased
 
+**New**
 - The Mac app updates itself when only the program's code changed: a download of a few MB instead of the whole app, kept in `~/.aertak` beside the app, which stays as it was signed.
+
+**Fixed**
+- With "Show the model while it trains" on, a training no longer stops when too little memory is free for a preview of the model, as happened on a Mac (#34): that preview is skipped and the next one tried. A preview now reads only the splats there are, not the room for all the splats the training may make.
 
 ## 0.5.1
 
