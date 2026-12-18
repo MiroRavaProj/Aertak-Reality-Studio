@@ -63,16 +63,48 @@ RESIDENT = 2 << 30  # Bytes of descriptors kept on the GPU (about 1,800 photos a
 BLOCK = 4096  # Pairs matched at once.
 
 
-def camera_prior(path: Path, width: int, height: int) -> tuple[np.ndarray, bool]:
-    """COLMAP's OPENCV parameters of a photo and whether its focal length came from EXIF."""
-    focal = 0.0
+FOCAL_BAND = (0.1, 100.0)  # A focal length from EXIF outside so many times the long side is not believed.
+_UNIT_MM = {2: 25.4, 3: 10.0, 4: 1.0, 5: 0.001}  # FocalPlaneResolutionUnit: inch, cm, mm, micrometre.
+FOCAL_SOURCES = {"35mm": "from the 35 mm value", "focal plane": "from the focal length and focal plane resolution",
+                 "guess": "guessed"}
+
+
+def exif_focal(path: Path, width: int, height: int) -> tuple[float, str]:
+    """A photo's focal length in pixels from its EXIF and how it was found: by the 35 mm equivalent
+    over the 43.27 mm diagonal ("35mm"), else FocalLength x FocalPlaneXResolution, rescaled when the
+    file was resized ("focal plane"); (0, "guess") when neither gives one within FOCAL_BAND."""
     try:
         with Image.open(path) as im:
-            f35 = im.getexif().get_ifd(0x8769).get(41989)
-        if f35:
-            focal = float(f35) * float(np.hypot(width, height)) / FULL_FRAME_DIAGONAL
+            sub = im.getexif().get_ifd(0x8769)
     except (OSError, ValueError, TypeError):
+        return 0.0, "guess"
+    longest = max(width, height)
+
+    def believed(focal: float) -> bool:
+        return FOCAL_BAND[0] * longest <= focal <= FOCAL_BAND[1] * longest
+
+    try:
+        focal = float(sub.get(41989) or 0) * float(np.hypot(width, height)) / FULL_FRAME_DIAGONAL
+        if believed(focal):
+            return focal, "35mm"
+    except (ValueError, TypeError, ZeroDivisionError):
         pass
+    try:
+        mm, resolution = float(sub.get(37386) or 0), float(sub.get(41486) or 0)
+        unit = _UNIT_MM.get(int(sub.get(41488) or 2))
+        original = float(sub.get(40962) or 0)
+        if unit is not None:
+            focal = mm * resolution / unit * (width / original if original > 0 else 1.0)
+            if believed(focal):
+                return focal, "focal plane"
+    except (ValueError, TypeError, ZeroDivisionError):
+        pass
+    return 0.0, "guess"
+
+
+def camera_prior(path: Path, width: int, height: int) -> tuple[np.ndarray, bool]:
+    """COLMAP's OPENCV parameters of a photo and whether its focal length came from EXIF."""
+    focal = exif_focal(path, width, height)[0]
     prior = focal > 0
     if not prior:
         focal = DEFAULT_FOCAL * max(width, height)
@@ -93,12 +125,13 @@ class Correspondences:
                  stopped: Callable[[], bool] = lambda: False,
                  sky: Callable[[str], np.ndarray | None] = lambda name: None,
                  panoramas: set[str] | frozenset[str] = frozenset(), hide_below: float = 0.0,
-                 quality: AlignQuality = QUALITY[DEFAULT_QUALITY]) -> None:
+                 quality: AlignQuality = QUALITY[DEFAULT_QUALITY], log: Callable[[str], None] = lambda line: None) -> None:
         """``panoramas``: the photos whose working copy is a sheet; ``sky`` gives six masks for them.
         ``hide_below``: no features within so many degrees of straight down in them. ``quality``: the
-        size the features of the other photos are found at, and how many."""
+        size the features of the other photos are found at, and how many. ``log``: where each new
+        camera's focal length and its source are told."""
         self.gpu, self.database, self.images = gpu, Path(database), Path(images)
-        self.progress, self.stopped, self.sky = progress, stopped, sky
+        self.progress, self.stopped, self.sky, self.log = progress, stopped, sky, log
         self.panoramas, self.hide_below = panoramas, float(hide_below)
         self.quality, self.feature_size = quality, int(quality.size)
         self.sift = Sift(gpu.commands, gpu.kernels, quality.sift())
@@ -137,6 +170,10 @@ class Correspondences:
                     whole = name in self.panoramas
                     params, prior = ((cube.camera_params(h // cube.ROWS), True) if whole
                                      else camera_prior(self.images / name, w, h))
+                    if not whole:
+                        source = exif_focal(self.images / name, w, h)[1]
+                        self.log(f"camera {' '.join(key.split('|')[1:2]) or 'without a name'} {w}x{h}: "
+                                 f"focal {params[0]:,.0f} px {FOCAL_SOURCES[source]}")
                     camera_of[key] = db.add_camera(w, h, params, prior, cube.CUBE if whole else OPENCV)
                 ids[name] = db.add_image(name, camera_of[key], positions.get(name))
             recorded = {c for (c,) in db.db.execute("select camera_id from aertak_extraction")}

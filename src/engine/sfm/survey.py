@@ -18,6 +18,7 @@ and lenses, then in overlapping spatial chunks on many more tracks; every chunk 
 onto the whole by the photos they share, so nothing drifts between chunks."""
 from __future__ import annotations
 
+import math
 import sqlite3
 import time
 from pathlib import Path
@@ -25,6 +26,7 @@ from types import SimpleNamespace
 from typing import Callable, Protocol
 
 import numpy as np
+from PIL import Image
 
 from engine.sfm import cube
 
@@ -123,6 +125,10 @@ class Survey:
         self.pairs = [(i, j, np.stack([new[i][m[:, 0]], new[j][m[:, 1]]], 1)) for i, j, m in self.pairs]
         self.kp = [k[u] for k, u in zip(self.kp, used)]
         self.faces = [None if f is None else f[u] for f, u in zip(self.faces, used)]
+        self.known = np.array([bool(cams[c][3]) and not cams[c][4] for c in ids])  # Focal lengths from EXIF.
+        self.exif = self.params[:, 0].copy()
+        self.found: dict[int, float] = {}  # Focal lengths found by focal.estimate.
+        self.camera_ids = ids
         self.focals = self._find_focals(np.array([bool(cams[c][3]) for c in ids]))
         self._tracks()
 
@@ -137,13 +143,37 @@ class Survey:
             out.append((float(self.params[c, 0] * self.pixel[c]), None if f is None else f * self.pixel[c]))
             if f is not None:
                 self.params[c, :2] = f
+                self.found[int(c)] = float(f)
         return out
+
+    def focal_priors(self) -> dict[int, tuple[float, float]]:
+        """camera -> (f0, sigma): the soft priors of a set without GPS. A focal length from EXIF is
+        within a few percent of the lens's; one that focal.estimate found from the matches, less so."""
+        priors = {int(c): (float(self.exif[c]), EXIF_SIGMA) for c in np.flatnonzero(self.known)}
+        priors.update({c: (f, FOUND_SIGMA) for c, f in self.found.items()})
+        return priors
 
     def stored(self, params: np.ndarray, cameras: np.ndarray) -> np.ndarray:
         """``params`` of ``cameras`` in stored pixels."""
         out = np.array(params, np.float64)
         out[:, :4] *= self.pixel[cameras][:, None]
         return out
+
+    def camera_name(self, camera: int, images: Path | None = None) -> str:
+        """Maker and model from the EXIF of its first photo, and size."""
+        first = np.flatnonzero(self.cameras == camera)[0]
+        h, w = self.stored_sizes[first]
+        name = f"camera {self.camera_ids[camera]}"
+        if images is not None:
+            try:
+                with Image.open(images / self.names[first]) as im:
+                    exif = im.getexif()
+                maker, model = (str(exif.get(tag) or "").replace("\0", "").strip() for tag in (271, 272))
+                if model:
+                    name = model if not maker or model.lower().startswith(maker.lower()) else f"{maker} {model}"
+            except (OSError, ValueError):
+                pass
+        return f"{name} {w}x{h}"
 
     def bearings(self, photo: int) -> np.ndarray:
         """Directions (n, 3) of a photo's keypoints in its own frame, of no particular length."""
@@ -282,6 +312,15 @@ def colours(sv: Survey, keypoints: np.ndarray, root: Path) -> np.ndarray:
     return out
 
 
+EXIF_SIGMA = 0.05  # Of ln f: the data moves an EXIF focal a few percent; 28 % costs as 50 one-pixel residuals.
+FOUND_SIGMA = 0.15  # A focal length found from the same matches.
+HELD_SIGMA = 1e-3  # A focal held at its EXIF value.
+FOCAL_WARN, FOCAL_CHECK = 0.10, 0.20  # Changes from EXIF told in the log, and checked by holding it.
+HELD_ERROR = 1.1  # The held run is kept unless its error is more than so many times the free one's.
+FOCAL_STARTS = {"35mm": "from the EXIF 35 mm value", "focal plane": "from the EXIF focal plane resolution",
+                "exif": "from EXIF", "matches": "from the matches", "guess": "from a guess of 1.2 times the long side"}
+
+
 class Adjuster(Protocol):
     """One backend of the adjustment (Keystone's torch or the engine's Slang)."""
 
@@ -293,9 +332,11 @@ class Adjuster(Protocol):
     def photos(self) -> int:
         """How many photos one adjustment can hold at full accuracy."""
 
-    def adjust(self, sv: Survey, photos, rot, pos, params, stages, share: float, lens: bool = True):
+    def adjust(self, sv: Survey, photos, rot, pos, params, stages, share: float, lens: bool = True,
+               priors: dict[int, tuple[float, float]] | None = None):
         """(rotations, centres, params, used cameras, observations per photo, error px) after the
-        refinement ``stages`` (options, refine the lens centre)."""
+        refinement ``stages`` (options, refine the lens centre); ``priors``: camera -> (f0, sigma),
+        soft priors on focal lengths."""
 
     def dense_points(self, sv: Survey, photos, rot, pos, params, cams):
         """(points, one keypoint of each, mean error, observations) of every track."""
@@ -316,13 +357,44 @@ def run_group(sv: Survey, photos: np.ndarray, gpu: Adjuster, job: dict,
     free = f" ({gpu.free_gb:.1f} GB of GPU memory free)" if gpu.free_gb > 0 else ""
     say(f"adjusting {len(photos):,} photos together on {share * 100:.0f}% of the feature tracks{free}")
     t = time.time()
-    try:
-        r, p, k, used, seen, err = gpu.adjust(sv, photos, rot, pos, sv.params, [(ROUGH, False), (WHOLE, centre)], share)
-    except RuntimeError as error:
-        if not centre or isinstance(error, (NotImplementedError, Stopped)):
-            raise
-        say(f"adjusting again with a simpler lens model ({error})")
-        r, p, k, used, seen, err = gpu.adjust(sv, photos, rot, pos, sv.params, [(ROUGH, False), (WHOLE, False)], share)
+    gps = not job.get("focal_prior", False)
+    priors = {} if gps else sv.focal_priors()
+    if priors:
+        say(f"focal lengths held softly to their EXIF values, as the photos have no GPS "
+            f"({len(priors)} camera{'s' if len(priors) > 1 else ''})")
+
+    def adjusted(priors):
+        nonlocal centre
+        try:
+            return gpu.adjust(sv, photos, rot, pos, sv.params, [(ROUGH, False), (WHOLE, centre)], share,
+                              priors=priors)
+        except RuntimeError as error:
+            if not centre or isinstance(error, (NotImplementedError, Stopped)):
+                raise
+            say(f"adjusting again with a simpler lens model ({error})")
+            centre = False
+            return gpu.adjust(sv, photos, rot, pos, sv.params, [(ROUGH, False), (WHOLE, False)], share,
+                              priors=priors)
+
+    r, p, k, used, seen, err = adjusted(priors)
+    far = [c for c, change in focal_changes(sv, k, used).items() if abs(change) > FOCAL_CHECK]
+    if far and not gps:
+        names = ", ".join(sv.camera_name(c, Path(job["images"])) for c in far)
+        say(f"the focal length of {names} moved more than {FOCAL_CHECK:.0%} from EXIF: adjusting again with it "
+            "held there")
+        try:
+            held = gpu.adjust(sv, photos, rot, pos, sv.params, [(ROUGH, False), (WHOLE, centre)], share,
+                              priors={**priors, **{c: (float(sv.exif[c]), HELD_SIGMA) for c in far}})
+        except RuntimeError as error:
+            if isinstance(error, (NotImplementedError, Stopped)):
+                raise
+            held = (None,) * 5 + (math.inf,)
+            say(f"the photos do not align with it held ({error})")
+        if held[5] <= HELD_ERROR * err:
+            say(f"kept the EXIF focal length: {held[5]:.2f} px against {err:.2f} px with it free")
+            r, p, k, used, seen, err = held
+        else:
+            say(f"the EXIF focal length is not believed: {held[5]:.2f} px with it held against {err:.2f} px free")
     peak = f", {gpu.peak_gb():.1f} GB of GPU memory used" if gpu.peak_gb() > 0 else ""
     by = getattr(gpu, "solved_by", "")
     by = f", {by}" if by else ""
@@ -356,6 +428,39 @@ def run_group(sv: Survey, photos: np.ndarray, gpu: Adjuster, job: dict,
     rgb = colours(sv, at, Path(job["images"]))
     say(f"{len(xyz):,} points from {obs:,} observations, {err:.2f} px, {time.time() - t:.0f} s")
     sizes = np.array([sv.stored_sizes[np.flatnonzero(sv.cameras == c)[0]][::-1] for c in which])
+    report = focal_report(sv, full, which, Path(job["images"]))
+    for entry in report:
+        change = f" ({entry['change']:+.1%} from EXIF)" if entry["change"] is not None else ""
+        say(f"focal length of {entry['camera']}: {entry['found']:,.1f} px{change}, started "
+            f"{FOCAL_STARTS[entry['source']]}")
+        if entry["change"] is not None and abs(entry["change"]) > FOCAL_WARN:
+            say(f"warning: the focal length of {entry['camera']} moved {entry['change']:+.0%} from its EXIF value")
     return dict(names=np.array([sv.names[i] for i in photos]), rotations=rot[photos], centres=pos[photos],
                 camera=cams, params=sv.stored(full[which], which), cubes=sv.cubes[which], sizes=sizes, points=xyz,
-                colours=rgb, error=err)
+                colours=rgb, error=err, focal=report)
+
+
+def focal_changes(sv: Survey, params: np.ndarray, used: np.ndarray) -> dict[int, float]:
+    """camera -> f / f_exif - 1 of the ``used`` cameras with an EXIF focal length."""
+    return {int(c): float(f / sv.exif[c] - 1) for c, f in zip(used, params[:, 0]) if sv.known[c]}
+
+
+def focal_report(sv: Survey, params: np.ndarray, which: np.ndarray, images: Path | None = None) -> list[dict]:
+    """Each camera's focal length against where it started, in stored pixels: alignment.json's
+    "focal". ``source``: 35mm or focal plane (the EXIF rule), matches (focal.estimate) or guess."""
+    from engine.sfm.correspondences import exif_focal
+    out = []
+    for c in which:
+        if sv.cubes[c]:
+            continue
+        scale, found = float(sv.pixel[c]), float(params[c, 0])
+        exif = float(sv.exif[c]) * scale if sv.known[c] else None
+        source = "matches" if int(c) in sv.found else "guess"
+        if exif is not None:
+            w, h = sv.stored_sizes[np.flatnonzero(sv.cameras == c)[0]][::-1]
+            first = sv.names[np.flatnonzero(sv.cameras == c)[0]]
+            source = exif_focal(images / first, int(w), int(h))[1] if images is not None else "exif"
+        out.append(dict(camera=sv.camera_name(c, images), exif=None if exif is None else round(exif, 1),
+                        source=source, found=round(found * scale, 1),
+                        change=None if exif is None else round(found * scale / exif - 1, 4)))
+    return out

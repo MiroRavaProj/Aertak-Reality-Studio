@@ -205,7 +205,7 @@ class SurveyEngine(threading.Thread):
         found = Correspondences(gpu, self.database, self.images, progress=self._counted,
                                 stopped=self._cancel.is_set, sky=sky,
                                 panoramas={n for n in names if self.photos.photos[n].panorama},
-                                hide_below=self.opts.hide_below, quality=self.quality)
+                                hide_below=self.opts.hide_below, quality=self.quality, log=self.log)
         self.log(f"features: {self.quality.describe()} ({self.opts.align_quality})")
         self.log({"dp4a": "nearest neighbours on the GPU (DP4A)",
                   "bytes": "nearest neighbours on the GPU (bytes by hand: faster than DP4A here)",
@@ -442,7 +442,7 @@ class SurveyEngine(threading.Thread):
         centres = fit.apply(centres)
         rots = rots @ fit.rotation.T
         looks = centres[:, :2]
-        self._step("refining", lambda: self.adjuster.refine(got, rots, centres, looks, sparse))
+        self._step("refining", lambda: self.adjuster.refine(got, rots, centres, looks, sparse, gps=False))
         return self._step("placing", lambda: self._place(sparse))
 
     def _views(self, names: list[str], rotations: np.ndarray) -> np.ndarray:
@@ -555,7 +555,8 @@ class SurveyEngine(threading.Thread):
                 "points": len(model.points), "sites": self.sites, "pairs": self.pair_count,
                 "zrange": (lo - pad, hi + pad), "gsd": height / fx, "height": height,
                 "frame": self.frame.to_json(), "timings": self.timings,
-                "aligner": self.aligner, "quality": self.opts.align_quality}
+                "aligner": self.aligner, "quality": self.opts.align_quality,
+                "focal": getattr(self.adjuster, "focal", [])}
 
 
 class EngineProcess:
