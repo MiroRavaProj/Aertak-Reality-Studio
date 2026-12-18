@@ -80,14 +80,16 @@ def test_a_photo_with_more_than_there_is_room_for_gets_the_same_features(gpu, mo
 
 
 def test_the_bytes_read_back_are_those_kept_on_the_gpu(gpu, monkeypatch):
-    """One read after the wait gives the descriptors for the database; the GPU copy is for matching."""
+    """The host-readable copy gives the database the bytes the GPU keeps for matching."""
     image = _image(9)
     for raw in (features.RAW, 64):  # As usual, and with too little room: described again and read apart.
         monkeypatch.setattr(features, "RAW", raw)
         found = Sift(gpu.commands, gpu.kernels).extract(image)
-        assert found.host is not None and len(found.host) == len(found.keypoints) > 1000
+        assert found.pending is not None
+        host = found.read_descriptors()
+        assert len(host) == len(found.keypoints) > 1000
         on_gpu = found.descriptors.to_numpy().view(np.uint8)[:128 * len(found.keypoints)].reshape(-1, 128)
-        assert np.array_equal(found.host, on_gpu)
+        assert np.array_equal(host, on_gpu)
 
 
 @pytest.mark.parametrize("raw", [None, 64], ids=["room", "described-again"])
