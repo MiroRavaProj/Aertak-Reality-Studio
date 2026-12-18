@@ -158,7 +158,7 @@ class Georef:
 
     origin: tuple[float, float, float] = (0.0, 0.0, 0.0)
     crs: str = LOCAL
-    level: bool = False  # the scene is in an alignment's site frame, whose up is SiteFrame.UP
+    level: bool = False  # the scene is in an alignment's frame: up is +z (engine.survey.align.level)
 
     @property
     def georeferenced(self) -> bool:

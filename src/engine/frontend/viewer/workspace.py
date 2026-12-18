@@ -22,7 +22,6 @@ from engine.frontend.viewer import measure as M
 from engine.frontend.viewer.campath import PathEditor
 from engine.frontend.viewer.measure import MeasureSet, pick_surface
 from engine.frontend.viewer.tools import ClipBox, ClipGizmo, FlyTo, Handle, view_matrix
-from engine.survey.frame import SiteFrame
 
 PICK_BUDGET = 2_000_000
 HOVER_INTERVAL_S = 0.12
@@ -174,9 +173,9 @@ class Workspace:
 
 
     def vertical(self) -> np.ndarray:
-        """World "up": the alignment's (Z in a projected CRS), else the cameras' gravity estimate."""
+        """World "up": Z in a projected CRS or an alignment's frame, else the cameras' gravity estimate."""
         if is_projected(self.georef.crs) or self.georef.level:
-            return np.array(SiteFrame.UP)
+            return np.array([0.0, 0.0, 1.0])
         down = getattr(self.rig.cam, "world_down", None)
         if down is not None:
             return -np.asarray(down, dtype=np.float64)
@@ -190,7 +189,7 @@ class Workspace:
         if crs is not None:
             self.georef.crs = crs
         if is_projected(self.georef.crs) or self.georef.level:
-            self.rig.cam.set_world_down(-np.array(SiteFrame.UP))
+            self.rig.cam.set_world_down(np.array([0.0, 0.0, -1.0]))
         self.revision += 1
         self._invalidate()
 
@@ -494,7 +493,6 @@ class Workspace:
     def to_project(self, project: Project) -> Project:
         project.origin = tuple(float(v) for v in self.georef.origin)
         project.crs = self.georef.crs
-        project.level = self.georef.level
         project.camera = self.path.outside or self.current_view("Camera")
         project.views = list(self.views)
         project.path = self.path.path.to_json()
@@ -504,7 +502,7 @@ class Workspace:
         return project
 
     def from_project(self, project: Project, *, animate: bool = False) -> None:
-        self.set_georef(project.origin, project.crs or LOCAL, project.level)
+        self.set_georef(project.origin, project.crs or LOCAL)
         self.views = list(project.views)
         self.path.load_json(project.path)
         self.measures.load_json(project.measurements)

@@ -725,7 +725,6 @@ class StudioLink:
             if frame.get("origin"):
                 saved.origin = tuple(float(v) for v in frame["origin"])
                 saved.crs = frame.get("crs") or saved.crs
-                saved.level = True
             file.parent.mkdir(parents=True, exist_ok=True)
             file.write_text(json.dumps(saved.to_json(file.parent), indent=1), encoding="utf-8")
             self.hub.projects.open_project(file)

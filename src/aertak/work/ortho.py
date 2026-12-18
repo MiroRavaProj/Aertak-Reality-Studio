@@ -89,7 +89,7 @@ class _Scene:
             job.log("The photos have no usable GPS: what is made is not georeferenced, and its units are not metres.")
             if any([self.settings.pop(key, 0) for key in ("pixel_cm", "cell_cm")]):
                 job.log("A size in cm needs GPS: the detail sets it instead.")
-        self.plan = X.PlanFrame.of(self.frame.UP, True)
+        self.plan = X.PlanFrame.of((0.0, 0.0, 1.0), True)
         self.means = np.asarray(self.data["means"], dtype=np.float64)
         zlo, zhi = self.result["zrange"]
         reach = max(2.0, 0.3 * self.result["height"])

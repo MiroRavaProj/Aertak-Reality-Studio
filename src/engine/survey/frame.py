@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from typing import ClassVar
 
 import numpy as np
 
@@ -20,9 +19,6 @@ class SiteFrame:
     zone: int
     south: bool
     origin: tuple[float, float, float]
-    # Up in every site frame: UTM's z, or the up :func:`engine.survey.align.level` turned to +z for
-    # photos without GPS. The orthophoto, the surface model and the 3D view all take it from here.
-    UP: ClassVar[tuple[float, float, float]] = (0.0, 0.0, 1.0)
 
     @property
     def local(self) -> bool:

@@ -54,7 +54,6 @@ class Project:
     setup: dict = field(default_factory=dict)
     origin: tuple[float, float, float] = (0.0, 0.0, 0.0)
     crs: str = "local"
-    level: bool = False  # in an alignment's site frame: its up is the scene's, with or without a CRS
     camera: SavedView | None = None
     views: list[SavedView] = field(default_factory=list)
     path: dict = field(default_factory=dict)
@@ -74,7 +73,7 @@ class Project:
             "format": PROJECT_FORMAT, "version": PROJECT_VERSION,
             "dataset": rel(self.dataset), "scene_dir": rel(self.scene_dir), "model": rel(self.model),
             "setup": self.setup, "origin": [float(v) for v in self.origin], "crs": self.crs,
-            "level": self.level, "camera": asdict(self.camera) if self.camera else None,
+            "camera": asdict(self.camera) if self.camera else None,
             "views": [asdict(v) for v in self.views], "path": self.path,
             "measurements": self.measurements, "viewport": self.viewport, "clip": self.clip,
             "basemap": self.basemap, "notes": self.notes,
@@ -99,7 +98,6 @@ class Project:
             dataset=resolve(data.get("dataset", "")), scene_dir=resolve(data.get("scene_dir", "")),
             model=resolve(data.get("model", "")), setup=dict(data.get("setup") or {}),
             origin=tuple(float(v) for v in origin[:3]), crs=str(data.get("crs", "local")),
-            level=bool(data.get("level", False)),
             camera=SavedView.from_json(cam) if cam else None,
             views=[SavedView.from_json(v) for v in data.get("views", [])],
             path=dict(data.get("path") or {}),

@@ -198,14 +198,28 @@ def test_a_scene_aligned_without_gps_opens_upright(tmp_path: Path) -> None:
     rig = CameraRig(fovy=50.0, render_size=(640, 480), camera_sets=[CameraSet("train", tuple(cams))])
     assert -scene_down_from_cameras([c for _, c in cams])[2] < 0.95  # the cameras alone lean 20 degrees
 
+    # Studio opens the alignment's view file (as 0.5.0 saved it: crs local, nothing else) through
+    # the project hub, which finds the survey the scene belongs to.
+    from dataclasses import dataclass
+    from types import SimpleNamespace
+
+    from engine.frontend.project_hub import ProjectController
+
+    @dataclass
+    class Settings:
+        sky: str = "black"
+
     ws = Workspace(rig)
-    shown = P.Project(crs=geo.LOCAL)
-    shown.level = True  # what Studio writes when it shows an alignment's model
-    ws.from_project(shown)
-    assert not ws.georef.georeferenced
+    scene = tmp_path / "_survey" / "scene"
+    scene.mkdir(parents=True)
+    path = P.save_project(P.Project(scene_dir=str(scene), crs=geo.LOCAL), tmp_path / "chunk.perfgs")
+    noop = lambda *a, **k: None  # noqa: E731
+    state = SimpleNamespace(setup=None, dataset_inspecting=noop, dataset_detected=noop, notify=noop, log=noop)
+    hub = SimpleNamespace(_hub_clear_session=noop, _hub_preview_scene=noop,
+                          survey=SimpleNamespace(attach=lambda folder: Path(folder) == scene))
+    viewer = SimpleNamespace(view_settings=Settings())
+    hub_self = SimpleNamespace(state=state, hub=hub, cleared=noop, workspace=ws,
+                               app=SimpleNamespace(_viewer=SimpleNamespace(_viewer=viewer)))
+    ProjectController._open_project(hub_self, path, P.load_project(path))
+    assert not ws.georef.georeferenced and ws.georef.crs == geo.LOCAL
     assert np.allclose(ws.vertical(), [0, 0, 1]) and np.allclose(rig.cam.world_down, [0, 0, -1])
-    back = P.load_project(P.save_project(ws.to_project(P.Project()), tmp_path / "x.perfgs"))
-    assert back.level and back.crs == geo.LOCAL
-    old = json.loads((tmp_path / "x.perfgs").read_text())
-    del old["level"]
-    assert not P.Project.from_json(old, tmp_path).level
