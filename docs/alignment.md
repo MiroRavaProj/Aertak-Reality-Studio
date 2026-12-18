@@ -31,7 +31,10 @@ is `src/engine/survey`.
   largest scale (equal scales by place and angle, so they repeat exactly), as COLMAP's
   `max_num_features`. The GPU decides which keypoints to describe from a histogram of their scales:
   one submission and one wait a photo. The pyramid, detection and descriptors stay on the GPU;
-  descriptors stay there for matching. Each quality has its own database, and High, which needs
+  descriptors stay there for matching. Sixteen threads describe a keypoint, one cell each. The next
+  photo's pyramid is queued behind this one's descriptors. Only the keypoints come back before the
+  next photo; the database writer reads the descriptor bytes. On an RTX 4090 Charlie's 88 photos
+  take 1.5 s and 928 photos of 20 MP take 18 s. Each quality has its own database, and High, which needs
   larger working copies, its own copies.
 - Every pixel tolerance (verification, start, adjustment, filters) and the reported error count
   pixels of the image the features were found in, not of the stored working copy, whose size follows
