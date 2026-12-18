@@ -121,8 +121,10 @@ class Frames:
             self.stream.thread_type, self.stream.thread_count = "AUTO", self.threads
         self.base = self.stream.time_base
         self.zero = self.stream.start_time or 0
-        first = next(self.box.decode(self.stream))  # A decoder that refuses the stream says so here.
-        self.decoder = device if self.stream.codec_context.is_hwaccel else ""
+        first = next(self.box.decode(self.stream))  # A decoder that refuses the stream says so here,
+        if device and not self.stream.codec_context.is_hwaccel:
+            raise ValueError(f"{device} does not decode {self.path.name}")  # or by giving it to the processor.
+        self.decoder = device
         self.turns = round(first.rotation / 90) % 4 if first.rotation else 0
         self.sampling = _sampling(first.format.name)
         self._rewind()
@@ -135,10 +137,10 @@ class Frames:
         return None if at is None else float((at - self.zero) * self.base)
 
     def read(self, start: float = 0.0) -> Iterator[Frame]:
-        frames = self.box.decode(self.stream)
         if start > 0:
             self.box.seek(self.zero + int(max(0.0, start - 1.0) / self.base), stream=self.stream)
-            frames = self.box.decode(self.stream)
+        frames = self.box.decode(self.stream)
+        if start > 0:
             first = next((f for f in frames if self._time(f) is not None), None)
             if first is None or self._time(first) > start:
                 self._rewind()  # It cannot jump there: read up to it.

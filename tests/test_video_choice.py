@@ -252,3 +252,15 @@ def test_rules_out_of_range_are_refused():
         with pytest.raises(ValueError):
             video.check_rate(video.AUTO, **how)
     video.check_rate(video.AUTO, 0, 0.0, 0.0, video.STUDIO_BLUR, video.STUDIO_REPEAT)
+
+
+def test_a_decoder_that_cannot_read_the_video_leaves_it_to_the_processor(tmp_path, monkeypatch):
+    path = clip(tmp_path / "walk.mp4", seconds=1.0)
+    monkeypatch.setattr(frames, "devices", lambda: ("no such decoder", "vaapi" if frames.sys.platform == "win32"
+                                                    else "d3d11va"))
+    reader = frames.Frames(path, 3, True)
+    try:
+        assert reader.decoder == "" and reader.stream.thread_count == 3  # Read by the processor, with all its threads.
+        assert len(list(reader.read())) == FPS
+    finally:
+        reader.close()
