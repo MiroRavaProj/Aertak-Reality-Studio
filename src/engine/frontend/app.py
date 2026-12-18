@@ -22,7 +22,7 @@ import slangpy as spy
 from engine.backend.densify.morton import morton_bounds
 from engine.backend.densify.structure_tensor import StructureTensor
 from engine.backend.memory.budget import (
-    GIB, allocated_bytes, available_bytes, host_memory_bytes, in_use)
+    GIB, allocated_bytes, available_bytes, fit_capacity, host_memory_bytes, in_use)
 from engine.backend.platform import query_video_memory
 from engine.backend.render.pipeline import (
     TrainingPipeline,
@@ -597,9 +597,9 @@ class TrainingApplication:
                 and bool(self.region.contains(np.asarray(points["means"])).any()))
 
     def _plan_memory(self, scene: SceneContext, session: Any) -> int:
-        """The splat capacity: always the requested one, since fewer splats make a worse model.
-        Less memory only streams the photos from RAM; the viewer is budgeted at full capacity
-        since it grows to the trainer's splat count."""
+        """Fit splat capacity to the VRAM budget and return it.
+        Lowering capacity changes the trained model, so it is a reported last resort, and never
+        taken on a Mac; the viewer is budgeted at full capacity since it grows to the trainer's splat count."""
         args = self.args
         self._stream_targets = args.image_residency == "stream"
         structure = self._densify_mode == DensificationMode.STRUCTURE_AWARE
@@ -631,19 +631,31 @@ class TrainingApplication:
             return requested
         if args.image_residency == "auto" and cost(requested) > PLENTY * available:
             self._stream_targets = True
-        if cost(requested) > available and not self._stream_targets:
+        capacity = fit_capacity(requested, available, cost)
+        if capacity < requested and not self._stream_targets:
             print("[memory] the photos do not fit on the GPU beside the splats: streaming them", flush=True)
             self._stream_targets = True
+            capacity = fit_capacity(requested, available, cost)
+        if self.device.info.type == spy.DeviceType.metal and capacity < requested:
+            # A Mac's memory is shared and macOS pages it: fewer splats would only make a worse model.
+            print(f"[memory] WARNING: {requested:,} splats need more than the budget; they are kept, "
+                  f"and the training may be slower", flush=True)
+            capacity = requested
+        if capacity < scene.initial_gaussian_count:
+            raise RuntimeError(
+                f"Not enough video memory: {max(0.0, available / GIB):.1f} GB can be used, and "
+                f"{cost(scene.initial_gaussian_count) / GIB:.1f} GB is the least this needs. Close other programs "
+                f"that use the graphics card, then continue.")
+        if capacity < requested:
+            print(f"[memory] WARNING: --max-splats {requested:,} does not fit the VRAM "
+                  f"budget; capacity lowered to {capacity:,} (densification stops "
+                  f"growing there)")
         measured = query_video_memory(self.device.info.adapter_name)
         inside = "" if measured is None else (f" ({measured[0] / GIB:.2f} GiB budget, "
                                               f"{measured[1] / GIB:.2f} GiB in use by this program)")
         print(f"[memory] {available / GIB:.2f} GiB available{inside}; planned "
-              f"{cost(requested) / GIB:.2f} GiB for {requested:,} splats")
-        if cost(requested) > available:
-            # Fewer splats would make a worse model: the system pages the rest, and the training is slower.
-            print(f"[memory] WARNING: {requested:,} splats need more than the budget; they are kept, "
-                  f"and the training may be slower", flush=True)
-        return requested
+              f"{cost(capacity) / GIB:.2f} GiB for {capacity:,} splats")
+        return capacity
 
 
     def _prepare_textures(self) -> None:

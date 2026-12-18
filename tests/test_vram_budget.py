@@ -289,9 +289,25 @@ def test_a_macs_budget_is_what_the_other_programs_leave() -> None:
     assert macos.shared_budget(recommended, 0, (total, 2 * GIB)) == recommended // 2
 
 
-@pytest.mark.parametrize("kind", [spy.DeviceType.vulkan, spy.DeviceType.metal])
-def test_less_memory_never_means_fewer_splats(monkeypatch, capsys, kind) -> None:
-    """A 7 GB Mac has 1.83 GiB for the training: the 2.6 million splats asked for are kept, as on main."""
+def test_photos_in_ram_count_where_the_gpu_shares_it(monkeypatch, capsys) -> None:
+    """648 frames of a video take 3.5 GB that the splats cannot have on a Mac: there they are kept, and paged."""
+    monkeypatch.setattr("engine.frontend.app.available_bytes", lambda *_: 5 * GIB)
+    monkeypatch.setattr("engine.frontend.app._module_for_reflection", lambda *_: None)
+    monkeypatch.setattr("engine.frontend.app.query_video_memory", lambda *_: None)
+    monkeypatch.setattr("engine.frontend.app.estimate_pipeline_bytes", lambda *_, max_splats, **__: 1000 * max_splats)
+    scene = SimpleNamespace(train_indices=range(648), width=1600, height=899, initial_gaussian_count=10)
+    for kind, over in ((spy.DeviceType.vulkan, False), (spy.DeviceType.metal, True)):
+        app = TrainingApplication(build_parser().parse_args(["--no-viewer", "--max-splats", "5000000"]))
+        app.device = SimpleNamespace(info=SimpleNamespace(adapter_name="", type=kind))
+        app.config = SimpleNamespace(ppisp=False, densify_mode=None)
+        assert app._plan_memory(scene, None) == 5_000_000
+        assert ("more than the budget" in capsys.readouterr().out) is over
+
+
+@pytest.mark.parametrize("kind", [spy.DeviceType.vulkan, spy.DeviceType.d3d12, spy.DeviceType.metal])
+def test_less_memory_means_fewer_splats_only_where_the_gpu_has_its_own(monkeypatch, capsys, kind) -> None:
+    """1.83 GiB for the training, as on a 7 GB Mac. A Mac pages its shared memory, and keeps the 2.6 million
+    splats asked for, as 0.5.0 did; a graphics card with its own memory may not, and gets fewer."""
     monkeypatch.setattr("engine.frontend.app.available_bytes", lambda *_: int(1.83 * GIB))
     monkeypatch.setattr("engine.frontend.app._module_for_reflection", lambda *_: None)
     monkeypatch.setattr("engine.frontend.app.query_video_memory", lambda *_: None)
@@ -300,9 +316,12 @@ def test_less_memory_never_means_fewer_splats(monkeypatch, capsys, kind) -> None
     app = TrainingApplication(build_parser().parse_args(["--no-viewer", "--max-splats", "2600000"]))
     app.device = SimpleNamespace(info=SimpleNamespace(adapter_name="", type=kind))
     app.config = SimpleNamespace(ppisp=False, densify_mode=None)
-    assert app._plan_memory(scene, None) == 2_600_000
+    capacity, out = app._plan_memory(scene, None), capsys.readouterr().out
     assert app._stream_targets
-    assert "they are kept" in capsys.readouterr().out
+    if kind == spy.DeviceType.metal:
+        assert capacity == 2_600_000 and "they are kept" in out
+    else:
+        assert 1000 * capacity == pytest.approx(1.83 * GIB, abs=1000) and "capacity lowered" in out
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS-only")
