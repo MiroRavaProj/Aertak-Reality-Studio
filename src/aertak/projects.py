@@ -297,14 +297,15 @@ def _new_folder(project: Project, name: str) -> Path:
             target = project.folder / "photos" / f"{name} {n}"
 
 
-def add_video(project: Project, video: Path, rate: float, progress=None) -> dict:
-    """The entry for the photos taken from a video, ``rate`` per second (0 follows the camera). They are always in the
-    project; the video is only read."""
+def add_video(project: Project, video: Path, rate: float, progress=None, every: int = 0, start: float = 0.0,
+              end: float = 0.0) -> dict:
+    """The entry for the photos taken from a video, ``rate`` per second (0 follows the camera) or one every ``every``
+    frames, from ``start`` to ``end`` seconds (0: its end). They are always in the project; the video is only read."""
     from engine.survey.video import extract_apart
     video = Path(video).resolve()
     target = _new_folder(project, video.stem)
     try:
-        count = extract_apart(video, target, rate, progress)
+        count = extract_apart(video, target, rate, progress, every, start, end)
     except BaseException:
         shutil.rmtree(target, ignore_errors=True)
         raise

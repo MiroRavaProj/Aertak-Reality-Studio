@@ -179,25 +179,53 @@ def test_the_installer_leaves_out_the_documentation_site(monkeypatch):
 
 
 def test_the_dialog_says_how_many_photos_a_video_gives(context, monkeypatch, tmp_path):
+    from aertak.studio import preview
     from engine.survey.video import Video
     window = Window(monkeypatch)
     said = []
     real = window.st._dim
     window.st._dim = lambda text, **how: (said.append(text), real(text, **how))[1]
+    texts, text = [], imgui.text_unformatted
+    monkeypatch.setattr(imgui, "text_unformatted", lambda line: (texts.append(line), text(line))[1])
+    shown = []
+    monkeypatch.setattr(preview, "Preview", lambda path: SimpleNamespace(
+        path=path, pixels=None, problem="", show=shown.append, close=lambda: shown.append("closed")))
     flight, clip = str(tmp_path / "flight"), str(tmp_path / "walk.mp4")
     window.ui._look_in = lambda found, path: found.__setitem__(path, {
-        "photos": 40 if path == flight else 0, "videos": [Video(30.0, 30.0, 1920, 1080)], "problem": ""})
+        "photos": 40 if path == flight else 0, "videos": [Video(30.0, 30.0, 1920, 1080)],
+        "paths": [str(Path(path) / "clip.mp4") if path == flight else path], "problem": ""})
     window.link.project = None
     window.ui.ask_add([flight, clip])
     dialog = window.ui._dialog
     window.frames()
-    assert any(text.startswith("Photos are taken from 1 video, about") for text in said)
-    assert window.ui._video_settings(dialog) == {"videos": None, "video_rate": 0}
-    dialog["auto"], dialog["rate"] = False, 2.0
+    assert any(line.endswith("flight: 40 photos") for line in texts)
+    assert any(text.startswith("Photos are taken from 1 video, about 2 to 8 a second: some 45 to 240") for text in said)
+    assert window.ui._video_settings(dialog) == {"videos": None, "video_rate": 0}  # As before there was a choice.
+    assert shown[-1] == 0.0
+
+    def press(name: str) -> None:
+        window.click(next(label for label in window.buttons if label.endswith(name)))
+    dialog["time"] = 10.0
     window.frames()
-    assert any(text.startswith("About 60 photos from 1 video.") for text in said)
-    dialog["videos"], dialog["rate"] = True, 3.0
+    press("Start here")
+    dialog["time"] = 20.0
+    window.frames()
+    press("End here")
+    assert (dialog["start"], dialog["end"]) == (10.0, 20.0) and shown[-1] == 20.0
+    assert "Uses 0:10.0 to 0:20.0 of 0:30.0." in said
+    dialog["how"], dialog["every"] = 1, 15
+    window.frames()
+    assert "About 20 photos from 1 video, 2 a second. They are saved in the project." in said
+    assert window.ui._video_settings(dialog) == {"videos": None, "video_rate": 0, "video_every": 15,
+                                                 "video_start": 10.0, "video_end": 20.0}
+    dialog["how"] = 2
+    window.frames()
+    assert "About 300 photos from 1 video, 30 a second. They are saved in the project." in said
+    press("Whole video")
+    assert (dialog["start"], dialog["end"]) == (0.0, 0.0)
+    dialog["start"], dialog["videos"], dialog["how"] = 5.0, True, 1
     said.clear()
     window.frames()
-    assert any(text.startswith("About 180 photos from 2 videos.") for text in said)
-    assert window.ui._video_settings(dialog) == {"videos": True, "video_rate": 3.0}
+    assert "closed" in shown and dialog["start"] == 0.0  # A part is chosen of one video only.
+    assert "About 120 photos from 2 videos, 2 a second. They are saved in the project." in said
+    assert window.ui._video_settings(dialog) == {"videos": True, "video_rate": 0, "video_every": 15}

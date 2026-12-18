@@ -11,6 +11,9 @@ hand) every frame is looked at; while it does not (a steady drone) most are pass
 a 4K frame costs as much as decoding it. The stretches are measured on the video's own clock, so the parts
 make the same photos as one pass would.
 
+Only a part of the video may be used, from ``start`` to ``end`` seconds; and instead of a rate the photos may be one
+every ``every`` frames, the sharpest of each run of that many, which with 1 is every frame.
+
 A 360° video (:mod:`engine.survey.video360`, and :mod:`engine.survey.insta360` for a camera's own files) gives
 panoramas, and other rules hold: one sees all around, so turning asks for no more photos, and standing still for hardly
 any. Of at most ``MOST_360`` a second the sharpest is taken each time the camera has travelled far enough that the
@@ -72,10 +75,34 @@ class Video:
         """About how many photos it gives at so many per second."""
         return max(1, math.ceil(self.seconds * rate - 1e-6))
 
+    def length(self, start: float = 0.0, end: float = 0.0) -> float:
+        """Seconds from ``start`` to ``end`` (0: the end of the video)."""
+        end = min(end, self.seconds) if end and self.seconds else end or self.seconds
+        return max(0.0, end - start)
 
-def check_rate(rate: float) -> None:
+    def stretches(self, rate: float, start: float = 0.0, end: float = 0.0) -> tuple[int, int]:
+        """The first stretch of ``1 / rate`` seconds from ``start`` on, and the one after the last before ``end``."""
+        first = int(start * rate + 1e-6)
+        return first, max(first + 1, math.ceil((start + self.length(start, end)) * rate - 1e-6))
+
+    def taken(self, every: int = 0, start: float = 0.0, end: float = 0.0) -> tuple[int, int]:
+        """About the fewest and the most photos from ``start`` to ``end``: one every ``every`` frames (1: all), or
+        following the camera (0)."""
+        if every:
+            first, last = self.stretches(self.fps / every, start, end)
+            return last - first, last - first
+        seconds = self.length(start, end)
+        least = LEAST_360 if self.panorama else LEAST
+        return max(1, math.ceil(seconds * least - 1e-6)), max(1, math.ceil(seconds * self.most - 1e-6))
+
+
+def check_rate(rate: float, every: int = 0, start: float = 0.0, end: float = 0.0) -> None:
     if rate != AUTO and not MIN_RATE <= rate <= MAX_RATE:
         raise ValueError(f"photos per second of video: from {MIN_RATE:g} to {MAX_RATE:g}, or 0 to follow the camera")
+    if every < 0 or every != int(every):
+        raise ValueError("one photo every so many frames of video: a whole number, 1 for all, or 0 to not")
+    if start < 0 or end < 0 or (end and end <= start):
+        raise ValueError("the part of the video: its end must come after its start (0: the end of the video)")
 
 
 def is_video(path: Path) -> bool:
@@ -169,9 +196,10 @@ def _small(picture):
 
 def _part(job: tuple) -> list[tuple]:
     """Save the sharpest frame of each stretch from ``first`` up to ``last`` (None: to the end); the file,
-    time, sharpness and a small copy of each. ``whole``: what makes panoramas of the frames of a 360° video."""
+    time, sharpness and a small copy of each. ``whole``: what makes panoramas of the frames of a 360° video.
+    ``every``: a stretch is so many frames, else ``1 / rate`` seconds."""
     import cv2
-    path, folder, rate, fps, first, last, threads, whole = job
+    path, folder, rate, fps, first, last, threads, whole, every = job
     cv2.setNumThreads(1)
     now, best, picture, when, saved = first, -1.0, None, 0.0, []
     before, same, skip = 0.0, 1, 0
@@ -192,8 +220,10 @@ def _part(job: tuple) -> list[tuple]:
         part.replace(target)
         saved.append((target.name, when, best, video360.small(photo) if whole else _small(photo)))
 
-    for video, at in _frames(Path(path), first / rate, threads):
-        stretch = int(at * rate + 1e-6)
+    for video, at in _frames(Path(path), max(0.0, first / rate - (0.5 / fps if every else 0.0)), threads):
+        stretch = round(at * fps) // every if every else int(at * rate + 1e-6)
+        if stretch < first:
+            continue
         if last is not None and stretch >= last:
             break
         if stretch != now:
@@ -263,18 +293,22 @@ def choose(times: list[float], scores: list[float], moves: list[float] | Callabl
     return kept
 
 
-def extract(path: Path, folder: Path, rate: float = AUTO) -> int:
-    """Write the photos of the video at ``path`` into ``folder``; returns how many."""
-    video, auto = probe(path), rate == AUTO
-    rate = rate or video.most
+def extract(path: Path, folder: Path, rate: float = AUTO, every: int = 0, start: float = 0.0,
+            end: float = 0.0) -> int:
+    """Write the photos of the video at ``path`` from ``start`` to ``end`` seconds (0: its end) into ``folder``;
+    returns how many."""
+    video, auto = probe(path), rate == AUTO and not every
+    rate = video.fps / every if every else rate or video.most
     whole = (None if not video.panorama else insta360.Pictures(insta360.fit(path))
              if path.suffix.lower() == insta360.SUFFIX else video360.Panoramas())
     folder.mkdir(parents=True, exist_ok=True)
-    count = video.photos(rate)
-    workers = min(_workers(video), max(1, int(video.seconds // 4)))
+    first, last = video.stretches(rate, start, end)
+    count = last - first
+    workers = min(_workers(video), max(1, int(video.length(start, end) // 4)))
     threads = max(1, (os.cpu_count() or 4) // workers) if workers > 1 else 0
-    cuts = [count * k // workers for k in range(workers)] + [None]
-    jobs = [(str(path), str(folder), rate, video.fps, a, b, min(threads, 16), whole) for a, b in zip(cuts, cuts[1:])]
+    cuts = [first + count * k // workers for k in range(workers)] + [last if end else None]
+    jobs = [(str(path), str(folder), rate, video.fps, a, b, min(threads, 16), whole, every)
+            for a, b in zip(cuts, cuts[1:])]
     if workers == 1:
         photos = _part(jobs[0])
     else:
@@ -294,12 +328,14 @@ def extract(path: Path, folder: Path, rate: float = AUTO) -> int:
 
 
 def extract_apart(path: Path, folder: Path, rate: float = AUTO,
-                  progress: Callable[[int, int], None] | None = None) -> int:
+                  progress: Callable[[int, int], None] | None = None, every: int = 0, start: float = 0.0,
+                  end: float = 0.0) -> int:
     """:func:`extract` in a process of its own. ``folder`` must be new or empty: it is removed when this fails."""
     path, folder = Path(path), Path(folder)
-    check_rate(rate)
+    check_rate(rate, every, start, end)
     video = probe(path)
-    total = video.photos(rate or video.most)
+    first, last = video.stretches(video.fps / every if every else rate or video.most, start, end)
+    total = last - first
     folder.mkdir(parents=True, exist_ok=True)
     if any(folder.iterdir()):
         raise ValueError(f"{folder} is not empty")
@@ -309,7 +345,8 @@ def extract_apart(path: Path, folder: Path, rate: float = AUTO,
         if need > shutil.disk_usage(folder).free * 0.95:
             raise ValueError(f"not enough space on {folder.drive or folder}: {need / 1e9:.1f} GB needed")
         with log.open("wb") as out:
-            run = subprocess.Popen([sys.executable, "-m", "engine.survey.video", str(path), str(folder), str(rate)],
+            run = subprocess.Popen([sys.executable, "-m", "engine.survey.video", str(path), str(folder), str(rate),
+                                    str(every), str(start), str(end)],
                                    stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             try:
@@ -341,7 +378,8 @@ def _count(folder: Path) -> int:
 def main() -> None:
     sys.stderr.reconfigure(encoding="utf-8")  # As the log is read, whatever the computer's language.
     try:
-        extract(Path(sys.argv[1]), Path(sys.argv[2]), float(sys.argv[3]))
+        extract(Path(sys.argv[1]), Path(sys.argv[2]), float(sys.argv[3]), *(int(a) for a in sys.argv[4:5]),
+                *(float(a) for a in sys.argv[5:7]))
     except ValueError as error:
         sys.exit(str(error))  # Written to be read, without where in the program it was.
 
