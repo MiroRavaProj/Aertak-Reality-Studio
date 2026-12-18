@@ -7,6 +7,11 @@ only numpy, scipy and OpenCV.
 A panorama is one photo: its keypoints are kept in pixels of their face (``faces``, see
 :mod:`engine.sfm.cube`), and its camera, known exactly, is never refined.
 
+Every pixel here is a pixel of the image the features were found in, whatever the size of the
+stored photos: keypoints, focal lengths, centres and sizes are divided by each camera's pixel scale
+(``aertak_extraction`` in the database), and the results multiplied back. Every tolerance of the
+adjustment, and the error it reports, then means the same angle whatever size the photos were kept at.
+
 A survey that fits is adjusted in one go, on a share of its feature tracks. A larger one (past
 ``chunk_photos`` photos) is first adjusted whole on as few tracks as fit, which fixes its shape
 and lenses, then in overlapping spatial chunks on many more tracks; every chunk is laid back
@@ -71,6 +76,10 @@ class Survey:
         at = {rows[name][0]: k for k, name in enumerate(self.names)}
         cams = {c: (w, h, np.frombuffer(p), prior, model == cube.CUBE) for c, w, h, p, prior, model in
                 db.execute("select camera_id, width, height, params, prior_focal_length, model from cameras")}
+        try:
+            scales = dict(db.execute("select camera_id, pixel_scale from aertak_extraction"))
+        except sqlite3.OperationalError:  # A database from before it was recorded: features found as stored.
+            scales = {}
         cam_of = [rows[name][1] for name in self.names]
         ids = sorted(set(cam_of))
         self.cameras = np.array([ids.index(c) for c in cam_of])
@@ -79,10 +88,19 @@ class Survey:
         self.cubes = np.array([cams[c][4] for c in ids], bool)
         whole = self.cubes[self.cameras]
         self.sizes[whole] = self.sizes[whole] // (cube.ROWS, cube.COLUMNS)  # Of a face, not of the sheet.
+        self.pixel = np.array([float(scales.get(c, 1.0)) for c in ids])
+        self.stored_sizes = self.sizes.copy()
+        for c in np.flatnonzero(self.pixel != 1.0):
+            own = self.cameras == c
+            self.sizes[own] = np.round(self.sizes[own] / self.pixel[c])
+            self.params[c, :4] /= self.pixel[c]
         self.kp = [np.zeros((0, 2))] * n
         for i, r, c, blob in db.execute("select image_id, rows, cols, data from keypoints"):
             if i in at and r:
-                self.kp[at[i]] = np.frombuffer(blob, np.float32).reshape(r, c)[:, :2].astype(np.float64)
+                k = at[i]
+                self.kp[k] = np.frombuffer(blob, np.float32).reshape(r, c)[:, :2].astype(np.float64)
+                if self.pixel[self.cameras[k]] != 1.0:
+                    self.kp[k] /= self.pixel[self.cameras[k]]
         self.pairs = []
         for pid, r, blob in db.execute(
                 "select pair_id, rows, data from two_view_geometries where rows >= ?", (MIN_MATCHES,)):
@@ -110,15 +128,21 @@ class Survey:
 
     def _find_focals(self, known: np.ndarray) -> list[tuple[float, float | None]]:
         """Set the focal length of the cameras that do not record it from the matches; (guess, found)
-        of each, None where the matches do not tell it."""
+        of each in stored pixels, None where the matches do not tell it."""
         from engine.sfm.focal import estimate
         out = []
         for c in np.flatnonzero(~known):
             photos = self.cameras == c
             f = estimate(self.kp, self.pairs, photos, self.params[c, 2:4], float(max(self.sizes[photos][0])))
-            out.append((float(self.params[c, 0]), f))
+            out.append((float(self.params[c, 0] * self.pixel[c]), None if f is None else f * self.pixel[c]))
             if f is not None:
                 self.params[c, :2] = f
+        return out
+
+    def stored(self, params: np.ndarray, cameras: np.ndarray) -> np.ndarray:
+        """``params`` of ``cameras`` in stored pixels."""
+        out = np.array(params, np.float64)
+        out[:, :4] *= self.pixel[cameras][:, None]
         return out
 
     def bearings(self, photo: int) -> np.ndarray:
@@ -331,6 +355,7 @@ def run_group(sv: Survey, photos: np.ndarray, gpu: Adjuster, job: dict,
     xyz, at, err, obs = gpu.dense_points(sv, photos, rot[photos], pos[photos], full[which], cams)
     rgb = colours(sv, at, Path(job["images"]))
     say(f"{len(xyz):,} points from {obs:,} observations, {err:.2f} px, {time.time() - t:.0f} s")
-    sizes = np.array([sv.sizes[np.flatnonzero(sv.cameras == c)[0]][::-1] for c in which])
+    sizes = np.array([sv.stored_sizes[np.flatnonzero(sv.cameras == c)[0]][::-1] for c in which])
     return dict(names=np.array([sv.names[i] for i in photos]), rotations=rot[photos], centres=pos[photos],
-                camera=cams, params=full[which], cubes=sv.cubes[which], sizes=sizes, points=xyz, colours=rgb, error=err)
+                camera=cams, params=sv.stored(full[which], which), cubes=sv.cubes[which], sizes=sizes, points=xyz,
+                colours=rgb, error=err)

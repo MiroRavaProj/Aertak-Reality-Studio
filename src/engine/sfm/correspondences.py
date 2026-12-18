@@ -63,12 +63,15 @@ class Correspondences:
                  progress: Callable[[int, int], None] = lambda done, total: None,
                  stopped: Callable[[], bool] = lambda: False,
                  sky: Callable[[str], np.ndarray | None] = lambda name: None,
-                 panoramas: set[str] | frozenset[str] = frozenset(), hide_below: float = 0.0) -> None:
+                 panoramas: set[str] | frozenset[str] = frozenset(), hide_below: float = 0.0,
+                 feature_size: int = FEATURE_SIZE) -> None:
         """``panoramas``: the photos whose working copy is a sheet; ``sky`` gives six masks for them.
-        ``hide_below``: no features within so many degrees of straight down in them."""
+        ``hide_below``: no features within so many degrees of straight down in them. ``feature_size``:
+        the longest side, in pixels, the features of the other photos are found at."""
         self.gpu, self.database, self.images = gpu, Path(database), Path(images)
         self.progress, self.stopped, self.sky = progress, stopped, sky
         self.panoramas, self.hide_below = panoramas, float(hide_below)
+        self.feature_size = int(feature_size)
         self.sift = Sift(gpu.commands, gpu.kernels, SiftOptions(MAX_FEATURES, HARD_MAX_FEATURES))
         self.matcher = Matcher(gpu.commands, gpu.kernels, MatchOptions())
         self.features: dict[str, Features] = {}  # Those with descriptors on the GPU.
@@ -90,6 +93,7 @@ class Correspondences:
         started = time.perf_counter()
         positions = positions or {}
         with Database(self.database, threads=True) as db:
+            db.settle_scales()
             done = db.with_features()
             ids = db.image_ids()
             todo = [n for n in cameras if n not in done]
@@ -106,6 +110,11 @@ class Correspondences:
                                      else camera_prior(self.images / name, w, h))
                     camera_of[key] = db.add_camera(w, h, params, prior, cube.CUBE if whole else OPENCV)
                 ids[name] = db.add_image(name, camera_of[key], positions.get(name))
+            recorded = {c for (c,) in db.db.execute("select camera_id from aertak_extraction")}
+            for camera, model, longest in db.db.execute(
+                    "select camera_id, model, max(width, height) from cameras").fetchall():
+                if camera not in recorded:  # Its photos' features are found now, by this rule.
+                    db.set_pixel_scale(camera, 1.0 if model == cube.CUBE else self.pixel_scale(longest))
             db.commit()
             # Decoding runs ahead in threads; reading descriptors back and storing them, behind.
             with ThreadPoolExecutor(DECODERS) as pool, ThreadPoolExecutor(1) as writer:
@@ -163,11 +172,15 @@ class Correspondences:
         db.write_features(image, features.keypoints, features.read_descriptors())
         self.progress(k, n)
 
+    def pixel_scale(self, longest: int) -> float:
+        """Stored pixels in a pixel of the image the features of a photo ``longest`` pixels long are found in."""
+        return max(1.0, longest / self.feature_size)
+
     def _load_image(self, name: str) -> tuple[np.ndarray, tuple[int, int], np.ndarray | None]:
-        """The photo in grey in [0, 1], at most FEATURE_SIZE pixels, its own size, and its sky."""
+        """The photo in grey in [0, 1], at most ``feature_size`` pixels, its own size, and its sky."""
         image = _gray(self.images / name)
         height, width = image.shape
-        scale = 1.0 if name in self.panoramas else max(width, height) / FEATURE_SIZE
+        scale = 1.0 if name in self.panoramas else max(width, height) / self.feature_size
         if scale > 1:
             image = cv2.resize(image, (round(width / scale), round(height / scale)), interpolation=cv2.INTER_AREA)
         return image.astype(np.float32) / 255, (width, height), self.sky(name)
@@ -177,7 +190,10 @@ class Correspondences:
         descriptors fit in ``resident`` bytes of GPU memory (pairs of nearby photos come together)."""
         started = time.perf_counter()
         with Database(self.database) as db:
+            db.settle_scales()
+            db.commit()
             ids = db.image_ids()
+            scale_of, camera_of = db.pixel_scales(), db.camera_of()
             done = db.verified_pairs()
             todo = sorted({tuple(sorted((a, b), key=ids.get)) for a, b in pairs
                            if a in ids and b in ids and a != b and pair_id(ids[a], ids[b]) not in done},
@@ -196,7 +212,8 @@ class Correspondences:
                 results = self.matcher.match([self.features[n] for n in names], sizes,
                                              np.array([(index[a], index[b]) for a, b in part]),
                                              np.array([pair_id(ids[a], ids[b]) for a, b in part]),
-                                             np.array([n in self.panoramas for n in names]))
+                                             np.array([n in self.panoramas for n in names]),
+                                             np.array([scale_of[camera_of[n]] for n in names]))
                 for (a, b), r in zip(part, results):
                     db.write_pair(ids[a], ids[b], r.matches, r.inliers, r.config, r.F, r.H)
                 db.commit()
