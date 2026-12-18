@@ -548,6 +548,8 @@ class StudioLink:
                 client.post(f"/projects/{project['id']}/chunks/{project['chunks'][0]['id']}/folders",
                             folders=photos, keep=keep, **video)
             self.open_project(project["id"])
+            if not photos:  # Then ask for them at once: a project without photos does nothing.
+                self.ui.ask_add([], project["chunks"][0]["id"])
         self.ask(new)
 
     def open_path(self, path: str) -> None:
@@ -635,7 +637,7 @@ class StudioLink:
                 self.page = CLASSIC
                 return False
         folders = [p for p in paths if Path(p).is_dir() or is_picture(p)]
-        if not folders:
+        if not folders or self.ui.take_dropped(folders):
             return True
         if self.page == PROJECT:
             self.ui.ask_add(folders)

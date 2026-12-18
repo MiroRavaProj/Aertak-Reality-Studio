@@ -1068,9 +1068,10 @@ class StudioUI:
                 imgui.same_line(0, gap)
                 at = imgui.get_cursor_pos_x()
                 self._colored(TEXT_FAINT, fps, wrap=False)
-                imgui.same_line(at + fps_w)
+                imgui.same_line(at + fps_w + gap)    # Not after the text: its width changes with the number.
             if "badge" in parts:
-                imgui.same_line(0, gap)
+                if "fps" not in parts:
+                    imgui.same_line(0, gap)
                 imgui.push_font(self.font_bold, self.font_size * 0.8)
                 box_h = imgui.get_text_line_height() + 4.0 * self.scale
                 imgui.pop_font()

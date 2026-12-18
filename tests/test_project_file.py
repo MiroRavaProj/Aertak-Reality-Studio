@@ -156,3 +156,71 @@ def test_training_setup_restore_is_verbatim() -> None:
     assert setup.get("preset") == "quality" and setup.get("iters") == 12345
     assert setup.get("max_splats") == 7_000_000
     assert set(skipped) == {"no_such_setting", "densify_to"}
+
+
+def test_a_scene_aligned_without_gps_opens_upright(tmp_path: Path) -> None:
+    """Issue 34: a walk and a drone pass along one path, aligned without GPS and tilted 40 degrees.
+    The alignment levels it, the orthophoto takes that up, and so must the 3D view (the cameras'
+    own guess leans halfway between the walking and the nadir photos)."""
+    from engine.data.dataset import Camera
+    from engine.frontend.scene import CameraSet
+    from engine.frontend.viewer.camera import scene_down_from_cameras
+    from engine.survey import align
+
+    def rotation(axis, deg):
+        k, a = np.asarray(axis, float), np.radians(deg)
+        kx = np.array([[0, -k[2], k[1]], [k[2], 0, -k[0]], [-k[1], k[0], 0]])
+        return np.eye(3) + np.sin(a) * kx + (1 - np.cos(a)) * kx @ kx
+
+    def pose(fwd, down):
+        f, d = np.asarray(fwd, float), np.asarray(down, float)
+        return np.array([np.cross(d, f), d, f])
+
+    def heading(k):  # a path that wanders a little either side of +y
+        a = 0.2 * np.sin(1.3 * k)
+        return np.array([np.sin(a), np.cos(a), 0.0])
+
+    walk = [((0.0, 2.0 * k, 1.6), pose(heading(k), (0, 0, -1))) for k in range(30)]
+    fly = [((0.0, 5.0 * k, 30.0), pose((0, 0, -1), -heading(k))) for k in range(12)]
+    tilt = rotation((1, 0, 0), 40.0) @ rotation((0, 1, 0), 15.0)
+    eyes = np.array([tilt @ e for e, _ in walk + fly])
+    rots = np.array([r @ tilt.T for _, r in walk + fly])
+    fit = align.level(eyes, rots, 5.0)
+    assert np.allclose(fit.rotation @ tilt @ [0, 0, 1], [0, 0, 1], atol=1e-6)  # the alignment finds up
+    eyes, rots = fit.scale * eyes @ fit.rotation.T + fit.shift, rots @ fit.rotation.T
+    proj = np.diag([2.0, 2.0, 1.0, 0.0]).astype(np.float32)
+    cams = []
+    for e, r in zip(eyes, rots):
+        view = np.eye(4)
+        view[:3, :3], view[:3, 3] = r, -r @ e
+        cams.append((f"c{len(cams)}", Camera(view_matrix=view.astype(np.float32), proj_matrix=proj,
+                                            image_size=(64, 48))))
+    rig = CameraRig(fovy=50.0, render_size=(640, 480), camera_sets=[CameraSet("train", tuple(cams))])
+    assert -scene_down_from_cameras([c for _, c in cams])[2] < 0.95  # the cameras alone lean 20 degrees
+
+    # Studio opens the alignment's view file (as 0.5.0 saved it: crs local, nothing else) through
+    # the project hub, which finds the survey the scene belongs to.
+    from dataclasses import dataclass
+    from types import SimpleNamespace
+
+    from engine.frontend.project_hub import ProjectController
+
+    @dataclass
+    class Settings:
+        sky: str = "black"
+
+    ws = Workspace(rig)
+    scene = tmp_path / "_survey" / "scene"
+    scene.mkdir(parents=True)
+    path = P.save_project(P.Project(scene_dir=str(scene), crs=geo.LOCAL), tmp_path / "chunk.perfgs")
+    noop = lambda *a, **k: None  # noqa: E731
+    state = SimpleNamespace(setup=None, dataset_inspecting=noop, dataset_detected=noop, notify=noop, log=noop)
+    hub = SimpleNamespace(_hub_clear_session=noop, _hub_preview_scene=noop,
+                          survey=SimpleNamespace(attach=lambda folder: Path(folder) == scene))
+    viewer = SimpleNamespace(view_settings=Settings())
+    hub_self = SimpleNamespace(state=state, hub=hub, cleared=noop, workspace=ws,
+                               app=SimpleNamespace(_viewer=SimpleNamespace(_viewer=viewer),
+                                                  viewer=SimpleNamespace(load_failure=None)))
+    ProjectController._open_project(hub_self, path, P.load_project(path))
+    assert not ws.georef.georeferenced and ws.georef.crs == geo.LOCAL
+    assert np.allclose(ws.vertical(), [0, 0, 1]) and np.allclose(rig.cam.world_down, [0, 0, -1])

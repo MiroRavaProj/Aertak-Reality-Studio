@@ -173,20 +173,22 @@ class Workspace:
 
 
     def vertical(self) -> np.ndarray:
-        """World "up": Z in a projected CRS, else the cameras' gravity estimate."""
-        if is_projected(self.georef.crs):
+        """World "up": Z in a projected CRS or an alignment's frame, else the cameras' gravity estimate."""
+        if is_projected(self.georef.crs) or self.georef.level:
             return np.array([0.0, 0.0, 1.0])
         down = getattr(self.rig.cam, "world_down", None)
         if down is not None:
             return -np.asarray(down, dtype=np.float64)
         return np.array([0.0, 0.0, 1.0])
 
-    def set_georef(self, origin=None, crs: str | None = None) -> None:
+    def set_georef(self, origin=None, crs: str | None = None, level: bool | None = None) -> None:
+        if level is not None:
+            self.georef.level = bool(level)
         if origin is not None:
             self.georef.origin = tuple(float(v) for v in origin)
         if crs is not None:
             self.georef.crs = crs
-        if is_projected(self.georef.crs):
+        if is_projected(self.georef.crs) or self.georef.level:
             self.rig.cam.set_world_down(np.array([0.0, 0.0, -1.0]))
         self.revision += 1
         self._invalidate()

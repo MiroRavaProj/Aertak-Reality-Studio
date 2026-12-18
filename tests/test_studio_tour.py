@@ -178,26 +178,87 @@ def test_the_installer_leaves_out_the_documentation_site(monkeypatch):
     assert not {"mkdocs.yml", "docs/CNAME", "docs/index.md"} & set(shipped)
 
 
+def test_a_new_project_asks_for_its_photos_at_once(context, monkeypatch, tmp_path):
+    from aertak.studio.link import StudioLink
+    window = Window(monkeypatch)
+    said = []
+    real = window.st._dim
+    window.st._dim = lambda text, **how: (said.append(text), real(text, **how))[1]
+    window.link.project = None
+    window.ui.ask_new([])
+    dialog = window.ui._dialog
+    window.frames()
+    assert "Next, add its photos or videos." in said and "Photos or videos" not in said
+    assert window.ui.take_dropped([str(tmp_path)]) and dialog["photos"] == [str(tmp_path)]
+    window.frames()
+    assert "Photos or videos" in said
+
+    posted, opened = [], []
+    client = SimpleNamespace(get=lambda path: {}, post=lambda path, **what: (
+        posted.append(path), {"id": "p1", "chunks": [{"id": "chunk-1"}]})[1])
+    link = SimpleNamespace(ask=lambda what: what(client), open_project=opened.append, ui=window.ui)
+    StudioLink.create(link, "House", str(tmp_path), [])
+    made = window.ui._dialog
+    assert posted == ["/projects"] and opened == ["p1"]
+    assert (made["kind"], made["chunk"], made["photos"]) == ("add", "chunk-1", [])
+    window.frames()  # The first window closes after its button: the new one stays.
+    assert window.ui._dialog is made
+    StudioLink.create(link, "Barn", str(tmp_path), [str(tmp_path)])
+    assert posted[-1] == "/projects/p1/chunks/chunk-1/folders" and window.ui._dialog is made
+    window.escape()
+    assert window.ui._dialog is None and not window.ui.take_dropped([str(tmp_path)])
+
+
 def test_the_dialog_says_how_many_photos_a_video_gives(context, monkeypatch, tmp_path):
+    from aertak.studio import preview
     from engine.survey.video import Video
     window = Window(monkeypatch)
     said = []
     real = window.st._dim
     window.st._dim = lambda text, **how: (said.append(text), real(text, **how))[1]
+    shown = []
+    seen = SimpleNamespace(pixels=None, problem="", at=-1.0, show=shown.append, close=lambda: shown.append("closed"))
+    monkeypatch.setattr(preview, "Preview", lambda path: seen.__dict__.update(path=path) or seen)
     flight, clip = str(tmp_path / "flight"), str(tmp_path / "walk.mp4")
     window.ui._look_in = lambda found, path: found.__setitem__(path, {
-        "photos": 40 if path == flight else 0, "videos": [Video(30.0, 30.0, 1920, 1080)], "problem": ""})
+        "photos": 40 if path == flight else 0, "videos": [Video(30.0, 30.0, 1920, 1080)],
+        "paths": [str(Path(path) / "clip.mp4") if path == flight else path], "problem": ""})
     window.link.project = None
     window.ui.ask_add([flight, clip])
     dialog = window.ui._dialog
     window.frames()
-    assert any(text.startswith("Photos are taken from 1 video, about") for text in said)
-    assert window.ui._video_settings(dialog) == {"videos": None, "video_rate": 0}
-    dialog["auto"], dialog["rate"] = False, 2.0
+    assert "Photos are taken from 1 video, about 2 to 8 a second. They are saved in the project." in said
+    assert window.ui._video_settings(dialog) == {"videos": None, "video_rate": 0}  # As before there was a choice.
+    assert shown[-1] == 0.0
+
+    def press(name: str) -> None:
+        window.click(next(label for label in window.buttons if label.endswith(name)))
+    dialog["time"], seen.at = 10.03, 0.0  # The frame at the slider is not shown yet: not taken.
     window.frames()
-    assert any(text.startswith("About 60 photos from 1 video.") for text in said)
-    dialog["videos"], dialog["rate"] = True, 3.0
+    press("Start here")
+    assert dialog["start"] == 0.0
+    seen.at = 10.0  # Now it is: the one before the slider's time.
+    window.frames()
+    press("Start here")
+    dialog["time"], seen.at = 20.03, 20.0
+    window.frames()
+    press("End here")
+    assert (dialog["start"], round(dialog["end"], 4)) == (10.0, 20.0167) and round(shown[-1], 2) == 20.03
+    dialog["how"], dialog["every"] = 1, 15
+    window.frames()
+    assert "About 21 photos from 1 video, 2 a second. They are saved in the project." in said  # Both ends used.
+    assert window.ui._video_settings(dialog) == {"videos": None, "video_rate": 0, "video_every": 15,
+                                                 "video_start": 10.0, "video_end": 20.017}
+    dialog["every"], dialog["time"] = 1, 30.0
+    window.frames()
+    assert shown[-1] == 30.0 - 1 / 30  # The end of the video is its last frame.
+    assert "About 301 photos from 1 video, 30 a second. They are saved in the project." in said
+    dialog["every"] = 15
+    press("Whole video")
+    assert (dialog["start"], dialog["end"]) == (0.0, 0.0)
+    dialog["start"], dialog["videos"], dialog["how"] = 5.0, True, 1
     said.clear()
     window.frames()
-    assert any(text.startswith("About 180 photos from 2 videos.") for text in said)
-    assert window.ui._video_settings(dialog) == {"videos": True, "video_rate": 3.0}
+    assert "closed" in shown and dialog["start"] == 0.0  # A part is chosen of one video only.
+    assert "About 120 photos from 2 videos, 2 a second. They are saved in the project." in said
+    assert window.ui._video_settings(dialog) == {"videos": True, "video_rate": 0, "video_every": 15}

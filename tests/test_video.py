@@ -61,6 +61,90 @@ def test_the_sharpest_frame_of_each_stretch_is_taken(tmp_path, ending):
     assert names(tmp_path / "out") == [f"frame_{n:06d}.jpg" for n in (3, 17, 25, 38)]
 
 
+@pytest.mark.parametrize("ending", [".mp4", ".avi"])
+def test_one_every_n_frames_is_the_sharpest_of_each_run(tmp_path, ending):
+    path = clip(tmp_path / f"walk{ending}", sharp=(3, 17, 25, 38))
+    assert video.extract(path, tmp_path / "ten", every=10) == 4
+    assert names(tmp_path / "ten") == [f"frame_{n:06d}.jpg" for n in (3, 17, 25, 38)]
+    assert video.extract(path, tmp_path / "all", every=1) == 40
+    assert names(tmp_path / "all") == [f"frame_{n:06d}.jpg" for n in range(40)]
+
+
+@pytest.mark.parametrize("how, made", [
+    ({"rate": 2, "start": 1.0, "end": 3.0}, (25, 38, 47, 51)),       # stretches of half a second
+    ({"every": 10, "start": 1.0, "end": 3.0}, (25, 38, 47, 51)),     # runs of ten frames
+    ({"every": 1, "start": 3.5}, tuple(range(70, 80))),
+    ({"every": 1, "end": 0.5}, tuple(range(10))),
+    ({"every": 10, "start": 1.04, "end": 2.96}, (25, 38, 47, 51)),  # into a run: all of it
+])
+def test_only_the_chosen_part_is_used(tmp_path, how, made):
+    path = clip(tmp_path / "walk.mp4", seconds=4.0, sharp=(3, 17, 25, 38, 47, 51, 66, 72))
+    assert video.extract(path, tmp_path / "out", **how) == len(made)
+    assert names(tmp_path / "out") == [f"frame_{n:06d}.jpg" for n in made]
+    every = how.get("every") or FPS // how["rate"]
+    assert video.probe(path).taken(every, how.get("start", 0.0), how.get("end", 0.0)) == len(made)
+
+
+def test_parts_of_a_range_make_the_same_photos_as_one_pass(tmp_path, monkeypatch):
+    path = clip(tmp_path / "long.mp4", seconds=13, sharp=range(4, 260, 7))
+    made = []
+    for workers in (1, 3):
+        monkeypatch.setattr(video, "_workers", lambda _video, n=workers: n)
+        folder = tmp_path / f"by {workers}"
+        assert video.extract(path, folder, every=5, start=1.5, end=12.0) == 42
+        made.append({p.name: p.read_bytes() for p in folder.iterdir()})
+    assert made[0] == made[1]
+
+
+def test_what_a_part_gives_is_said_before(tmp_path):
+    seen = video.Video(30.0, 30.0, 1920, 1080)
+    assert seen.taken(15) == 60 and seen.taken(1) == 900 and seen.taken(15, 10.0, 20.0) == 20
+    assert seen.taken(15, 25.0, 99.0) == 10  # An end after the video's is its end.
+
+
+@pytest.mark.parametrize("how", [{"every": -1}, {"start": -1.0}, {"start": 3.0, "end": 2.0}])
+def test_a_wrong_part_is_refused(how):
+    with pytest.raises(ValueError):
+        video.check_rate(video.AUTO, **{"every": 0, **how})
+
+
+def test_the_preview_shows_the_frame_asked_for(tmp_path):
+    from aertak.studio.preview import Preview
+    path = clip(tmp_path / "walk.mp4", seconds=4.0)
+    preview = Preview(path)
+    try:
+        # Read on, looked for, and the very end of the video, which is its last frame.
+        for want, frame in ((2.0, 2.0), (2.5, 2.5), (0.5, 0.5), (video.probe(path).seconds, 3.95)):
+            preview.show(want)
+            ends = time.time() + 20
+            while abs(preview.at - frame) > 0.01 and time.time() < ends:
+                time.sleep(0.01)
+            assert abs(preview.at - frame) <= 0.01 and preview.pixels.shape == (240, 320, 4)
+    finally:
+        preview.close()
+
+
+def test_the_preview_reads_on_while_the_window_holds_python(tmp_path):
+    """Studio's drawing holds Python's lock for long stretches; the preview must not wait for it."""
+    import random
+
+    from aertak.studio.preview import Preview
+    path = clip(tmp_path / "walk.mp4", seconds=4.0)
+    busy = [random.random() for _ in range(4_000_000)]
+    preview = Preview(path)
+    try:
+        ends = time.time() + 30
+        while preview.at < 0 and time.time() < ends:
+            time.sleep(0.01)
+        preview.show(2.5)
+        started = time.perf_counter()
+        sorted(busy)  # One long call that keeps the lock, as drawing a frame of the window does.
+        assert time.perf_counter() - started > 0.5
+        assert abs(preview.at - 2.5) <= 0.01
+    finally:
+        preview.close()
+
+
 def test_parts_make_the_same_photos_as_one_pass(tmp_path, monkeypatch):
     path = clip(tmp_path / "long.mp4", seconds=13, sharp=range(4, 260, 7))
     made = []
@@ -162,6 +246,8 @@ def test_videos_come_into_a_project(lib, tmp_path):
     chunk = add(lib, project, [folder / "one.mp4"], video_rate=5)
     assert chunk["photos"][-1]["folder"] == "photos/one 2" and chunk["photos"][-1]["count"] == 10
     assert Project.open(project.file).photo_count("chunk-1") == 16
+    chunk = add(lib, project, [folder / "one.mp4"], video_rate=0, video_every=4, video_start=0.4, video_end=1.2)
+    assert chunk["photos"][-1]["folder"] == "photos/one 3" and chunk["photos"][-1]["count"] == 4
 
 
 def test_one_unreadable_video_does_not_lose_the_others(lib, tmp_path):
@@ -181,6 +267,8 @@ def test_wrong_requests_are_refused_at_once(lib, tmp_path):
         lib.add_folders(project, "chunk-1", [str(text)])
     with pytest.raises(ValueError):
         lib.add_folders(project, "chunk-1", [str(clip(tmp_path / "a.mp4", 0.5))], video_rate=-1)
+    with pytest.raises(ValueError):
+        lib.add_folders(project, "chunk-1", [str(tmp_path / "a.mp4")], video_start=2.0, video_end=1.0)
     assert "adding" not in project.chunk("chunk-1")
 
 
@@ -198,7 +286,8 @@ def test_videos_dropped_on_studio_open_the_dialog(tmp_path):
     one, two = str(clip(tmp_path / "a.mp4", 0.5)), str(clip(tmp_path / "b.mp4", 0.5))
     asked = []
     link = SimpleNamespace(page=EXPLORER, ui=SimpleNamespace(ask_new=lambda p: asked.append(("new", p)),
-                                                             ask_add=lambda p: asked.append(("add", p))))
+                                                             ask_add=lambda p: asked.append(("add", p)),
+                                                             take_dropped=lambda p: False))
     assert StudioLink.dropped(link, [one])
     link.page = PROJECT
     assert StudioLink.dropped(link, [one, two])
@@ -206,6 +295,8 @@ def test_videos_dropped_on_studio_open_the_dialog(tmp_path):
     assert not StudioLink.dropped(link, [str(tmp_path)])
     assert StudioLink.dropped(link, [one]) and link.page == EXPLORER
     assert asked == [("new", [one]), ("add", [one, two]), ("new", [one])]
+    link.ui.take_dropped = lambda p: asked.append(("taken", p)) or True  # A window for photos is open.
+    assert StudioLink.dropped(link, [two]) and asked[-1] == ("taken", [two])
 
 
 def test_a_folder_without_photos_does_not_lose_the_others(lib, tmp_path):
@@ -220,7 +311,7 @@ def test_adding_is_work_that_is_not_lost_or_left_half_done(lib, tmp_path, monkey
     from aertak import library
     started = threading.Event()
 
-    def slow(_project, _video, _rate, progress):
+    def slow(_project, _video, _rate, progress, *_part):
         started.set()
         while True:
             progress(1, 2)

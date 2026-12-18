@@ -40,6 +40,10 @@ def build() -> argparse.ArgumentParser:
     c.add_argument("--videos", action="store_true", help="also use the videos in folders that have photos")
     c.add_argument("--video-rate", type=float, default=AUTO, metavar="N",
                    help="photos to take per second of video (default: more where the camera moves fast)")
+    c.add_argument("--video-every", type=int, default=0, metavar="N",
+                   help="instead, one photo every N frames of video, the sharpest of them; 1 takes every frame")
+    c.add_argument("--video-start", type=float, default=0.0, metavar="S", help="use each video from S seconds on")
+    c.add_argument("--video-end", type=float, default=0.0, metavar="S", help="use each video up to S seconds")
     c = command("run", "Process one or more projects.")
     c.add_argument("projects", nargs="+", metavar="project")
     c.add_argument("--preset", default="", help="see 'aertak presets'")
@@ -153,7 +157,8 @@ def act(a: argparse.Namespace) -> int:
         chunk = _chunk(p, a.chunk)
         client.post(f"/projects/{p['id']}/chunks/{chunk['id']}/folders",
                     folders=[str(Path(f).resolve()) for f in a.folders], keep=a.keep,
-                    videos=a.videos or None, video_rate=a.video_rate)
+                    videos=a.videos or None, video_rate=a.video_rate,
+                    video_every=a.video_every, video_start=a.video_start, video_end=a.video_end)
         while True:
             p = client.get(f"/projects/{p['id']}")
             chunk = _chunk(p, chunk["id"])
