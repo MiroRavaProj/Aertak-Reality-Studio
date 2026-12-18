@@ -25,8 +25,19 @@ is `src/engine/survey`.
 ## Features and matches
 
 - SIFT: image doubled, 3 levels per octave, σ 1.6, up to two orientations, 128-byte L1-root
-  descriptors; whole levels from the coarsest until 6,000 features, at most 9,000. The pyramid,
-  detection and descriptors stay on the GPU; descriptors stay there for matching.
+  descriptors. **Alignment quality** sets the size and the number: Balanced (the default) searches
+  2,000 px on the longest side and keeps whole levels from the coarsest until 6,000 features, at most
+  9,000 (SiftGPU's rule); Fast keeps exactly 4,096 at 1,600 px, High exactly 8,192 at 2,400 px, those of
+  largest scale (equal scales by place and angle, so they repeat exactly), as COLMAP's
+  `max_num_features`. The GPU decides which keypoints to describe from a histogram of their scales:
+  one submission and one wait a photo. The pyramid, detection and descriptors stay on the GPU;
+  descriptors stay there for matching. Each quality has its own database, and High, which needs
+  larger working copies, its own copies.
+- Every pixel tolerance (verification, start, adjustment, filters) and the reported error count
+  pixels of the image the features were found in, not of the stored working copy, whose size follows
+  **Training photo size**: the database records each camera's pixel scale, verification widens its
+  4 px by it, and the adjustment works on keypoints and lenses divided by it. A larger Training photo
+  size, or photos of several sizes, then align with the same tolerances.
 - Matching: brute force on 8-bit dot products, ratio 0.8, cross-check. Each pair is verified by
   RANSAC on the fundamental matrix and a homography (adaptive trials, 4 px), seeded by the pair,
   so results repeat exactly whatever the batching.

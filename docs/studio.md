@@ -116,6 +116,12 @@ finds the sky (50 MB) is downloaded at its first use into `~/.aertak/models`; wi
 step runs unmasked and its log says so. It runs through DirectML on any DirectX 12 GPU, else on the CPU. Grey (thermal) photos are used whole,
 as are photos looking steeply down when aligning.
 
+The alignment's **Alignment quality** chooses how closely the photos are searched for the points they share.
+**Balanced**, the default, finds 6,000 to 9,000 points a photo at 2,000 pixels. **Fast** keeps exactly 4,096 at
+1,600 pixels, for large surveys and videos with plenty of texture: features and matching take about half the time.
+**High** keeps 8,192 at 2,400 pixels, for sets with little texture or overlap; it is slower, and no more exact where
+Balanced already aligns every photo. Each quality keeps its own features, so going back to one reuses them.
+
 On Studio's first page, **GPU API** chooses Vulkan or Direct3D 12 for every step. The alignment's
 advanced **Large-survey solver precision** (Fast, Balanced, Precise) matters only for surveys too large
 for an exact solve on the GPU: higher is slower and places weakly linked photos more exactly.

@@ -3,6 +3,12 @@ from aertak import sky
 from aertak.tools.base import ALIGN, Setting, Tool
 
 SETTINGS = (
+    Setting("align_quality", "Alignment quality", "balanced", choices=("fast", "balanced", "high"),
+            names=("Fast", "Balanced", "High"),
+            about="How closely the photos are searched for the points they share. Fast: 4,096 points a "
+                  "photo at 1,600 pixels, features and matching in about half the time, for large surveys "
+                  "and videos with plenty of texture. Balanced: 6,000 to 9,000 at 2,000 pixels. High: "
+                  "8,192 at 2,400 pixels, for sets with little texture or overlap; slower."),
     Setting("image_size", "Training photo size", 1600, minimum=800, maximum=6000, advanced=True,
             about="Longest side, in pixels, of the photos the model trains on."),
     Setting("video_stride", "Use every Nth video frame", 2, minimum=1, maximum=50, advanced=True),

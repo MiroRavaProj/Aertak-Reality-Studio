@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import time
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
@@ -27,6 +28,34 @@ FEATURE_SIZE = 2000
 MAX_FEATURES = 6000
 HARD_MAX_FEATURES = 9000
 FACE_FEATURES, FACE_HARD_MAX = 2000, 3000  # Of one face of a panorama: twice a photo's in all.
+
+
+@dataclass(frozen=True)
+class AlignQuality:
+    """How the features of a photo are found: at most ``size`` pixels on its longest side, and
+    ``features`` of them; ``exact``: exactly that many, the largest, else whole levels from the
+    coarsest until there are that many, at most 1.5 times as many (SiftGPU's rule)."""
+    size: int
+    features: int
+    exact: bool
+
+    def sift(self, faces: bool = False) -> SiftOptions:
+        """The options of a photo's search, or of one face of a panorama (a third of a photo's each)."""
+        if not self.exact:
+            return SiftOptions(FACE_FEATURES, FACE_HARD_MAX) if faces else SiftOptions(self.features, HARD_MAX_FEATURES)
+        count = self.features // 3 if faces else self.features
+        return SiftOptions(count, count, exact=True)
+
+    def describe(self) -> str:
+        if self.exact:
+            return f"{self.features:,} a photo at {self.size:,} px"
+        return f"{self.features:,} to {HARD_MAX_FEATURES:,} a photo at {self.size:,} px"
+
+
+QUALITY = {"fast": AlignQuality(1600, 4096, True),
+           "balanced": AlignQuality(FEATURE_SIZE, MAX_FEATURES, False),
+           "high": AlignQuality(2400, 8192, True)}
+DEFAULT_QUALITY = "balanced"
 FULL_FRAME_DIAGONAL = 43.27  # mm; COLMAP's 35 mm equivalent focal length is diagonal-based.
 DEFAULT_FOCAL = 1.2
 DECODERS = 8
@@ -64,15 +93,15 @@ class Correspondences:
                  stopped: Callable[[], bool] = lambda: False,
                  sky: Callable[[str], np.ndarray | None] = lambda name: None,
                  panoramas: set[str] | frozenset[str] = frozenset(), hide_below: float = 0.0,
-                 feature_size: int = FEATURE_SIZE) -> None:
+                 quality: AlignQuality = QUALITY[DEFAULT_QUALITY]) -> None:
         """``panoramas``: the photos whose working copy is a sheet; ``sky`` gives six masks for them.
-        ``hide_below``: no features within so many degrees of straight down in them. ``feature_size``:
-        the longest side, in pixels, the features of the other photos are found at."""
+        ``hide_below``: no features within so many degrees of straight down in them. ``quality``: the
+        size the features of the other photos are found at, and how many."""
         self.gpu, self.database, self.images = gpu, Path(database), Path(images)
         self.progress, self.stopped, self.sky = progress, stopped, sky
         self.panoramas, self.hide_below = panoramas, float(hide_below)
-        self.feature_size = int(feature_size)
-        self.sift = Sift(gpu.commands, gpu.kernels, SiftOptions(MAX_FEATURES, HARD_MAX_FEATURES))
+        self.quality, self.feature_size = quality, int(quality.size)
+        self.sift = Sift(gpu.commands, gpu.kernels, quality.sift())
         self.matcher = Matcher(gpu.commands, gpu.kernels, MatchOptions())
         self.features: dict[str, Features] = {}  # Those with descriptors on the GPU.
         self.resident = RESIDENT
@@ -143,7 +172,7 @@ class Correspondences:
         tile = sheet.shape[0] // cube.ROWS
         focal, usual = cube.focal_of(tile), self.sift.options
         keypoints, descriptors = [], []
-        self.sift.options = SiftOptions(FACE_FEATURES, FACE_HARD_MAX)
+        self.sift.options = self.quality.sift(faces=True)
         try:
             for face, image in enumerate(cube.tiles(sheet)):
                 found = self.sift.extract(image, sky[face] if sky else None)

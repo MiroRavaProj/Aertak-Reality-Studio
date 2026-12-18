@@ -4,7 +4,10 @@
 doubled (first octave -1), three levels an octave, peak threshold 0.02 / 3, edge threshold 10,
 two orientations, L1-root descriptors as bytes. Like SiftGPU under COLMAP, whole levels are kept
 from the coarsest down until ``max_features`` is reached; above ``hard_max`` the largest ones
-stay. Keypoints are COLMAP's (x, y, a11, a12, a21, a22), the image's corner at (0, 0); descriptors
+stay. With ``exact``, as COLMAP's max_num_features, exactly ``max_features`` stay (fewer only where
+the photo has fewer outside its sky): those of largest scale, equal scales by place and angle. The
+GPU decides which levels or scales to describe, so a photo is one submission and one wait.
+Keypoints are COLMAP's (x, y, a11, a12, a21, a22), the image's corner at (0, 0); descriptors
 match SiftGPU's for the same keypoint."""
 from __future__ import annotations
 
@@ -26,11 +29,15 @@ SIGMA0 = 1.6
 MIN_OCTAVE_SIZE = 16
 CAPACITY = 1 << 18
 HISTOGRAM = 16 * 16
+FINE_BINS = 1024  # The shader's bins of log2 of a keypoint's scale.
+RAW = 1 << 14  # Descriptors there is room for before a photo with more needs more.
+_ARGS = _USAGE | spy.BufferUsage.indirect_argument
 
 
 class SiftKernels(ComputePass):
-    KERNELS = {name: (_SHADER, name) for name in ("upsample", "blur", "downsample", "detect", "orient", "choose",
-                                                     "describe", "reorder")}
+    KERNELS = {name: (_SHADER, name) for name in ("upsample", "blur", "downsample", "detect", "launchOrient",
+                                                     "orient", "cut", "choose", "launchDescribe", "describe",
+                                                     "reorder")}
 
 
 @dataclass
@@ -51,6 +58,7 @@ class SiftOptions:
     hard_max: int = 9000
     peak_threshold: float = 0.02 / S
     edge_threshold: float = 10.0
+    exact: bool = False
 
 
 class Sift:
@@ -64,7 +72,8 @@ class Sift:
             ("image", "float"), ("tmp", "float"), ("pyramid", "float"), ("keypoints", "float4"),
             ("levels", "uint"), ("oriented", "float2"), ("counters", "uint"), ("octaves", "uint4"),
             ("histogram", "uint"), ("chosen", "uint"), ("placed", "float4"), ("placed_level", "uint"),
-            ("raw", "uint"), ("order", "uint"))}
+            ("raw", "uint"), ("order", "uint"), ("fine", "uint"), ("cuts", "uint"), ("sky", "uint"))}
+        self.args = spy.Tensor.empty(device=self.device, dtype="uint", shape=(9,), usage=_ARGS)
 
     def _octaves(self, width: int, height: int) -> list[tuple[int, int, int]]:
         out, offset, w, h = [], 0, 2 * width, 2 * height
@@ -87,9 +96,20 @@ class Sift:
         b["octaves"].write(np.array([(*x, 0) for x in octaves], np.uint32))
         b["counters"].write(np.zeros(4, np.uint32))
         b["histogram"].write(np.zeros(HISTOGRAM, np.uint32))
+        b["fine"].write(np.zeros(FINE_BINS, np.uint32))
+        b["cuts"].ensure(2)
         for name, count in (("keypoints", CAPACITY), ("levels", CAPACITY), ("oriented", 2 * CAPACITY),
                             ("chosen", 2 * CAPACITY), ("placed", 2 * CAPACITY), ("placed_level", 2 * CAPACITY)):
             b[name].ensure(count)
+        room = max(RAW, b["raw"].buffer.shape[0] // 32 if b["raw"].buffer is not None else 0)
+        b["raw"].ensure(32 * room)
+        cells = (0, 0)
+        if o.exact and sky is not None:  # Left out before the count; else after it, as SiftGPU's count is.
+            cells = (sky.shape[1], sky.shape[0])
+            b["sky"].write((np.asarray(sky) > 0).astype(np.uint32).ravel())
+            sky = None
+        else:
+            b["sky"].ensure(1)
         sigmas = SIGMA0 * 2.0 ** ((np.arange(LEVELS) - 1) / S)
         tmp = b["tmp"].storage
         with self.commands.recording("sfm_sift"):
@@ -110,35 +130,48 @@ class Sift:
                                        counters=b["counters"].storage, base=base, w=w, h=h, octave=index,
                                        threshold=float(o.peak_threshold), edge=float(o.edge_threshold),
                                        capacity=CAPACITY)
-            self.commands.dispatch(k.orient, "sfm_sift", thread_count=[CAPACITY, 1, 1], pyramid=pyramid,
-                                   keypoints=b["keypoints"].storage, levels=b["levels"].storage,
-                                   octaves=b["octaves"].storage, oriented=b["oriented"].storage,
-                                   counters=b["counters"].storage, histogram=b["histogram"].storage,
-                                   capacity=CAPACITY, oriented_capacity=2 * CAPACITY)
+            self.commands.dispatch(k.launchOrient, "sfm_sift", thread_count=[1, 1, 1],
+                                   counters=b["counters"].storage, args=self.args.storage, capacity=CAPACITY)
+            self.commands.dispatch_indirect(k.orient, "sfm_sift", self.args, 0, pyramid=pyramid,
+                                            keypoints=b["keypoints"].storage, levels=b["levels"].storage,
+                                            octaves=b["octaves"].storage, oriented=b["oriented"].storage,
+                                            counters=b["counters"].storage, histogram=b["histogram"].storage,
+                                            fine=b["fine"].storage, sky=b["sky"].storage, cells=spy.math.uint2(*cells),
+                                            w=width, h=height, capacity=CAPACITY, oriented_capacity=2 * CAPACITY)
+            self.commands.dispatch(k.cut, "sfm_sift", thread_count=[1, 1, 1], counters=b["counters"].storage,
+                                   histogram=b["histogram"].storage, fine=b["fine"].storage, cuts=b["cuts"].storage,
+                                   args=self.args.storage, max_features=int(o.max_features), exact=int(o.exact),
+                                   oriented_capacity=2 * CAPACITY)
+            self.commands.dispatch_indirect(k.choose, "sfm_sift", self.args, 12, keypoints=b["keypoints"].storage,
+                                            levels=b["levels"].storage, oriented=b["oriented"].storage,
+                                            counters=b["counters"].storage, chosen=b["chosen"].storage,
+                                            placed=b["placed"].storage, placed_level=b["placed_level"].storage,
+                                            cuts=b["cuts"].storage, exact=int(o.exact), oriented_capacity=2 * CAPACITY)
+            self.commands.dispatch(k.launchDescribe, "sfm_sift", thread_count=[1, 1, 1],
+                                   counters=b["counters"].storage, args=self.args.storage, capacity=room)
+            self.commands.dispatch_indirect(k.describe, "sfm_sift", self.args, 24, **self._describing(pyramid, room))
         self._wait()
-        cut, count = self._cut(b["histogram"].read(np.uint32, HISTOGRAM))
+        count = int(b["counters"].read(np.uint32, 4)[2])
         if not count:
             return Features(np.zeros((0, 6), np.float32), None)
-        b["raw"].ensure(32 * count)
-        with self.commands.recording("sfm_sift"):
-            self.commands.dispatch(k.choose, "sfm_sift", thread_count=[2 * CAPACITY, 1, 1],
-                                   keypoints=b["keypoints"].storage, levels=b["levels"].storage,
-                                   oriented=b["oriented"].storage, counters=b["counters"].storage,
-                                   chosen=b["chosen"].storage, placed=b["placed"].storage,
-                                   placed_level=b["placed_level"].storage, cut=cut, oriented_capacity=2 * CAPACITY)
-            self.commands.dispatch(k.describe, "sfm_sift", thread_count=[count, 1, 1], pyramid=pyramid,
-                                   keypoints=b["keypoints"].storage, levels=b["levels"].storage,
-                                   octaves=b["octaves"].storage, oriented=b["oriented"].storage,
-                                   chosen=b["chosen"].storage, descriptors=b["raw"].storage, count=count)
-        self._wait()
+        if count > room:  # More than there was room for: all of them again, with room for them.
+            b["raw"].ensure(32 * count)
+            with self.commands.recording("sfm_sift"):
+                self.commands.dispatch(k.describe, "sfm_sift", thread_count=[count, 1, 1],
+                                       **self._describing(pyramid, count))
+            self._wait()
         placed = b["placed"].read(np.float32, 4 * count).reshape(count, 4)
         level = b["placed_level"].read(np.uint32, count).astype(np.int64)
-        order = np.lexsort((placed[:, 3], placed[:, 0], placed[:, 1], -level))
+        if o.exact:
+            top = np.lexsort((placed[:, 3], placed[:, 0], placed[:, 1], -placed[:, 2]))[:o.max_features]
+            order = top[np.lexsort((placed[top, 3], placed[top, 0], placed[top, 1], -level[top]))]
+        else:
+            order = np.lexsort((placed[:, 3], placed[:, 0], placed[:, 1], -level))
         if sky is not None:
             order = order[~at_points(sky, placed[order, 0], placed[order, 1], width, height)]
             if not len(order):
                 return Features(np.zeros((0, 6), np.float32), None)
-        if len(order) > o.hard_max:
+        if not o.exact and len(order) > o.hard_max:
             largest = np.argsort(-placed[order, 2], kind="stable")[:o.hard_max]
             order = order[np.sort(largest)]
         n = len(order)
@@ -152,15 +185,11 @@ class Sift:
         c, s = sigma * np.cos(angle), sigma * np.sin(angle)
         return Features(np.stack([x, y, c, -s, s, c], 1).astype(np.float32), descriptors)
 
-    def _cut(self, histogram: np.ndarray) -> tuple[int, int]:
-        """The finest level kept (levels from the coarsest down until max_features) and the
-        oriented keypoints from it up."""
-        keys = np.flatnonzero(histogram)[::-1]
-        if not len(keys):
-            return HISTOGRAM, 0
-        total = np.cumsum(histogram[keys])
-        last = min(int(np.searchsorted(total, self.options.max_features)), len(keys) - 1)
-        return int(keys[last]), int(total[last])
+    def _describing(self, pyramid, room: int) -> dict:
+        b = self.b
+        return dict(pyramid=pyramid, keypoints=b["keypoints"].storage, levels=b["levels"].storage,
+                    octaves=b["octaves"].storage, oriented=b["oriented"].storage, chosen=b["chosen"].storage,
+                    descriptors=b["raw"].storage, counters=b["counters"].storage, capacity=room)
 
     def _blur(self, src, src_base: int, dst, dst_base: int, w: int, h: int, sigma: float) -> None:
         tmp, middle = self.b["tmp"].storage, self.middle  # The doubled image is in tmp's first half.
