@@ -2,7 +2,7 @@
 
 Each release's section here is the top of its release page on GitHub.
 
-## Unreleased
+## 0.5.1
 
 **New**
 - A new project asks for its photos or videos at once, in a window you can drop them on. Adding a video: the window shows it, to play and seek, and takes only the part between **Start here** and **End here**; photos can be one every N frames, 1 for all, and it says about how many that gives. The command line has `--video-every`, `--video-start` and `--video-end`.
