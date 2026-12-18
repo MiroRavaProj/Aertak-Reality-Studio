@@ -64,6 +64,12 @@ stretches, and the sharpest frame of each becomes a photo.
 - **Let Aertak choose** takes about 2 photos a second where the camera is slow, up to 8 where it moves or turns
   fast, so that each still shows much of what the one before did. **One every N frames** takes the sharpest of each
   run of N frames; 1 takes every frame. The dialog says about how many photos that gives.
+- **Leave out blurred photos** (on by default) leaves out a photo whose edges are smeared by more than 8 pixels
+  beyond what the camera always leaves, by a fast turn or a bump, and keeps the sharp one nearest to it if there is
+  one. Never three in a row, so that the photos still connect.
+- **Leave out repeated photos** (on by default) gives one photo where the camera stands still or hardly moves,
+  instead of the same view again and again.
+- Only the photos kept are written. A video larger than 1080p is decoded by the graphics card where it can.
 - If parts of a walk are left out of the alignment, film it again more slowly, or take more photos.
 - The photos are saved in the project, also with **Leave the photos where they are**. The video is only read.
 - A folder of videos adds them all, each with a lens of its own. In a folder that also holds photos the videos are
@@ -178,6 +184,7 @@ result: without it, splats in the region would imitate the walls behind a person
 .\aertak add "Golf" "E:\photos\golf"
 .\aertak add "Golf" "E:\videos\golf.mp4" --video-rate 3
 .\aertak add "Golf" "E:\videos\golf.mp4" --video-every 10 --video-start 12 --video-end 95
+.\aertak add "Golf" "E:\videos\golf.mp4" --video-blur 8 --video-repeat 6
 .\aertak run "Golf" --preset balanced --wait
 .\aertak run "Golf" --step perfgs:quality=quality --step ortho --step dsm
 .\aertak queue | list | show "Golf" | logs "Golf" -f | stop "Golf" | resume "Golf"
