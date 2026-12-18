@@ -236,9 +236,10 @@ def test_photos_that_look_alike_are_paired():
     assert pairs and all(i % 3 == j % 3 for i, j in pairs)
 
 
-def test_a_model_without_gps_is_placed_at_the_spacing_it_started_from(tmp_path, monkeypatch):
+def test_a_model_without_gps_is_placed_at_one_size(tmp_path, monkeypatch):
     """The refinement leaves the scale of photos without GPS free; however far it drifted, the placed
-    model has the photos LOCAL_SPACING apart, so the same photos give the same scale."""
+    model has the extent the training measures (1.1 times the farthest photo from their mean) at
+    LOCAL_EXTENT, so the same photos give the same scale."""
     from types import SimpleNamespace
 
     from engine.survey import engine as E
@@ -259,6 +260,12 @@ def test_a_model_without_gps_is_placed_at_the_spacing_it_started_from(tmp_path, 
         (_, fit), = engine._place(tmp_path / str(drift))
         placed.append(fit.apply(model.centres))
     for p in placed:
-        spacing = np.sort(np.linalg.norm(p[:, None] - p[None], axis=2), axis=1)[:, 1]
-        assert np.median(spacing) == pytest.approx(E.LOCAL_SPACING)
+        assert 1.1 * np.linalg.norm(p - p.mean(axis=0), axis=1).max() == pytest.approx(E.LOCAL_EXTENT)
         assert np.allclose(p, placed[0])
+
+
+def test_level_sets_extent():
+    centres = np.c_[np.arange(11) * 3.0, np.zeros(11), np.ones(11)]
+    rotations = np.tile(np.diag([1.0, -1.0, -1.0]), (11, 1, 1))
+    fit = A.level(centres, rotations, extent=100.0)
+    assert fit.scale == pytest.approx(100.0 / (1.1 * 15.0))

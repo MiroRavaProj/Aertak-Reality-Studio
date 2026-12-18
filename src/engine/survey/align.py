@@ -88,10 +88,11 @@ def reconstruction_up(rotations: np.ndarray) -> np.ndarray:
 
 
 def level(centres: np.ndarray, rotations: np.ndarray, spacing: float | None = None,
-          ground: np.ndarray | None = None) -> Fit:
+          ground: np.ndarray | None = None, extent: float | None = None) -> Fit:
     """For photos without GPS: turn the reconstruction's up to +z, scale it so neighbouring photos
-    are ``spacing`` apart (else keep the scale), the photos centred on x, y = 0 and the ground
-    (median of ``ground`` points, else the photos) at z = 0."""
+    are ``spacing`` apart, or so the training's extent (1.1 times the farthest photo from their mean)
+    is ``extent`` (else keep the scale), the photos centred on x, y = 0 and the ground (median of
+    ``ground`` points, else the photos) at z = 0."""
     centres = np.asarray(centres, dtype=np.float64)
     rotations = np.asarray(rotations, dtype=np.float64)
     # Up is perpendicular to every (level) camera x axis; with one heading, also to the (level) line
@@ -127,6 +128,9 @@ def level(centres: np.ndarray, rotations: np.ndarray, spacing: float | None = No
         d, _ = cKDTree(centres).query(centres, k=2)
         near = float(np.median(d[:, 1]))
         s = spacing / near if near > 1e-12 else 1.0
+    elif extent and len(centres) > 1:
+        far = 1.1 * float(np.linalg.norm(centres - centres.mean(axis=0), axis=1).max())
+        s = extent / far if far > 1e-12 else 1.0
     moved = s * centres @ r.T
     base = s * np.asarray(ground, dtype=np.float64) @ r.T if ground is not None and len(ground) else moved
     t = -np.array([moved[:, 0].mean(), moved[:, 1].mean(), float(np.median(base[:, 2]))])

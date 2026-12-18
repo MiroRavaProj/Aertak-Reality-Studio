@@ -56,7 +56,8 @@ STAGES = ("reading photos", "preparing photos", "features", "matching", "mapping
           "refining", "placing", "undistorting", "tiling")
 MIN_MODEL = 8
 MIN_LOCATED = 3  # fewer photos with GPS: all are aligned without it
-LOCAL_SPACING = 5.0  # photos without GPS: their median spacing, in the frame's units
+LOCAL_SPACING = 5.0  # photos without GPS: their median spacing at the start, in the frame's units
+LOCAL_EXTENT = 100.0  # and, placed, the training's extent: as a survey in metres, which training is set for
 
 
 @dataclass
@@ -460,9 +461,9 @@ class SurveyEngine(threading.Thread):
                 continue
             if self.frame.local:
                 # The refinement leaves the scale free, and it drifts (to 1e8 on some sets); training is
-                # not indifferent to it: the photos go back to the spacing they started from.
-                fit = A.level(model.centres, self._views(model.names, model.rotations), LOCAL_SPACING,
-                              ground=model.points)
+                # not indifferent to it: one size, whatever the photos, as the training measures it.
+                fit = A.level(model.centres, self._views(model.names, model.rotations), ground=model.points,
+                              extent=LOCAL_EXTENT)
                 self.sites.append({"label": f"site {len(self.sites) + 1}", "photos": len(model.names),
                                    "fit": fit.summary(), "used": fit.used})
                 placed.append((d, fit))

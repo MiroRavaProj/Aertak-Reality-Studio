@@ -64,9 +64,10 @@ When only some photos have GPS, `place_among` places all from the tracks, then m
 onto the GPS there is. Photos that also know their gimbal angles still start from those, and only the
 others take their start from the matches. At the end the model is fitted to the GPS of those that have it.
 
-Without any GPS the model has no scale of its own: it is levelled and set so that neighbouring photos
-are 5 units apart (the median), at the start and again once it is refined, as the refinement leaves
-the scale free and it can drift by orders of magnitude. Training is not indifferent to it.
+Without any GPS the model has no scale of its own. It starts levelled with neighbouring photos 5 units
+apart (the median); the refinement leaves the scale free, and it can drift by orders of magnitude. So
+the placed model is set to one size as the training measures it: 1.1 times the farthest photo from
+their mean is 100 units, about what a survey in metres gives. Training is not indifferent to it.
 
 Relative poses need the focal length. Where EXIF lacks it (video frames), it is the length at which
 most pairs' fundamental matrices make valid essential matrices. It counts only when random halves
