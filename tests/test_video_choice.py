@@ -239,18 +239,22 @@ def test_hardware_decoding_gives_what_the_processor_gives(tmp_path):
     path = tmp_path / "walk.mp4"
     noise = np.random.default_rng(1).integers(0, 255, (68, 120, 3), np.uint8)
     wide = cv2.resize(noise, None, fx=16, fy=16, interpolation=cv2.INTER_CUBIC)
-    with av.open(str(path), "w") as box:
+    for encoder in ("h264_nvenc", "h264"):  # A listed encoder may still not open without its graphics card.
         try:
-            stream = box.add_stream("h264_nvenc" if "h264_nvenc" in av.codecs_available else "h264", rate=FPS)
-        except Exception:
-            pytest.skip("no H.264 encoder to make a test video with")
-        stream.width, stream.height, stream.pix_fmt = 1920, 1088, "yuv420p"
-        for n in range(FPS):
-            for packet in stream.encode(av.VideoFrame.from_ndarray(np.ascontiguousarray(wide[:1088, n:n + 1920]),
-                                                                   format="bgr24")):
-                box.mux(packet)
-        for packet in stream.encode():
-            box.mux(packet)
+            with av.open(str(path), "w") as box:
+                stream = box.add_stream(encoder, rate=FPS)
+                stream.width, stream.height, stream.pix_fmt = 1920, 1088, "yuv420p"
+                for n in range(FPS):
+                    frame = av.VideoFrame.from_ndarray(np.ascontiguousarray(wide[:1088, n:n + 1920]), format="bgr24")
+                    for packet in stream.encode(frame):
+                        box.mux(packet)
+                for packet in stream.encode():
+                    box.mux(packet)
+            break
+        except (av.FFmpegError, ValueError):
+            continue
+    else:
+        pytest.skip("no H.264 encoder to make a test video with")
     graphics, processor = frames.Frames(path, 1, True), frames.Frames(path, 1, False)
     try:
         if not graphics.decoder:
