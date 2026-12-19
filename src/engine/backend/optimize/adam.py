@@ -4,7 +4,10 @@
 
 from __future__ import annotations
 
+import math
 from typing import TYPE_CHECKING
+
+import slangpy as spy
 
 from engine.backend.compute.gpu import CommandRecorder
 from engine.backend.compute.kernels import KernelLibrary
@@ -20,8 +23,6 @@ from engine.backend.optimize.mean_noise import mean_noise_adam_fields
 from engine.common.sh import sh_rest_coeffs
 
 if TYPE_CHECKING:
-    import slangpy as spy
-
     from engine.config.config import AdamLRs, MeanNoiseConfig, RegularizationConfig, ViewSizeConfig
 
 # Must match optimizers/adam.slang.
@@ -63,8 +64,19 @@ class AdamOptimizer(ComputePass):
                  view_size: ViewSizeConfig | None = None,
                  tracking: DensificationResources | None = None,
                  last_rendered: spy.Tensor | None = None,
-                 mean_noise: MeanNoiseConfig | None = None) -> None:
-        super().__init__(commands, kernels)
+                 mean_noise: MeanNoiseConfig | None = None,
+                 camera=None, fused: bool = False) -> None:
+        """``camera``: what holds this step's ``camera_buffer`` (the rasterizer); the SH rest step needs it.
+        ``fused``: build the fused step (#94) too, which :meth:`record` runs when given its bindings."""
+        super().__init__(commands, kernels, extra_kernels=(
+            {"fused": ("optimizers/fused_step.slang", "fusedBackwardAdam")},) if fused else ())
+        self._camera = camera
+        self._regularization = regularization
+        # The fused kernel binds the SH rest buffers unconditionally: a placeholder when the run has none.
+        self._placeholders = None
+        if fused and sh is None:
+            self._placeholders = tuple(commands.runtime.device.create_buffer(
+                size=16, usage=spy.BufferUsage.shader_resource | spy.BufferUsage.unordered_access) for _ in range(2))
         self._primitive = primitive
         self._adam = adam
         self._gradients = gradients
@@ -115,10 +127,14 @@ class AdamOptimizer(ComputePass):
         return {"peak_weight": self._cluster_visible.storage}
 
     def record(self, lrs: AdamLRs, sh_degree: int, opacity_reg: float = 0.0,
-               mean_noise: float = 0.0, peak_scale: float = 0.0) -> None:
+               mean_noise: float = 0.0, peak_scale: float = 0.0, gradient_degree: int | None = None,
+               fused: dict | None = None) -> None:
         """``opacity_reg``: this step's lambda(t), applied to the splats the backward rendered this step.
         ``mean_noise``: this step's exploration-noise scale (``MeanNoiseConfig.scale_at``), on the same splats;
-        ``peak_scale``: the factor from stored to true peak weights for its peak gate, 0 when not tracked."""
+        ``peak_scale``: the factor from stored to true peak weights for its peak gate, 0 when not tracked.
+        ``gradient_degree``: the SH degree the forward rendered with, when a test steps a different width.
+        ``fused``: the backward's bindings (``RasterBackward.fused_kwargs``) to run the fused step (#94), which
+        also does the projection and SH backward and the regularizers; None runs the split chain's Adam."""
         self.step_count += 1
         if not self._gates_opacity:
             opacity_reg = 0.0
@@ -135,6 +151,28 @@ class AdamOptimizer(ComputePass):
             count_buf=count.storage,
             dispatch_args=args.storage,
             max_splats=self._capacity)
+        cfg = {
+            "lr_mean": lrs.mean,
+            "lr_scale": lrs.scale,
+            "lr_rot": lrs.rot,
+            "lr_opacity": lrs.opacity,
+            "lr_color": lrs.color,
+            "bias_correction1": bc1,
+            "bias_correction2": bc2,
+            "step": self.step_count,
+            "colour_range_hi": self._colour_range[0],
+            "colour_range_lo": self._colour_range[1],
+            **self._view_size_cfg,
+            "opacity_reg": float(opacity_reg),
+            **noise_fields,
+        }
+        if fused is not None:
+            self._record_fused(lrs, sh_degree, args, count, cfg, fused)
+            return
+        # The SH rest step first: it reads the colour gradient adamStep resets and the mean it moves (#88).
+        if self._sh is not None:
+            self._record_rest(lrs, sh_degree, args, count, bc1, bc2,
+                              sh_degree if gradient_degree is None else gradient_degree)
         with self._marker_group("adam_main"):
             self._dispatch_indirect(self._k.adam, "adam", args,
                 gaussians=self._primitive.values.storage,
@@ -146,32 +184,70 @@ class AdamOptimizer(ComputePass):
                 last_rendered=(self._last_rendered if self._last_rendered is not None
                                else self._cluster_visible).storage,
                 **self.mean_noise_kwargs(),
-                cfg={
-                    "lr_mean": lrs.mean,
-                    "lr_scale": lrs.scale,
-                    "lr_rot": lrs.rot,
-                    "lr_opacity": lrs.opacity,
-                    "lr_color": lrs.color,
-                    "bias_correction1": bc1,
-                    "bias_correction2": bc2,
-                    "step": self.step_count,
-                    "colour_range_hi": self._colour_range[0],
-                    "colour_range_lo": self._colour_range[1],
-                    **self._view_size_cfg,
-                    "opacity_reg": float(opacity_reg),
-                    **noise_fields,
-                },
+                cfg=cfg,
                 pixels_per_step=self._pixels)
 
-        if self._sh is None:
-            return
+    def _record_fused(self, lrs: AdamLRs, sh_degree: int, args, count, cfg: dict, backward: dict) -> None:
+        grads = self._gradients.params
+        reg = self._regularization
+        sh = self._sh
+        rest_floats = sh.rest_floats if sh is not None else 0
+        active_rest = min(sh_rest_coeffs(sh_degree) * 3, rest_floats) if sh_degree else 0
+        with self._marker_group("fused_step"):
+            self._dispatch_indirect(self._k.fused, "fused_step", args,
+                gaussians=self._primitive.values.storage,
+                adam_state=self._adam.state.storage,
+                num_gaussians_counter=count.storage,
+                camera=backward["camera"],
+                **backward["seeds"],
+                grad_opacity=grads["opacity"].storage,
+                grad_color_r=grads["color_r"].storage,
+                grad_color_g=grads["color_g"].storage,
+                grad_color_b=grads["color_b"].storage,
+                filter_3D=backward["filter_3D"],
+                cluster_visible=self._cluster_visible.storage,
+                **self.view_size_kwargs(),
+                tile_count_per_gaussian=backward["tile_count_per_gaussian"],
+                last_rendered=(self._last_rendered if self._last_rendered is not None
+                               else self._cluster_visible).storage,
+                **self.mean_noise_kwargs(),
+                features_rest=self._placeholders[0] if sh is None else sh.features_rest.storage,
+                adam_rest=self._placeholders[1] if sh is None else sh.adam_rest.storage,
+                cfg=cfg,
+                fc={
+                    "position_unit": float(backward["position_unit"]),
+                    "kernel_size": float(backward["kernel_size"]),
+                    "mip_enabled": int(backward["mip_enabled"]),
+                    "sh_enabled": int(sh is not None),
+                    "active_sh_degree": int(sh_degree),
+                    "rest_floats": rest_floats,
+                    "active_rest_floats": active_rest,
+                    "lr_rest": float(lrs.sh_rest),
+                    "sh_decay": float(self._sh_decay),
+                    "w_scale": float(reg.scale_weight) if reg is not None else 0.0,
+                    "w_anisotropy": float(reg.anisotropy_weight) if reg is not None else 0.0,
+                    "log_max_anisotropy": math.log(max(reg.max_anisotropy, 1.0)) if reg is not None else 0.0,
+                    "pixels_per_step": self._pixels,
+                    "max_splats": self._capacity,
+                })
+
+    def _record_rest(self, lrs: AdamLRs, sh_degree: int, args, count, bc1: float, bc2: float,
+                     gradient_degree: int) -> None:
+        if self._camera is None:
+            raise RuntimeError("the SH rest step needs this step's camera: build AdamOptimizer with camera=")
+        grads = self._gradients.params
         rest_floats = self._sh.rest_floats
         active_rest = min(sh_rest_coeffs(sh_degree) * 3, rest_floats) if sh_degree else 0
         with self._marker_group("adam_rest"):
             self._dispatch_indirect(self._k.adam_rest, "adam_rest", args,
                 features_rest=self._sh.features_rest.storage,
-                features_rest_grad=self._sh.features_rest_grad.storage,
                 adam_rest=self._sh.adam_rest.storage,
+                gaussians=self._primitive.values.storage,
+                camera=self._camera.camera_buffer,
+                grad_color_r=grads["color_r"].storage,
+                grad_color_g=grads["color_g"].storage,
+                grad_color_b=grads["color_b"].storage,
+                active_sh_degree=gradient_degree,
                 num_gaussians_counter=count.storage,
                 cluster_visible=self._cluster_visible.storage,
                 lr_rest=lrs.sh_rest,
