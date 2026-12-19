@@ -128,6 +128,7 @@ def _surface(job: Job, scene: _Scene, viewer, folder: Path) -> list[dict]:
     orthophoto under it as its texture. Neighbouring tiles have the same border vertices: no cracks."""
     from engine.mesh.check import check
     from engine.mesh.finish import vertex_normals
+    from engine.mesh.finish import split_nonmanifold_vertices
     from engine.mesh.surface import fill_small_holes, surface_tiles, weld_tiles
     settings = scene.settings
     given = float(settings.get("cell_cm") or 0.0) / 100.0 if not scene.local else 0.0
@@ -148,6 +149,15 @@ def _surface(job: Job, scene: _Scene, viewer, folder: Path) -> list[dict]:
             job.log(f"{site}: no surface to mesh")
             continue
         # Normals of the whole site, so that shading does not break at tile borders.
+        # Where two triangles meet at a corner only (beside a hole), the vertex is split into one per fan.
+        # The copies get node ids of their own (negative), so that welding the tiles keeps them apart.
+        copies = 0
+        for tile in tiles:
+            tile.mesh, split = split_nonmanifold_vertices(tile.mesh)
+            more = tile.mesh.vertex_count - len(tile.nodes)
+            if more:
+                tile.nodes = np.r_[tile.nodes, -1 - copies - np.arange(more)]
+                copies += more
         whole = weld_tiles(tiles)
         whole_normals = vertex_normals(whole)
         _, first = np.unique(np.concatenate([t.nodes for t in tiles]), return_index=True)

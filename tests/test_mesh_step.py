@@ -153,3 +153,15 @@ def test_the_model_origin_comes_from_its_sidecar(tmp_path) -> None:
     assert M.model_origin(ply) == (0.0, 0.0, 0.0)
     (tmp_path / "output.origin.json").write_text(json.dumps({"origin": [1.5, -2.0, 3.0]}))
     assert M.model_origin(ply) == (1.5, -2.0, 3.0)
+
+
+def test_holes_touching_at_a_corner_leave_no_bowtie(tmp_path) -> None:
+    scene = _scene(False)
+    x, y = scene.means[:, 0], scene.means[:, 1]
+    holes = ((x > 1) & (x < 4) & (y > 1) & (y < 4)) | ((x > 4) & (x < 7) & (y > 4) & (y < 7))
+    scene.means = scene.means[~holes]
+    scene.sites = [("orthophoto", scene.sites[0][1], np.ones(len(scene.means), bool))]
+    parts = M._surface(_Job(tmp_path), scene, _Viewer(), tmp_path)
+    assert parts[0]["check"]["nonmanifold_vertices"] == 0
+    report = check(read_ply(tmp_path / "mesh.ply"))
+    assert report.ok(), str(report)
