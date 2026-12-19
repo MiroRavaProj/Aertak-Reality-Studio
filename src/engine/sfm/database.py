@@ -10,6 +10,8 @@ from pathlib import Path
 
 import numpy as np
 
+from engine.sfm.cube import CUBE
+
 MAX_IMAGE_ID = 2147483647
 USER_VERSION = 4020100
 OPENCV = 4
@@ -53,7 +55,12 @@ SCHEMA = (
     "CREATE TABLE IF NOT EXISTS two_view_geometries (pair_id INTEGER PRIMARY KEY NOT NULL, "
     "rows INTEGER NOT NULL, cols INTEGER NOT NULL, data BLOB, config INTEGER NOT NULL, F BLOB, E BLOB, "
     "H BLOB, qvec BLOB, tvec BLOB, camera1 BLOB, camera2 BLOB)",
+    # Ours, which COLMAP ignores: how many stored pixels a pixel of the image the features were
+    # found in is (1 when they were found at the stored size), per camera; photos of a camera share a size.
+    "CREATE TABLE IF NOT EXISTS aertak_extraction (camera_id INTEGER PRIMARY KEY NOT NULL, "
+    "pixel_scale REAL NOT NULL)",
 )
+OLD_FEATURE_SIZE = 2000  # Databases without aertak_extraction found every photo's features at this size at most.
 
 
 def pair_id(a: int, b: int) -> int:
@@ -154,6 +161,38 @@ class Database:
                         "values (?, ?, ?, ?, ?, ?, ?, ?)",
                         (pid, len(verified), 2, verified.tobytes(), int(config), F.tobytes(),
                          np.zeros((3, 3)).tobytes(), H.tobytes()))
+
+    def pixel_scales(self) -> dict[int, float]:
+        """Each camera's pixel scale; 1 for those not written (old databases, see :meth:`settle_scales`)."""
+        stored = dict(self.db.execute("select camera_id, pixel_scale from aertak_extraction"))
+        return {c: float(stored.get(c, 1.0)) for (c,) in self.db.execute("select camera_id from cameras")}
+
+    def set_pixel_scale(self, camera: int, scale: float) -> None:
+        self.db.execute("insert or replace into aertak_extraction values (?, ?)", (int(camera), float(scale)))
+
+    def settle_scales(self) -> int:
+        """Writes the pixel scale of cameras whose photos have features from before it was recorded: by
+        the rule of then (at most OLD_FEATURE_SIZE pixels, a panorama's faces as stored). Their pairs
+        were verified with tolerances in stored pixels: those with a scale other than 1 are forgotten,
+        to be verified again. How many pairs were forgotten."""
+        old = self.db.execute(
+            "select camera_id, model, width, height from cameras where camera_id not in "
+            "(select camera_id from aertak_extraction) and camera_id in "
+            "(select camera_id from images join keypoints using (image_id) where rows > 0)").fetchall()
+        again = []
+        for camera, model, width, height in old:
+            scale = 1.0 if model == CUBE else max(1.0, max(width, height) / OLD_FEATURE_SIZE)
+            self.set_pixel_scale(camera, scale)
+            if scale != 1.0:
+                again.append(camera)
+        if not again:
+            return 0
+        images = {i for (i,) in self.db.execute(
+            f"select image_id from images where camera_id in ({','.join('?' * len(again))})", again)}
+        pairs = [pid for (pid,) in self.db.execute("select pair_id from two_view_geometries")
+                 if pid // MAX_IMAGE_ID in images or pid % MAX_IMAGE_ID in images]
+        self.db.executemany("delete from two_view_geometries where pair_id = ?", [(p,) for p in pairs])
+        return len(pairs)
 
     def commit(self) -> None:
         self.db.commit()

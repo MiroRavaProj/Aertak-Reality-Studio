@@ -77,10 +77,12 @@ def moved(before: np.ndarray, after: np.ndarray) -> float:
 
 
 class Refinement:
-    """The rounds over one ``Tracks``: ``free`` the refined intrinsics (Keystone's free_indices)."""
+    """The rounds over one ``Tracks``: ``free`` the refined intrinsics (Keystone's free_indices);
+    ``focal_prior``: soft priors (camera, f0, sigma) on focal lengths (engine.sfm.bundle)."""
 
-    def __init__(self, tracks: Tracks, options: Options) -> None:
+    def __init__(self, tracks: Tracks, options: Options, focal_prior=()) -> None:
         self.tracks, self.state, self.options = tracks, tracks.state, options
+        self.focal_prior = tuple(focal_prior)
         self.component = components(tracks.num_images, tracks.pair_images)
         self.known = np.zeros(len(self.state.params), bool)  # Cameras with nothing to refine: panoramas.
         if tracks.face_of is not None:
@@ -135,7 +137,8 @@ class Refinement:
         t.export_points(ids)
         summary = bundle.bundle_adjust(s, free, constant_pose, fixed, constant_camera,
                                        max_iterations=o.ba_max_iterations, function_tolerance=o.ba_function_tolerance,
-                                       direct_max=o.direct_max, cg_max_iterations=o.cg_max_iterations, eta=o.eta)
+                                       direct_max=o.direct_max, cg_max_iterations=o.cg_max_iterations, eta=o.eta,
+                                       focal_prior=self.focal_prior)
         t.import_points()
         self.bundles.append(summary)
         return summary
@@ -228,12 +231,13 @@ def configure(tracks: Tracks, options: Options) -> None:
 
 
 def refine(tracks: Tracks, focal: bool, principal: bool, extra: bool, options: Options,
-           limit: int | None = None) -> bool:
+           limit: int | None = None, focal_prior=()) -> bool:
     """keystone_sfm.gpu.refinement.refine on ``tracks``: focal, principal, extra say which
-    intrinsics are refined (indices below ``limit``). Returns whether any 3D points remain."""
+    intrinsics are refined (indices below ``limit``), ``focal_prior`` the soft priors (camera, f0,
+    sigma) on focal lengths. Returns whether any 3D points remain."""
     configure(tracks, options)
     free = free_indices(tracks.state.model, focal, principal, extra, limit)
-    return Refinement(tracks, options).run(free)
+    return Refinement(tracks, options, focal_prior).run(free)
 
 
 def squared_errors(tracks: Tracks, keypoints: np.ndarray, xyz: np.ndarray) -> np.ndarray:

@@ -25,8 +25,22 @@ is `src/engine/survey`.
 ## Features and matches
 
 - SIFT: image doubled, 3 levels per octave, σ 1.6, up to two orientations, 128-byte L1-root
-  descriptors; whole levels from the coarsest until 6,000 features, at most 9,000. The pyramid,
-  detection and descriptors stay on the GPU; descriptors stay there for matching.
+  descriptors. **Alignment quality** sets the size and the number: Balanced (the default) searches
+  2,000 px on the longest side and keeps whole levels from the coarsest until 6,000 features, at most
+  9,000 (SiftGPU's rule); Fast keeps exactly 4,096 at 1,600 px, High exactly 8,192 at 2,400 px, those of
+  largest scale (equal scales by place and angle, so they repeat exactly), as COLMAP's
+  `max_num_features`. The GPU decides which keypoints to describe from a histogram of their scales:
+  one submission and one wait a photo. The pyramid, detection and descriptors stay on the GPU;
+  descriptors stay there for matching. Sixteen threads describe a keypoint, one cell each. The next
+  photo's pyramid is queued behind this one's descriptors. Only the keypoints come back before the
+  next photo; the database writer reads the descriptor bytes. On an RTX 4090 Charlie's 88 photos
+  take 1.5 s and 928 photos of 20 MP take 18 s. Each quality has its own database, and High, which needs
+  larger working copies, its own copies.
+- Every pixel tolerance (verification, start, adjustment, filters) and the reported error count
+  pixels of the image the features were found in, not of the stored working copy, whose size follows
+  **Training photo size**: the database records each camera's pixel scale, verification widens its
+  4 px by it, and the adjustment works on keypoints and lenses divided by it. A larger Training photo
+  size, or photos of several sizes, then align with the same tolerances.
 - Matching: brute force on 8-bit dot products, ratio 0.8, cross-check. Each pair is verified by
   RANSAC on the fundamental matrix and a homography (adaptive trials, 4 px), seeded by the pair,
   so results repeat exactly whatever the batching.
@@ -49,6 +63,11 @@ rough start converges.
 When only some photos have GPS, `place_among` places all from the tracks, then moves the result as one
 onto the GPS there is. Photos that also know their gimbal angles still start from those, and only the
 others take their start from the matches. At the end the model is fitted to the GPS of those that have it.
+
+Without any GPS the model has no scale of its own. It starts levelled with neighbouring photos 5 units
+apart (the median); the refinement leaves the scale free, and it can drift by orders of magnitude. So
+the placed model is set to one size as the training measures it: 1.1 times the farthest photo from
+their mean is 100 units, about what a survey in metres gives. Training is not indifferent to it.
 
 Relative poses need the focal length. Where EXIF lacks it (video frames), it is the length at which
 most pairs' fundamental matrices make valid essential matrices. It counts only when random halves
@@ -111,6 +130,18 @@ of the tracks chosen to fit the GPU's free memory, then every point triangulated
   size. A clip that few matches tie to the rest can be far off while the mean error hardly shows it.
 - Surveys past `chunk_photos` photos are adjusted whole on few tracks, then in overlapping chunks
   on many, each laid back onto the whole by the photos they share.
+
+**Focal guard.** A camera's focal length is read from EXIF by the 35 mm equivalent, else by
+FocalLength × FocalPlaneXResolution (in the unit the photo states, rescaled when the file was resized);
+a value outside 0.1× to 100× the long side is not believed. The log says where each camera's came from.
+Without GPS nothing else pins the focal length: on flat ground seen from above, focal, height and
+distortion trade against each other while the error hardly changes. So for a set aligned without GPS
+the EXIF value is a measurement in the adjustment, `(ln f − ln f_exif) / 0.05` (0.15 for a focal found
+from the matches): the data can move it a few percent, and a change of 28 % costs as much as about
+50 residuals of one pixel. If it still moves more than 20 %, the whole adjustment runs again with it
+held, and that result is kept unless its error is more than 1.1 times the free one's. Every camera's
+focal against its start is in the log (a warning past 10 %) and in `alignment.json` (`focal`). Sets with
+GPS adjust as before: their geometry pins the focal (Charlie: 2,804 px against 2,795 from EXIF).
 
 The **Large-survey solver precision** setting (alignment step, advanced) sets how far the
 conjugate gradients solve each step: Fast (relative residual 0.1, at most 200 iterations) is the

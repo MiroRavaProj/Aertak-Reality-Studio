@@ -2,6 +2,22 @@
 
 Each release's section here is the top of its release page on GitHub.
 
+## 0.5.5
+
+This version is for Windows. The Mac app stays at 0.5.2 for now.
+
+**New**
+- **Alignment quality** on the alignment step. **Fast** keeps exactly 4,096 features a photo, found at 1,600 px. **Balanced** (the default) finds the same features as before. **High** keeps exactly 8,192, found at 2,400 px. On the command line: `--step gps:align_quality=fast` (#84).
+
+**Better**
+- Finding the features of the photos takes about a third less time, and the features are exactly the same as before: 1.5 s instead of 2.1–2.6 s for 88 photos, and 18 s instead of 27 s for 928 photos of 20 megapixels, on an RTX 4090 (#83).
+- Photos without GPS keep their focal length close to the one in their EXIF, unless the photos clearly show otherwise. The log and `alignment.json` list each camera's focal length against its start, with a warning when it moved more than 10 % (#81).
+- A model of photos without GPS now always comes out at the same size, 100 units across as the training measures it. Before, its size was whatever the alignment drifted to (on some sets 100 million units), and training on the same photos could give different results. On the Paestum set the trained model is now sharper: 2.4 dB higher PSNR on the photos it did not train on.
+- The focal length is also read from cameras that do not give a 35 mm equivalent, and from photos that were resized. The camera's maker is now part of its name (#81).
+
+**Fixed**
+- Alignments with working copies larger than 2,000 px used pixel tolerances meant for a different image size, and found fewer points with a larger error. They now align as well as the default size (#82).
+
 ## 0.5.4
 
 This version is for Windows. The Mac app stays at 0.5.2 for now.

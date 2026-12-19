@@ -32,7 +32,7 @@ import numpy as np
 
 from engine.processes import kill_tree
 from engine.sfm import cube
-from engine.sfm.correspondences import FEATURE_SIZE, Correspondences
+from engine.sfm.correspondences import DEFAULT_QUALITY, FEATURE_SIZE, QUALITY, Correspondences
 from engine.sfm.gpu import Gpu
 from engine.sfm.cutting import Cut, cut_all
 from engine.sfm.undistort import undistort_model
@@ -56,7 +56,8 @@ STAGES = ("reading photos", "preparing photos", "features", "matching", "mapping
           "refining", "placing", "undistorting", "tiling")
 MIN_MODEL = 8
 MIN_LOCATED = 3  # fewer photos with GPS: all are aligned without it
-LOCAL_SPACING = 5.0  # photos without GPS: their median spacing, in the frame's units
+LOCAL_SPACING = 5.0  # photos without GPS: their median spacing at the start, in the frame's units
+LOCAL_EXTENT = 100.0  # and, placed, the training's extent: as a survey in metres, which training is set for
 
 
 @dataclass
@@ -74,6 +75,7 @@ class SurveyOptions:
     clips: bool = False  # photos without GPS: matched along each clip, read from the file names
     panoramas: str = "auto"  # engine.survey.photos.PANORAMAS
     hide_below: float = 0.0  # panoramas: degrees around straight down that are not used (who holds the camera)
+    align_quality: str = DEFAULT_QUALITY  # engine.sfm.correspondences.QUALITY: the features' size and number
 
 
 class SurveyEngine(threading.Thread):
@@ -87,9 +89,16 @@ class SurveyEngine(threading.Thread):
         self.work = self.out / "_survey"
         keep = Path(options.cache) if options.cache else self.work
         keep.mkdir(parents=True, exist_ok=True)
-        self.images = keep / "images"
+        if options.align_quality not in QUALITY:
+            raise ValueError(f"no alignment quality {options.align_quality!r}: one of {', '.join(QUALITY)}")
+        self.quality = QUALITY[options.align_quality]
+        # Working copies are never made again: a quality that needs them larger has its own.
+        self.copy_size = max(FEATURE_SIZE, self.quality.size, options.image_size)
+        usual = max(FEATURE_SIZE, options.image_size)
+        self.images = keep / ("images" if self.copy_size == usual else f"images-{self.copy_size}")
         self.scene = self.work / "scene"
-        self.database = keep / ("database" + ("-sky" if options.sky else "")
+        quality = "" if options.align_quality == DEFAULT_QUALITY else f"-{options.align_quality}"
+        self.database = keep / ("database" + quality + ("-sky" if options.sky else "")
                                 + (f"-below{options.hide_below:g}" if options.hide_below > 0 else "") + ".db")
         self.adjuster = K.Aligner(self.work, self.images, self.database, self.log,
                                    options.chunk_photos, options.memory_gb, options.backend,
@@ -197,7 +206,8 @@ class SurveyEngine(threading.Thread):
         found = Correspondences(gpu, self.database, self.images, progress=self._counted,
                                 stopped=self._cancel.is_set, sky=sky,
                                 panoramas={n for n in names if self.photos.photos[n].panorama},
-                                hide_below=self.opts.hide_below)
+                                hide_below=self.opts.hide_below, quality=self.quality, log=self.log)
+        self.log(f"features: {self.quality.describe()} ({self.opts.align_quality})")
         self.log({"dp4a": "nearest neighbours on the GPU (DP4A)",
                   "bytes": "nearest neighbours on the GPU (bytes by hand: faster than DP4A here)",
                   "cpu": "nearest neighbours on the CPU: faster than this GPU"}[found.matcher.route])
@@ -341,7 +351,7 @@ class SurveyEngine(threading.Thread):
         undistortion then never decode the full-size originals. Of a panorama, the sheet of its faces."""
         whole = {n for n in names if self.photos.photos[n].panorama}
         ordinary = [n for n in names if n not in whole]
-        size = max(FEATURE_SIZE, self.opts.image_size)
+        size = self.copy_size
         listing = self.work / "shrink.txt"
         listing.write_text("".join(f"{self.photos.photos[n].path}\t{self.images / n}\n"
                                    for n in ordinary), encoding="utf-8")
@@ -433,7 +443,7 @@ class SurveyEngine(threading.Thread):
         centres = fit.apply(centres)
         rots = rots @ fit.rotation.T
         looks = centres[:, :2]
-        self._step("refining", lambda: self.adjuster.refine(got, rots, centres, looks, sparse))
+        self._step("refining", lambda: self.adjuster.refine(got, rots, centres, looks, sparse, gps=False))
         return self._step("placing", lambda: self._place(sparse))
 
     def _views(self, names: list[str], rotations: np.ndarray) -> np.ndarray:
@@ -450,7 +460,10 @@ class SurveyEngine(threading.Thread):
             if len(model.names) < MIN_MODEL:
                 continue
             if self.frame.local:
-                fit = A.level(model.centres, self._views(model.names, model.rotations), ground=model.points)
+                # The refinement leaves the scale free, and it drifts (to 1e8 on some sets); training is
+                # not indifferent to it: one size, whatever the photos, as the training measures it.
+                fit = A.level(model.centres, self._views(model.names, model.rotations), ground=model.points,
+                              extent=LOCAL_EXTENT)
                 self.sites.append({"label": f"site {len(self.sites) + 1}", "photos": len(model.names),
                                    "fit": fit.summary(), "used": fit.used})
                 placed.append((d, fit))
@@ -546,7 +559,8 @@ class SurveyEngine(threading.Thread):
                 "points": len(model.points), "sites": self.sites, "pairs": self.pair_count,
                 "zrange": (lo - pad, hi + pad), "gsd": height / fx, "height": height,
                 "frame": self.frame.to_json(), "timings": self.timings,
-                "aligner": self.aligner}
+                "aligner": self.aligner, "quality": self.opts.align_quality,
+                "focal": getattr(self.adjuster, "focal", [])}
 
 
 class EngineProcess:

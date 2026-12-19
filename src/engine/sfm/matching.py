@@ -2,7 +2,8 @@
 
 """Matching and two-view geometry on the GPU (``shaders/sfm/match.slang``) with COLMAP's
 settings: nearest neighbours of SIFT descriptors with the ratio test (0.8), distance (0.7) and
-cross check, then per pair RANSAC for F and H (4 px, confidence 0.999) and COLMAP's choice of
+cross check, then per pair RANSAC for F and H (4 px of the image the features were found in,
+confidence 0.999) and COLMAP's choice of
 configuration. Pairs with a panorama are verified on the directions of their points, in the same way
 (the shader's SFM_RAYS). Without a focal length prior on the GPU the epipolar model is F, not E.
 The nearest neighbours run where they are fastest on this computer, timed once per GPU: on the
@@ -73,9 +74,10 @@ def _normaliser(width: float, height: float) -> np.ndarray:
     return np.array([[s, 0, -0.5 * width * s], [0, s, -0.5 * height * s], [0, 0, 1.0]])
 
 
-def directions(keypoints: np.ndarray, width: float, height: float, sheet: bool) -> np.ndarray:
+def directions(keypoints: np.ndarray, width: float, height: float, sheet: bool, pixel: float = 1.0) -> np.ndarray:
     """The shader's points (n, 4) with SFM_RAYS: the directions of a panorama's keypoints, on its
-    ``sheet``, or an ordinary photo's normalised points."""
+    ``sheet``, or an ordinary photo's normalised points; w per pixel of the image the features were found
+    in, ``pixel`` stored pixels (a panorama's faces are searched as stored)."""
     if sheet:
         tile = int(height) // cube.ROWS
         focal = cube.focal_of(tile)
@@ -83,7 +85,7 @@ def directions(keypoints: np.ndarray, width: float, height: float, sheet: bool) 
         return np.column_stack([ways, np.full(len(ways), 1.0 / focal)])
     s = 2.0 / max(width, height)
     xy = (keypoints[:, :2].astype(np.float64) - [0.5 * width, 0.5 * height]) * s
-    return np.column_stack([xy, np.ones(len(xy)), np.full(len(xy), -s)])
+    return np.column_stack([xy, np.ones(len(xy)), np.full(len(xy), -s * pixel)])
 
 
 def nearest_cpu(query: np.ndarray, train: np.ndarray, max_ratio: float, max_distance: float) -> np.ndarray:
@@ -153,30 +155,33 @@ class Matcher:
         self.route = _ROUTE[key]
         self.b = {name: _Buffer(device, dtype, commands.runtime) for name, dtype in (
             ("best", "uint"), ("pairs", "uint4"), ("place", "uint"), ("matches", "uint2"), ("counts", "uint"),
-            ("kp", "float2"), ("rays", "float4"), ("verify_pairs", "uint4"), ("norms", "float4"), ("scales", "float2"), ("results", "float"), ("flags", "uint"), ("keys", "uint"))}
+            ("kp", "float2"), ("rays", "float4"), ("verify_pairs", "uint4"), ("norms", "float4"), ("scales", "float4"), ("results", "float"), ("flags", "uint"), ("keys", "uint"))}
 
     def match(self, features: list[Features], sizes: np.ndarray, pairs: np.ndarray,
-              keys: np.ndarray | None = None, sheets: np.ndarray | None = None) -> list[PairResult]:
+              keys: np.ndarray | None = None, sheets: np.ndarray | None = None,
+              pixels: np.ndarray | None = None) -> list[PairResult]:
         """Every pair (i, j) of ``pairs`` of the images with these features and (width, height).
         ``keys``: a number per pair that seeds its RANSAC (default: its index). ``sheets``: which
-        images are sheets of a panorama (:mod:`engine.sfm.cube`)."""
+        images are sheets of a panorama (:mod:`engine.sfm.cube`). ``pixels``: each image's stored pixels
+        in a pixel of the image its features were found in (default 1): ``max_error`` counts those."""
         pairs = np.asarray(pairs, np.int64).reshape(-1, 2)
         keys = np.arange(len(pairs)) if keys is None else np.asarray(keys)
         sizes = np.asarray(sizes, float)
+        pixels = np.ones(len(features)) if pixels is None else np.asarray(pixels, float)
         if sheets is None or not np.any(sheets):
-            return self._match(features, sizes, pairs, keys, None)
+            return self._match(features, sizes, pairs, keys, None, pixels)
         sheets = np.asarray(sheets, bool)
         with_rays = sheets[pairs].any(1)
         out: list[PairResult | None] = [None] * len(pairs)
         for rays in (False, True):
             some = np.flatnonzero(with_rays == rays)
             for k, result in zip(some, self._match(features, sizes, pairs[some], keys[some],
-                                                   sheets if rays else None)):
+                                                   sheets if rays else None, pixels)):
                 out[k] = result
         return out
 
     def _match(self, features: list[Features], sizes: np.ndarray, pairs: np.ndarray, keys: np.ndarray,
-               sheets: np.ndarray | None) -> list[PairResult]:
+               sheets: np.ndarray | None, pixels: np.ndarray) -> list[PairResult]:
         if not len(pairs):
             return []
         counts = np.array([len(f.keypoints) for f in features], np.int64)
@@ -185,13 +190,13 @@ class Matcher:
             self.b["kp"].write(np.concatenate([f.keypoints[:, :2] for f in features] or [np.zeros((0, 2))])
                                .astype(np.float32).reshape(-1, 2))
         else:
-            self.b["rays"].write(np.concatenate([directions(f.keypoints, *size, sheet) for f, size, sheet
-                                                 in zip(features, sizes, sheets)]).astype(np.float32))
+            self.b["rays"].write(np.concatenate([directions(f.keypoints, *size, sheet, pixel) for f, size, sheet, pixel
+                                                 in zip(features, sizes, sheets, pixels)]).astype(np.float32))
         out = []
         block = METAL_BLOCK if self.device.info.type == spy.DeviceType.metal else BLOCK
         for start in range(0, len(pairs), block):
             out += self._block(features, counts, kp_offset, sizes, pairs[start:start + block],
-                               keys[start:start + block], sheets)
+                               keys[start:start + block], sheets, pixels)
         return out
 
     def _verifier(self, rays: bool):
@@ -202,7 +207,7 @@ class Matcher:
             self._verify_rays = KernelLibrary(self.device, session).kernel(_SHADER, "verify")
         return self._verify_rays
 
-    def _block(self, features, counts, kp_offset, sizes, pairs, keys, sheets=None) -> list[PairResult]:
+    def _block(self, features, counts, kp_offset, sizes, pairs, keys, sheets, pixels) -> list[PairResult]:
         o, b, k = self.options, self.b, self.k
         P = len(pairs)
         n, m = counts[pairs[:, 0]], counts[pairs[:, 1]]
@@ -240,7 +245,8 @@ class Matcher:
         verify = self._verifier(sheets is not None)
         centre = np.concatenate([sizes[pairs[:, 0]] / 2, sizes[pairs[:, 1]] / 2], 1)
         b["norms"].write(centre.astype(np.float32))
-        b["scales"].write(np.stack([ta[:, 0, 0], tb[:, 0, 0]], 1).astype(np.float32))
+        b["scales"].write(np.stack([ta[:, 0, 0], tb[:, 0, 0], pixels[pairs[:, 0]], pixels[pairs[:, 1]]], 1)
+                          .astype(np.float32))
         b["keys"].write((np.asarray(keys, np.int64) & 0xFFFFFFFF).astype(np.uint32))
         b["verify_pairs"].write(np.stack([place[:-1], found, kp_offset[pairs[:, 0]], kp_offset[pairs[:, 1]]], 1)
                                 .astype(np.uint32))
