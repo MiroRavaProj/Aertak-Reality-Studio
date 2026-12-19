@@ -31,6 +31,9 @@ GRAD_SCALAR_COMPONENTS = (
     "opacity",
     "color_r", "color_g", "color_b",
 )
+# Written by projectionBackward / shBackward / addRegularization and read by adamStep only: the split chain.
+# The fused step (#94) keeps them in registers, so they are allocated at full size only when that chain runs.
+GRAD_GEOMETRY_COMPONENTS = GRAD_SCALAR_COMPONENTS[:10]
 GRAD_2D_SEED_COMPONENTS = ("mean2d_x", "mean2d_y", "conic_a", "conic_b", "conic_c", "amplitude")
 ETA_ACCUM_COMPONENTS = ("n_high", "n_low", "max_x", "max_y", "max_z")
 
@@ -41,6 +44,7 @@ PPISP_GRADIENT_SHARDS = 64
 # A view distance no camera has set yet (common/view_size.slang).
 VIEW_DISTANCE_UNSEEN = 0xFFFFFFFF
 DEAD_RULES = 3   # the dead-splat counters: peak weight, not rendered, not finite
+RECYCLE_PLAN_WORDS = 8   # engine.backend.densify.recycle.PLAN_WORDS and recycle.slang's PLAN_WORDS
 
 
 def ceil_div(a: int, b: int) -> int:
@@ -214,6 +218,9 @@ class DensificationResources:
     peak_weight: spy.Tensor | None = None
     last_rendered: spy.Tensor | None = None
     dead_count: spy.Tensor | None = None   # splats found dead on a tick: [weight, not rendered, not finite]
+    # A recycling tick's counts (#69), engine.backend.densify.recycle.PLAN_*: 32 bytes in all. Its sort keys and
+    # dead list use the idle sort buffers, so recycling costs no memory per splat.
+    recycle_plan: spy.Tensor | None = None
 
 
 @dataclass
@@ -267,7 +274,6 @@ class SphericalHarmonicsResources:
     rest_floats: int
     feat_uints: int
     features_rest: spy.Tensor
-    features_rest_grad: spy.Tensor
     adam_rest: spy.Tensor
     moment_planes: int
 
@@ -313,6 +319,8 @@ class _ShaderTypes:
     adam: object
     sh_moments: object
     gaussian_layout: StructLayout
+    # The 8-bit SH-rest moments (#98): two coefficients per word.
+    sh8: bool = False
 
 
 def _reflect_types(module: spy.Module) -> _ShaderTypes:
@@ -329,6 +337,7 @@ def _reflect_types(module: spy.Module) -> _ShaderTypes:
         blend=need("BlendData"),
         adam=need("AdamState"),
         sh_moments=need("ShRestMoments"),
+        sh8=module.layout.find_type_by_name("ShRestMomentPair") is not None,
         gaussian_layout=StructLayout.of(gaussian),
     )
 
@@ -464,8 +473,13 @@ def allocate(
     view_size: bool = False,
     peak_weight: bool = False,
     last_rendered: bool = False,
+    geometry_gradients: bool = True,
 ) -> GaussianBuffers:
     """Allocate everything forward, backward, Adam and densification use.
+
+    ``geometry_gradients``: the ten 3D gradient buffers at full size (80 B per splat with int64 accumulators),
+    for the split chain (``--fused-step off``, the default, or the per-pixel backward); one element each for the
+    fused step.
 
     ``view_size``: keep each splat's nearest camera distance for the view-relative size limit (8 B per splat).
     """
@@ -516,7 +530,9 @@ def allocate(
             moments=allocator.typed_buffer("ppisp.moments", "float", ppisp_view_count * PPISP_PARAMS * 2),
             gradients=allocator.fixed_buffer("ppisp.gradients", PPISP_GRADIENT_SHARDS * PPISP_PARAMS),
         )
-    grad_params = {name: allocator.fixed_buffer(f"grad_buffers[{name}]", max_splats)
+    grad_params = {name: allocator.fixed_buffer(
+                       f"grad_buffers[{name}]",
+                       max_splats if geometry_gradients or name not in GRAD_GEOMETRY_COMPONENTS else 1)
                    for name in GRAD_SCALAR_COMPONENTS}
     grad_seeds = {name: allocator.fixed_buffer(f"grad_2d_seed_buffers[{name}]", max_splats)
                   for name in GRAD_2D_SEED_COMPONENTS}
@@ -557,6 +573,7 @@ def allocate(
         last_rendered=allocator.uint_buffer(
             "densification.last_rendered", max_splats if last_rendered else 1),
         dead_count=allocator.uint_buffer("densification.dead_count", DEAD_RULES),
+        recycle_plan=allocator.uint_buffer("densification.recycle_plan", RECYCLE_PLAN_WORDS),
     )
     adam = AdamResources(adam_state, allocator.indirect_buffer("adam_dispatch_args"))
     mip = MipResources(
@@ -587,13 +604,14 @@ def allocate(
     sh = None
     if sh_rest_floats > 0:
         feat_uints = (sh_rest_floats + 1) // 2
-        moment_planes = sh_rest_floats * int(types.sh_moments.buffer_layout.reflection.stride) // 4
+        # restMomentPlanes in adam_precision.slang.
+        moment_planes = ((sh_rest_floats + 1) // 2 if types.sh8
+                         else sh_rest_floats * int(types.sh_moments.buffer_layout.reflection.stride) // 4)
         sh = SphericalHarmonicsResources(
             rest_floats=sh_rest_floats,
             feat_uints=feat_uints,
             features_rest=allocator.uint_buffer("sh.features_rest", max_splats * feat_uints),
-            features_rest_grad=allocator.uint_buffer("sh.features_rest_grad", max_splats * feat_uints),
-            # fp32 (or bf16-pair) moments: fp16 underflows the tiny SH v = g^2.
+            # fp32, bf16-pair or 8-bit (#98) moments: fp16 underflows the tiny SH v = g^2.
             adam_rest=allocator.uint_buffer("sh.adam_rest", max_splats * moment_planes),
             moment_planes=moment_planes,
         )
@@ -692,7 +710,6 @@ def allocate_viewer(
             rest_floats=sh_rest_floats,
             feat_uints=feat_uints,
             features_rest=allocator.uint_buffer("sh.features_rest", max_splats * feat_uints),
-            features_rest_grad=allocator.uint_buffer("sh.features_rest_grad", 1),
             adam_rest=allocator.uint_buffer("sh.adam_rest", 1),
             moment_planes=0,
         )

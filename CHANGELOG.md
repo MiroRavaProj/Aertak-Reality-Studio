@@ -2,6 +2,28 @@
 
 Each release's section here is the top of its release page on GitHub.
 
+## 0.5.12
+
+This version is for Windows. The Mac app stays at 0.5.2 for now.
+
+**Changed**
+- Training needs less graphics memory: the gradient of each splat's colour detail is no longer stored, but formed where the optimizer uses it. That is 48 bytes less per splat at colour degree 2 and 90 at degree 3, about 120 MB on the benchmark scenes, with the same quality (#88).
+
+**New, off by default**
+- `--fused-step on` runs the backward pass and the optimizer in one step per splat, without the buffers for the 3D gradients: 80 bytes less per splat and about 6 % faster training. It stays off until the shift at very large scales is fixed (#94, #114).
+- `--adam-moments sh8` keeps the optimizer's memory of the colour detail in 8 bits: 48 bytes less per splat at degree 2 and 88 at degree 3, with the same quality and speed on the benchmark scene. It stays off until it is checked on a large scene at degree 3 (#98).
+
+## 0.5.11
+
+This version is for Windows. The Mac app stays at 0.5.2 for now.
+
+**New, off by default**
+- **Faint splats** in Studio's advanced training settings chooses how splats that are not needed fade and get removed. Automatic keeps the presets' opacity resets. Opacity regularizer drops the resets for a gentle pull on every splat's opacity plus a test that removes splats that never show in any photo; One reset, then the regularizer, does both. On a drone survey the regularizer gave a sharper model, 0.65 dB higher, with a fifth less floater area below the ground and a third less in oversized splats. On a walking video it lost 0.15 dB, so it is not the default yet (#110).
+- The choice is kept in the project. A project or queued step from before keeps the resets.
+- On the command line, `--opacity-control`, `--opacity-reg` and `--dead-weight` are now stored settings. A value given on the command line is kept with `--scene-size large`, also when it equals the standard one.
+- `--split-rule long-axis` splits a splat along its longest axis. `--densify-growth recycle` or `budget`, with `--densify-mode simple`, moves splats that never show onto splits of busy ones instead of removing them. Both stay off: neither was better on every benchmark scene (#69).
+- `--mean-noise` gives faint splats small random steps, so a splat in a poor place can find a better one. It made no difference on the benchmark scenes (#72).
+
 ## 0.5.10
 
 This version is for Windows. The Mac app stays at 0.5.2 for now.

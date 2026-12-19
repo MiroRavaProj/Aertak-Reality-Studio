@@ -15,7 +15,9 @@ from engine.config.config import (
     DensifyConfig,
     IspConfig,
     LossConfig,
+    MeanNoiseConfig,
     RasterConfig,
+    RecycleConfig,
     RegularizationConfig,
     ScheduleConfig,
     ShaderSpecialization,
@@ -44,7 +46,8 @@ def shader_specialization(args: argparse.Namespace) -> ShaderSpecialization:
         hardness_is_one=float(args.extinction_hardness) <= 1.0,
         stbn_enabled=enabled,
         stbn_staged_fraction=(max(staged, fraction) if enabled and staged else 0.0),
-        adam_bf16=args.adam_moments == "bf16",
+        adam_bf16=args.adam_moments in ("bf16", "sh8"),
+        adam_sh8=args.adam_moments == "sh8",
         splat_kernel=SplatKernel(args.splat_kernel),
         splat_profile_power=float(args.splat_profile_power),
         splat_profile_onset=float(args.splat_profile_onset),
@@ -72,6 +75,10 @@ class RunConfig:
     isp: IspConfig = IspConfig()
     view_size: ViewSizeConfig = ViewSizeConfig()
     dead_splats: DeadSplatConfig = DeadSplatConfig()
+    recycle: RecycleConfig = RecycleConfig()
+    mean_noise: MeanNoiseConfig = MeanNoiseConfig()
+    # The fused per-splat step (#94); arguments without it read as off.
+    fused_step: bool = False
 
     @classmethod
     def from_args(cls, args: argparse.Namespace, scene_extent: float) -> RunConfig:
@@ -132,6 +139,9 @@ class RunConfig:
             isp=_isp(args),
             view_size=_view_size(args),
             dead_splats=_dead_splats(args),
+            recycle=_recycle(args),
+            mean_noise=_mean_noise(args),
+            fused_step=getattr(args, "fused_step", "off") == "on",
         )
 
 
@@ -232,6 +242,29 @@ def _dead_splats(args: argparse.Namespace) -> DeadSplatConfig:
         after_epochs=float(getattr(args, "dead_after_epochs", 0.0)),
         max_dead_fraction=float(getattr(args, "max_dead_fraction", DeadSplatConfig.max_dead_fraction)),
         stats=bool(getattr(args, "dead_splat_stats", False)),
+    )
+
+
+def _recycle(args: argparse.Namespace) -> RecycleConfig:
+    # getattr: namespaces built before #69 have none of these flags.
+    defaults = RecycleConfig()
+    return RecycleConfig(
+        split_rule=getattr(args, "split_rule", defaults.split_rule),
+        growth=getattr(args, "densify_growth", defaults.growth),
+        churn=float(getattr(args, "recycle_churn", defaults.churn)),
+        budget_factor=float(getattr(args, "budget_factor", defaults.budget_factor)),
+    )
+
+
+def _mean_noise(args: argparse.Namespace) -> MeanNoiseConfig:
+    # getattr: namespaces built before #72 (tests, older callers) have none of these flags, and read as off.
+    until = int(getattr(args, "mean_noise_until", 0) or 0)
+    return MeanNoiseConfig(
+        scale=max(float(getattr(args, "mean_noise", 0.0)), 0.0),
+        until=until if until > 0 else int(args.densify_to),
+        opacity=float(getattr(args, "mean_noise_opacity", MeanNoiseConfig.opacity)),
+        gate=str(getattr(args, "mean_noise_gate", MeanNoiseConfig.gate)),
+        seed=int(getattr(args, "seed", 0)),
     )
 
 

@@ -33,6 +33,32 @@ def sh_band_roughness(s: int) -> float:
     return band * (band + 1) / 2.0
 
 
+# Real SH band constants, as in shaders/primitives/gaussian/sh.slang.
+_C1 = 0.4886025119029199
+_C2 = (1.0925484305920792, -1.0925484305920792, 0.31539156525252005, -1.0925484305920792, 0.5462742152960396)
+_C3 = (-0.5900435899266435, 2.890611442640554, -0.4570457994644658, 0.3731763325901154, -0.4570457994644658,
+       1.445305721320277, -0.5900435899266435)
+
+
+def sh_rest_basis(dirs: np.ndarray, degree: int) -> np.ndarray:
+    """``(N, 15)``: what the colour multiplies each rest coefficient by for unit view directions ``dirs``
+    ``(N, 3)``, 0 above ``degree`` (mirrors shRestBasis). The rest gradient is this times dL/dc (#88)."""
+    d = np.asarray(dirs, np.float64)
+    x, y, z = d[:, 0], d[:, 1], d[:, 2]
+    out = np.zeros((len(d), SH_REST_COEFFS_MAX))
+    if degree >= 1:
+        out[:, 0:3] = np.stack([-_C1 * y, _C1 * z, -_C1 * x], 1)
+    if degree >= 2:
+        xx, yy, zz = x * x, y * y, z * z
+        out[:, 3:8] = np.stack([_C2[0] * x * y, _C2[1] * y * z, _C2[2] * (2 * zz - xx - yy),
+                                _C2[3] * x * z, _C2[4] * (xx - yy)], 1)
+    if degree >= 3:
+        out[:, 8:15] = np.stack([_C3[0] * y * (3 * xx - yy), _C3[1] * x * y * z, _C3[2] * y * (4 * zz - xx - yy),
+                                 _C3[3] * z * (2 * zz - 3 * xx - 3 * yy), _C3[4] * x * (4 * zz - xx - yy),
+                                 _C3[5] * z * (xx - yy), _C3[6] * x * (xx - 3 * yy)], 1)
+    return out
+
+
 def sh_degree_from_rest_floats(rest_floats: int) -> int:
     """Inverse of ``3 * sh_rest_coeffs(degree)``."""
     if rest_floats <= 0:
