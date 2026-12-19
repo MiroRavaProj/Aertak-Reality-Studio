@@ -223,3 +223,18 @@ def test_a_file_is_checked_by_where_its_faces_meet(tmp_path, frame):
     _write(bad, [[shuffled[:side]] * 3, [shuffled[side:]] * 3], codec)
     with pytest.raises(ValueError, match="GoPro Player.*do not agree"):
         gopro360.check(bad, hardware=False)
+
+
+def test_a_360_file_gives_panoramas(tmp_path, frame):
+    from engine.survey import video
+    from engine.survey.photos import read_photo
+    codec = _encoder()
+    side = SMALL[1] // 2
+    path = tmp_path / "GS010001.360"
+    _write(path, [[frame[:side]] * 30, [frame[side:]] * 30], codec)
+    found = video.probe(path)
+    assert found.panorama and (found.width, found.height) == (4 * side, 2 * side) and found.fps == 30
+    assert video.extract_apart(path, tmp_path / "out", 2.0) == 2
+    for photo in sorted((tmp_path / "out").iterdir()):
+        read = read_photo(photo, need_gps=False)
+        assert read.panorama and (read.width, read.height) == (4 * side, 2 * side)

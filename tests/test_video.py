@@ -416,3 +416,36 @@ def test_videos_share_the_photos_asked_for(lib, tmp_path):
     assert 3 <= one["photos"][0]["count"] <= 5
     with pytest.raises(ValueError):
         lib.add_folders(lib.create("Barn"), "chunk-1", [str(folder)], video_spacing="sideways")
+
+
+def test_a_drones_subtitles_place_its_photos(lib, tmp_path):
+    folder = tmp_path / "flight"
+    path = clip(folder / "DJI_0001.MP4", 2.0)
+    cues = []
+    for k in range(2 * FPS):
+        start, stop = k / FPS, (k + 1) / FPS
+        cues.append(f"{k + 1}\n00:00:{start:06.3f} --> 00:00:{stop:06.3f}\n".replace(".", ",")
+                    + f"<font size=\"28\">FrameCnt: {k + 1}, DiffTime: 50ms\n2021-05-10 12:12:34.000\n"
+                    f"[iso: 100] [shutter: 1/500.0] [fnum: 2.8] [ev: 0] [latitude: 45.{1000000 + 20 * k}] "
+                    f"[longitude: 10.{2000000 + 30 * k}] [rel_alt: 50.000 abs_alt: 120.500]</font>\n")
+    srt = folder / "DJI_0001.SRT"
+    srt.write_text("\n".join(cues), encoding="utf-8")
+    project = lib.create("Field")
+    chunk = add(lib, project, [path, srt])
+    assert "problem" not in chunk
+    entry = chunk["photos"][0]
+    assert entry["track"] == str(srt.resolve()) and entry["count"] == 4
+    photos = sorted((project.folder / entry["folder"]).iterdir())
+    read = [read_photo(p) for p in photos]
+    assert all(r is not None and r.alt == pytest.approx(120.5, abs=0.01) for r in read)
+    lats = [r.lat for r in read]
+    assert lats == sorted(lats) and 45.1 < lats[0] < lats[-1] < 45.1001
+    frame = int(photos[0].stem[6:])
+    assert read[0].lat == pytest.approx(45.1 + 2e-6 * frame, abs=2e-8)  # The fix of the frame itself.
+
+
+def test_a_video_without_a_track_has_no_gps(tmp_path):
+    path = clip(tmp_path / "walk.mp4", 1.0)
+    video.extract(path, tmp_path / "out", 2.0)
+    for photo in (tmp_path / "out").iterdir():
+        assert read_photo(photo) is None and read_photo(photo, need_gps=False) is not None

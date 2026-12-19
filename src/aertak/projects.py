@@ -311,8 +311,18 @@ def add_video(project: Project, video: Path, rate: float, progress=None, every: 
     except BaseException:
         shutil.rmtree(target, ignore_errors=True)
         raise
-    return {"folder": target.relative_to(project.folder).as_posix(), "from": str(video),
-            "kept": False, "count": count}
+    return _video_entry(project, target, video, count)
+
+
+def _video_entry(project: Project, target: Path, video: Path, count: int) -> dict:
+    """The entry of a video's photos; ``track``: the file its GPS came from, when not the video itself."""
+    from engine.survey.track import read_track
+    entry = {"folder": target.relative_to(project.folder).as_posix(), "from": str(video), "kept": False,
+             "count": count}
+    found, _ = read_track(video)
+    if found is not None and Path(found.source).suffix.lower() == ".srt":
+        entry["track"] = str(Path(video).with_name(found.source))
+    return entry
 
 
 def add_planned(project: Project, videos: list[Path], photos: int, progress_for, start: float = 0.0,
@@ -330,10 +340,6 @@ def add_planned(project: Project, videos: list[Path], photos: int, progress_for,
             problems.append(str(error))
     seconds = {kind: sum(s for _, s in them) for kind, them in kinds.items()}
     share = {kind: max(1, round(photos * s / max(sum(seconds.values()), 1e-6))) for kind, s in seconds.items()}
-
-    def entry(target: Path, video: Path, count: int) -> dict:
-        return {"folder": target.relative_to(project.folder).as_posix(), "from": str(video), "kept": False,
-                "count": count}
 
     for video, _ in kinds.get(True, []):  # 360°: evenly.
         rate = min(MAX_RATE, max(MIN_RATE, share[True] / max(seconds[True], 1e-6)))
@@ -355,7 +361,7 @@ def add_planned(project: Project, videos: list[Path], photos: int, progress_for,
     chosen = plan([m for _, _, m in measured], share[False]) if measured else []
     for (video, target, _), keep in zip(measured, chosen):
         try:
-            entries.append(entry(target, video, extract_apart(video, target, AUTO, progress_for(video.name), 0, start,
+            entries.append(_video_entry(project, target, video, extract_apart(video, target, AUTO, progress_for(video.name), 0, start,
                                                               end, blur, repeat, view, share[False], chosen=keep)))
         except BaseException as error:
             shutil.rmtree(target, ignore_errors=True)

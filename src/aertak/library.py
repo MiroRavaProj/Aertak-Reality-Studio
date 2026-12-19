@@ -177,7 +177,8 @@ class Library:
                 raise ValueError("photos are already being added")
             if self._aligning(project, chunk["id"]):
                 raise ValueError("wait for the alignment to finish, then add photos")
-            paths = list(dict.fromkeys(Path(f) for f in folders))
+            paths = list(dict.fromkeys(Path(f) for f in folders))  # A DJI drone's .SRT is read beside its video:
+            paths = [p for p in paths if not (p.suffix.lower() == ".srt" and p.is_file())]  # dropped with it, it is.
             for p in paths:
                 if not p.is_dir() and not is_video(p) and not is_photo(p):
                     raise ValueError(f"{p} is not a folder, a photo or a video")

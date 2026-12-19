@@ -29,7 +29,10 @@ any. Of at most ``MOST_360`` a second the sharpest is taken each time the camera
 things around it moved by ``SHIFT_360``.
 
 The photos are called ``frame_<n>.jpg``, not ``<clip>_frame_<n>.jpg``: those the alignment thins out
-(``video_stride``), and these are chosen already. A video's GPS track is not read."""
+(``video_stride``), and these are chosen already. Each carries what is known of it (:mod:`engine.survey.frame_tags`):
+the camera and the time the file states, and its place on the video's own GPS track (:mod:`engine.survey.track`), a
+DJI drone's ``.SRT`` beside it, a GoPro's GPMF or a CAMM track, when there is a track that can be trusted. Without one
+the photos have no GPS, and the model no scale or place."""
 from __future__ import annotations
 
 import dataclasses
@@ -46,15 +49,13 @@ from pathlib import Path
 from typing import Callable
 
 from engine.processes import kill_tree
-from engine.survey import insta360, video360
+from engine.survey import frame_tags, gopro360, insta360, video360
 from engine.survey.choice import Candidate, Flat, Seen, Walk, frame_hash
 
 VIDEO_SUFFIXES = (".mp4", ".mov", ".m4v", ".mkv", ".webm", ".avi", ".mts", ".m2ts", ".3gp", ".wmv", insta360.SUFFIX,
                   ".lrv", ".360", ".osv")
 EXPORT_FIRST = {  # Only taken to say what to do instead.
     ".lrv": "is only the small preview of a recording: add the recording itself",
-    ".360": "is a GoPro's own 360° file, which Aertak cannot read: export it as a 360° video (twice as wide as high) "
-            "with GoPro Player, and add that",
     ".osv": "is a DJI camera's own 360° file, which Aertak cannot read: export it as a 360° video (twice as wide as "
             "high) with DJI Studio, and add that"}
 AUTO = 0.0  # The rate that follows the camera.
@@ -168,6 +169,8 @@ def probe(path: Path) -> Video:
     path = Path(path)
     if advice := EXPORT_FIRST.get(".lrv" if insta360.is_preview(path) else path.suffix.lower()):
         raise ValueError(f"{path.name} {advice}")
+    if path.suffix.lower() == gopro360.SUFFIX:
+        return _gopro(path)[0]
     video = _open(path)
     try:
         if not video.isOpened() or not video.grab():
@@ -183,6 +186,19 @@ def probe(path: Path) -> Video:
         return Video(max(0.0, frames / fps) if math.isfinite(frames) else 0.0, fps, wide, high, panorama)
     finally:
         video.release()
+
+
+def _gopro(path: Path) -> tuple[Video, object]:
+    """A GoPro's own 360° file, its faces checked: the video, and what makes its panoramas."""
+    gopro360.check(path)
+    reader = gopro360.Frames(path, 1, False)
+    try:
+        stream = reader.streams[0]
+        fps = float(stream.average_rate or stream.guessed_rate or 30)
+        whole = gopro360.Pictures(gopro360.layout(*reader.size))
+        return Video(reader.length(), fps, whole.width, whole.width // 2, True), whole
+    finally:
+        reader.close()
 
 
 def _look(grey):
@@ -264,6 +280,7 @@ class _Job:
     measure: bool = False  # Measure each candidate's edge width, even with no blur limit.
     write: bool = True  # Write the photos chosen; else only measure the candidates, for a plan.
     only: tuple = ()  # Write the sharpest frame of each of these stretches, and nothing else (:func:`_chosen`).
+    said: object = None  # What the photos carry (:class:`Said`).
 
 
 def _write(job: _Job, folder: Path, c: Candidate, sampling: int) -> str:
@@ -277,13 +294,43 @@ def _write(job: _Job, folder: Path, c: Candidate, sampling: int) -> str:
     if not done:
         raise OSError("a frame could not be saved")
     data = data.tobytes()
-    if job.whole:
-        data = video360.marked(data, photo.shape[1], photo.shape[0])
+    said = job.said or Said()
+    data = frame_tags.tagged(data, said.tags(c.time, (photo.shape[1], photo.shape[0]) if job.whole else None))
     target = folder / _name(c.time, job.fps)
     part = target.with_suffix(".part")
     part.write_bytes(data)
     part.replace(target)
     return target.name
+
+
+@dataclass
+class Said:
+    """What the photos of a video carry: what the file says of itself (:class:`engine.survey.frame_tags.Container`)
+    and its GPS track (:class:`engine.survey.track.Track`), each None when there is none."""
+
+    container: object = None
+    track: object = None
+
+    def tags(self, at: float, panorama: tuple[int, int] | None = None):
+        """The tags of the photo ``at`` seconds into the video. A gimbal's angles and a focal length are not written:
+        no source of them has been checked on a real video yet (#95). Without a height above the sea, the height above
+        the take-off stands in for it."""
+        tags = self.container.tags(at) if self.container else frame_tags.Tags()
+        tags.panorama = panorama
+        fix = self.track.at(at) if self.track else None
+        if fix is not None:
+            tags.lat, tags.lon, tags.dop, tags.rel_alt = fix.lat, fix.lon, fix.dop, fix.rel_alt
+            tags.alt = fix.alt if fix.alt is not None else fix.rel_alt
+            tags.iso, tags.shutter, tags.fnumber = fix.iso, fix.shutter, fix.fnumber
+        return tags
+
+
+def said_of(path: Path) -> tuple[Said, str]:
+    """What the photos of the video at ``path`` carry, and where their GPS comes from, or why they have none."""
+    from engine.survey.track import read_track
+    found, why = read_track(path)
+    source = (f"GPS from {found.source}" + (f" ({found.form})" if found.form else "")) if found else f"no GPS: {why}"
+    return Said(frame_tags.container(path), found), source
 
 
 def _name(time: float, fps: float) -> str:
@@ -665,7 +712,8 @@ def extract(path: Path, folder: Path, rate: float = AUTO, every: int = 0, start:
     video, auto = probe(path), rate == AUTO and not every
     rate = video.fps / every if every else rate or video.most
     whole = (None if not video.panorama else insta360.Pictures(insta360.fit(path))
-             if path.suffix.lower() == insta360.SUFFIX else video360.Panoramas())
+             if path.suffix.lower() == insta360.SUFFIX else _gopro(path)[1]
+             if path.suffix.lower() == gopro360.SUFFIX else video360.Panoramas())
     folder.mkdir(parents=True, exist_ok=True)
     first, last = video.stretches(rate, start, end)
     count = last - first
@@ -677,13 +725,15 @@ def extract(path: Path, folder: Path, rate: float = AUTO, every: int = 0, start:
              else Rules(auto, blur, math.nan, repeat))
     if view and not whole:
         rules = dataclasses.replace(rules, shift=SHIFT_VIEW, view=True)
+    tags, source = said_of(path)
     planned = auto and not whole and bool(photos or measured or chosen is not None)
     # Started afresh, as on Windows: a forked worker would inherit the decoders' threads and locks of this process.
     pool = ProcessPoolExecutor(workers, mp_context=multiprocessing.get_context("spawn")) if workers > 1 else None
     run = pool.map if pool else map
     try:
         if chosen is not None:
-            return _write_chosen(path, folder, video, rate, chosen, run, workers, threads, hardware, started)
+            return _write_chosen(path, folder, video, rate, chosen, run, workers, threads, hardware, started, tags,
+                                 source)
         if blur > 0:
             ends = video.length(start, end) + start
             times = [start + (ends - start) * (k + 0.5) / LENS_LOOKS for k in range(LENS_LOOKS)]
@@ -693,7 +743,8 @@ def extract(path: Path, folder: Path, rate: float = AUTO, every: int = 0, start:
         lead = 0 if rules.stateless else math.ceil(rate / rules.rate) + 2 if auto else 3
         cuts = [first + count * k // workers for k in range(workers)] + [last if end else None]
         jobs = [_Job(str(path), str(folder), rate, video.fps, a, b, lead if k else 0, min(threads, 16), whole, every,
-                     rules, hardware, str(progress or ""), k, bool(os.environ.get("AERTAK_VIDEO_MEASURE")), not planned)
+                     rules, hardware, str(progress or ""), k, bool(os.environ.get("AERTAK_VIDEO_MEASURE")), not planned,
+                     said=tags)
                 for k, (a, b) in enumerate(zip(cuts, cuts[1:]))]
         before = time.perf_counter()
         parts = list(run(_part, jobs))
@@ -706,7 +757,7 @@ def extract(path: Path, folder: Path, rate: float = AUTO, every: int = 0, start:
                 Path(measured).write_bytes(pickle.dumps((found.rows, vars(found.rules), found.seconds)))
                 return 0
             return _write_chosen(path, folder, video, rate, plan([found], photos)[0], run, workers, threads, hardware,
-                                 started, len(found.rows))
+                                 started, tags, source, len(found.rows))
     finally:
         if pool:
             pool.shutdown()
@@ -728,24 +779,24 @@ def extract(path: Path, folder: Path, rate: float = AUTO, every: int = 0, start:
         said += f"; left out as repeats {kept.left_repeated}"
     if fixed:
         said += f"; parts that did not fall into step: {fixed[0]} photos written again, {fixed[1]} removed"
-    print(f"video: {said}", flush=True)
+    print(f"video: {said}; {source}", flush=True)
     if os.environ.get("AERTAK_VIDEO_MEASURE"):
         _dump(folder, video, rules, parts)
     return len(kept)
 
 
 def _write_chosen(path: Path, folder: Path, video: Video, rate: float, chosen: list[int], run, workers: int,
-                  threads: int, hardware: bool, started: float, candidates: int = 0) -> int:
+                  threads: int, hardware: bool, started: float, tags: Said, source: str, candidates: int = 0) -> int:
     """Write the stretches of a plan, each part of them in a process of its own."""
     chosen = sorted(set(chosen))
     cuts = [len(chosen) * k // workers for k in range(workers + 1)]
     jobs = [_Job(str(path), str(folder), rate, video.fps, 0, None, 0, min(threads, 16), None, 0, Rules(False),
-                 hardware, only=tuple(chosen[a:b])) for a, b in zip(cuts, cuts[1:]) if b > a]
+                 hardware, only=tuple(chosen[a:b]), said=tags) for a, b in zip(cuts, cuts[1:]) if b > a]
     written = sum(len(w) for w in run(_chosen, jobs))
     said = f"{path.name}: {written} photos as planned"
     if candidates:
         said += f", of {candidates} candidates"
-    print(f"video: {said} in {time.perf_counter() - started:.1f} s", flush=True)
+    print(f"video: {said} in {time.perf_counter() - started:.1f} s; {source}", flush=True)
     return written
 
 

@@ -31,6 +31,8 @@ _EIGHT_BITS = {"yuv420p", "yuvj420p", "yuv422p", "yuvj422p", "yuv444p", "yuvj444
 _PLANAR = {"nv12": "yuv420p", "p010le": "yuv420p10le", "p016le": "yuv420p16le"}  # What graphics cards decode to.
 _HALF_HIGH = ("yuv420", "yuvj420", "yuv411", "yuv410", "nv12", "nv21", "p010", "p016")  # Colour at half height.
 _FULL = ("yuv444", "yuvj444", "gbr", "rgb", "bgr", "nv24", "nv42")  # Colour for every pixel.
+UNSAID, BT709 = 2, 1  # Colour matrices (ISO/IEC 23091-2): a video that does not say, and HD's.
+HD_LINES = 720  # From so many lines a video that does not say its colour matrix has HD's, not FFmpeg's default BT.601.
 
 
 class Frame:
@@ -69,7 +71,10 @@ class _Decoded(Frame):
         frame = self.frame
         if frame.format.name in _PLANAR:  # As a software decoder gives it: then the colour is the same to the bit.
             frame = frame.reformat(format=_PLANAR[frame.format.name])
-        picture = frame.to_ndarray(format="bgr24")
+        if frame.colorspace == UNSAID and min(frame.width, frame.height) >= HD_LINES:
+            picture = frame.reformat(format="bgr24", src_colorspace=BT709).to_ndarray()
+        else:
+            picture = frame.to_ndarray(format="bgr24")  # As the video says: BT.709, BT.2020, or BT.601.
         return np.ascontiguousarray(np.rot90(picture, self.turns)) if self.turns else picture
 
 
@@ -226,8 +231,10 @@ def _sampling(pixels: str) -> int:
 
 def open_frames(path: Path, threads: int = 0, hardware: bool = True):
     """The best reader there is for the video at ``path``."""
-    from engine.survey import insta360
+    from engine.survey import gopro360, insta360
     path = Path(path)
+    if path.suffix.lower() == gopro360.SUFFIX:
+        return gopro360.Frames(path, threads, hardware)
     if path.suffix.lower() != insta360.SUFFIX:
         try:
             return Frames(path, threads, hardware)
