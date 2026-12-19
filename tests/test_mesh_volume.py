@@ -1,0 +1,49 @@
+# Copyright (c) 2026 Electronic Arts Inc. All rights reserved.
+
+"""Bricks of the 3D mesh (#60, #61): which vertices are on a brick's sides, and joining finished bricks by key."""
+
+from __future__ import annotations
+
+import numpy as np
+
+from _mesh_testkit import grid
+from engine.mesh.check import check
+from engine.mesh.mesh import Mesh
+from engine.mesh.tsdf import KEY_BIAS, Brick
+from engine.mesh.volume import finish_workers, join_finished, on_brick_sides
+
+
+def _key(g, d) -> np.ndarray:
+    g = np.asarray(g, np.int64) + KEY_BIAS
+    return (((g[:, 2] << 40) | (g[:, 1] << 20) | g[:, 0]) << 3) | np.asarray(d, np.int64)
+
+
+def test_only_edges_lying_in_a_side_are_on_it() -> None:
+    brick = Brick(np.array([1, 0, 0]), np.array([3, 2, 4]))     # x from 8 to 24, y from 0 to 16
+    keys = _key([[8, 5, 3], [8, 5, 3], [7, 5, 3], [24, 9, 0], [12, 16, 2], [12, 16, 2], [12, 9, 31], [8, 5, 3]],
+                [2, 1, 1, 4, 1, 2, 4, 6])
+    np.testing.assert_array_equal(on_brick_sides(keys, brick), [True, False, False, True, True, False, False, True])
+
+
+def _half(x0: float, x1: float, locked_x: float) -> Mesh:
+    m = grid(4, size=1.0)
+    m.vertices[:, 0] = x0 + m.vertices[:, 0] * (x1 - x0)
+    g = np.rint(m.vertices[:, :2] * 4).astype(np.int64)
+    m.keys = _key(np.c_[g, np.zeros(len(g), np.int64)], np.full(len(g), 4))
+    m.locked = np.isclose(m.vertices[:, 0], locked_x)
+    return m
+
+
+def test_finished_bricks_join_at_their_locked_vertices_only() -> None:
+    left, right = _half(0.0, 1.0, 1.0), _half(1.0, 2.0, 1.0)
+    # An interior vertex of each half happens to share a key with the other's: it must not be merged.
+    right.keys[right.vertex_count // 2] = left.keys[left.vertex_count // 2]
+    joined = join_finished([left, right])
+    assert joined.vertex_count == left.vertex_count + right.vertex_count - 5
+    report = check(joined)
+    assert report.ok() and report.parts == 1 and report.boundary_loops == 1
+
+
+def test_finishing_workers_follow_the_memory() -> None:
+    assert finish_workers(free_bytes=0) == 1
+    assert finish_workers(free_bytes=1 << 40) >= 1

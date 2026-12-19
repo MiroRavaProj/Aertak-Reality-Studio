@@ -1,0 +1,134 @@
+# Copyright (c) 2026 Electronic Arts Inc. All rights reserved.
+
+"""The mesh step (#59): a surface mesh of a model's surface model, textured, written with the index and, only with
+GPS, a coordinate system."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+from aertak.work import mesh as M
+from engine.frontend.viewer import exports as X
+from engine.mesh.check import check
+from engine.mesh.files import read_glb, read_ply
+
+
+class _Job:
+    def __init__(self, folder: Path) -> None:
+        self._folder, self.logs, self.results = folder, [], {}
+
+    def folder(self, _key: str) -> Path:
+        return self._folder
+
+    def get(self, _key, default=None):
+        return default
+
+    def check(self) -> None:
+        pass
+
+    def log(self, message: str) -> None:
+        self.logs.append(message)
+
+    def progress(self, *_a, **_k) -> None:
+        pass
+
+
+class _Viewer:
+    """Draws the model as a solid colour: red east of x = 5, blue west of it."""
+
+    def render_image(self, cam, w, h, alpha=True):
+        m = np.asarray(cam.view_matrix, np.float64)
+        p = np.asarray(cam.proj_matrix, np.float64)
+        eye = -m[:3, :3].T @ m[:3, 3]
+        half = 1.0 / p[0, 0] * (eye[2] - 0.0)      # the half width seen at ground level
+        x = eye[0] + (np.arange(w) + 0.5 - w / 2) / (w / 2) * half
+        out = np.zeros((h, w, 4), np.float32)
+        out[..., 3] = 1.0
+        out[:, x > 5.0, 0] = 1.0
+        out[:, x <= 5.0, 2] = 1.0
+        return out
+
+
+def _scene(local: bool) -> SimpleNamespace:
+    from engine.survey.frame import SiteFrame
+    rng = np.random.default_rng(1)
+    xy = rng.uniform(0.0, 10.0, (40000, 2))
+    z = 2.0 + 0.1 * xy[:, 0] + np.where(np.hypot(xy[:, 0] - 5, xy[:, 1] - 5) < 2, 3.0, 0.0)
+    means = np.c_[xy, z]
+    frame = SiteFrame.unplaced() if local else SiteFrame.around(45.0, 11.0, 100.0)
+    return SimpleNamespace(
+        result={"gsd": 0.05}, settings={"formats": "all"}, local=local, frame=frame,
+        epsg=None if local else 32632, plan=X.PlanFrame.of((0.0, 0.0, 1.0), True), means=means,
+        sites=[("orthophoto", (0.0, 10.0, 0.0, 10.0, 0.0, 8.0), np.ones(len(means), bool))],
+        size=lambda length: f"{length:.3g}")
+
+
+@pytest.mark.parametrize("local", [False, True])
+def test_the_surface_mesh_is_clean_textured_and_placed(tmp_path, local) -> None:
+    scene, job = _scene(local), _Job(tmp_path)
+    parts = M._surface(job, scene, _Viewer(), tmp_path)
+    assert len(parts) == 1 and parts[0]["name"] == "mesh"
+    names = set(parts[0]["files"])
+    assert {"mesh.glb", "mesh.obj", "mesh.mtl", "mesh.jpg", "mesh.ply"} <= names
+    assert ("mesh.prj" in names) != local and (tmp_path / "mesh.prj").exists() != local
+    ply = read_ply(tmp_path / "mesh.ply")
+    report = check(ply)
+    assert report.ok(), str(report)
+    assert report.parts == 1 and report.boundary_loops == 1
+    assert ply.face_count < 0.5 * 2 * (10.0 / parts[0]["cell"]) ** 2      # simplified, not one cell per vertex
+    # The texture: east is red, west blue, where the uv put each vertex.
+    from PIL import Image
+    tex = np.asarray(Image.open(tmp_path / "mesh.jpg"))
+    h, w = tex.shape[:2]
+    u, v = ply.uv[:, 0], ply.uv[:, 1]
+    col = tex[np.clip(((1.0 - v) * h).astype(int), 0, h - 1), np.clip((u * w).astype(int), 0, w - 1)]
+    east, west = ply.vertices[:, 0] > 5.5, ply.vertices[:, 0] < 4.5
+    assert (col[east, 0] > 200).all() and (col[west, 2] > 200).all()
+    gltf, _ = read_glb(tmp_path / "mesh.glb")
+    extras = gltf["asset"]["extras"]
+    assert extras["epsg"] == (None if local else 32632)
+    assert extras["units"] == ("model units" if local else "metres")
+    if local:
+        assert extras["note"] == M.LOCAL_NOTE
+
+
+def test_the_index_lists_what_was_written(tmp_path, monkeypatch) -> None:
+    scene = _scene(False)
+    monkeypatch.setattr(M, "_Scene", lambda job: scene)
+    monkeypatch.setattr(M, "_viewer", lambda data: (_Viewer(), None))
+    scene.data = {}
+    job = _Job(tmp_path)
+    job.result = lambda **kw: job.results.update(kw)
+    M.mesh(job)
+    index = json.loads((tmp_path / "mesh" / "mesh.json").read_text())
+    assert index["method"] == "surface" and index["epsg"] == 32632
+    assert all((tmp_path / "mesh" / f).is_file() for f in index["files"])
+    assert job.results["mesh"][-1] == "mesh.json"
+
+
+def test_surface_tiles_are_files_that_share_their_borders(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(M, "SURFACE_LEVELS", 5)
+    scene, job = _scene(False), _Job(tmp_path)
+    parts = M._surface(job, scene, _Viewer(), tmp_path)
+    tiles = parts[0]["tiles"]
+    assert len(tiles) >= 4 and all(t["name"] == f"mesh_r{t['row']}_c{t['col']}" for t in tiles)
+    meshes = {(t["row"], t["col"]): read_ply(tmp_path / f"{t['name']}.ply") for t in tiles}
+    from engine.mesh.mesh import Edges
+    for (r, c), m in meshes.items():
+        right = meshes.get((r, c + 1))
+        if right is None:
+            continue
+        # The vertices on the shared side are the same points in both files.
+        edge_x = m.vertices[:, 0].max()
+        a = m.vertices[np.isclose(m.vertices[:, 0], edge_x)]
+        b = right.vertices[np.isclose(right.vertices[:, 0], edge_x)]
+        assert len(a) >= 2
+        np.testing.assert_array_equal(np.unique(a, axis=0), np.unique(b, axis=0))
+        e = Edges(m.faces)
+        assert e.count.max() <= 2
+    assert sum(t["triangles"] for t in tiles) == parts[0]["triangles"]

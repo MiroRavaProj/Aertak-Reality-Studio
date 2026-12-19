@@ -400,7 +400,7 @@ async function shareDialog(id, model, has) {
 }
 
 const total = item => item.steps.reduce((sum, s) => sum + (s.seconds || 0), 0);
-const STEP = { align: "Align photos", train: "Train model", refine: "Refine details", ortho: "Orthophoto", dsm: "Surface model" };
+const STEP = { align: "Align photos", train: "Train model", refine: "Refine details", ortho: "Orthophoto", dsm: "Surface model", mesh: "Mesh" };
 const presetTitle = name => (presets.presets.find(p => p.name === name) || { title: "Custom" }).title;
 
 function showProject(id) {
@@ -538,7 +538,7 @@ function showProject(id) {
     }
     now = p.chunks.find(c => c.id === chunkBox.value) || p.chunks[0];
     const t = target(), has = t ? t.made || [] : [];
-    form.update(now.steps, { align: !!now.base.alignment, train: !!t, refine: !!(t && t.refined_from), ortho: has.includes("ortho"), dsm: has.includes("dsm") }, t && t.name);
+    form.update(now.steps, { align: !!now.base.alignment, train: !!t, refine: !!(t && t.refined_from), ortho: has.includes("ortho"), dsm: has.includes("dsm"), mesh: has.includes("mesh") }, t && t.name);
     const align = now.items.find(i => i.id === (t && t.alignment || now.base.alignment));
     basis.textContent = (t && now.items.filter(i => i.kind === "model").length > 1
       ? `Refine, orthophoto and surface model start from ${t.name}. Click another model in Objects to change it. ` : "")

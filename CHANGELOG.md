@@ -2,6 +2,11 @@
 
 Each release's section here is the top of its release page on GitHub.
 
+## Unreleased
+
+**New**
+- **Meshes.** A new step, **Mesh**, makes a triangle mesh of a trained model, as GLB, OBJ and PLY, placed like the orthophoto when the photos have GPS. *Surface* (the default) is the surface model as an adaptive mesh with the orthophoto as its texture, for surveys seen from above (#59). *Volume* fuses the model's depth from every training camera into a 3D mesh, with walls and overhangs, in bricks of bounded memory that join without seams, then cleans and simplifies it (#60, #61). See [Meshes](docs/meshes.md).
+
 ## 0.5.13
 
 This version is for Windows. The Mac app stays at 0.5.2 for now.

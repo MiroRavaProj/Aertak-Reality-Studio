@@ -66,7 +66,7 @@ uint3 voxelInBlock(uint l)
 void markBands(
     uint3 id: SV_DispatchThreadID,
     StructuredBuffer<float4> views,
-    StructuredBuffer<uint4> view_size,        // width, height, first depth value, unused
+    StructuredBuffer<uint4> view_size,        // crop width, height, first depth value, crop origin x | y << 16
     StructuredBuffer<float> depth,
     RWStructuredBuffer<uint> marks,
     uniform uint view_count,
@@ -89,7 +89,9 @@ void markBands(
     if (!(d > 0.0))
         return;
     View view = loadView(views, v);
-    float2 pixel = float2(float(p % size.x) + 0.5, float(p / size.x) + 0.5);
+    // Pixels of the view's crop, named in the whole image: the same ray whatever the crop.
+    uint2 crop = uint2(size.w & 0xffffu, size.w >> 16u);
+    float2 pixel = float2(float(crop.x + p % size.x) + 0.5, float(crop.y + p / size.x) + 0.5);
     float3 dir = float3((pixel - view.lens.zw) / view.lens.xy, 1.0);
     float len = length(dir);
     float foot = d / view.lens.x;
@@ -180,13 +182,15 @@ void fuseVoxels(
         if (!(q.z > 0.0))
             continue;
         float2 pf = q.xy / q.z * view.lens.xy + view.lens.zw;
-        if (!(pf.x >= 0.0) || !(pf.y >= 0.0))
+        if (!(pf.x >= 0.0) || !(pf.y >= 0.0) || pf.x >= 65536.0 || pf.y >= 65536.0)
             continue;
         uint4 size = view_size[v];
-        uint2 pi = uint2(pf);
-        if (pi.x >= size.x || pi.y >= size.y)
+        // The pixel in the whole image, then in the crop sent for this brick (which holds every pixel the
+        // brick's voxels project to): the same pixel whatever the crop.
+        int2 pi = int2(uint2(pf)) - int2(size.w & 0xffffu, size.w >> 16u);
+        if (any(pi < 0) || pi.x >= int(size.x) || pi.y >= int(size.y))
             continue;
-        float d = depth[size.z + pi.y * size.x + pi.x];
+        float d = depth[size.z + uint(pi.y) * size.x + uint(pi.x)];
         if (!(d > 0.0))
             continue;
         float along = length(q) / q.z;              // ray length per unit of view depth

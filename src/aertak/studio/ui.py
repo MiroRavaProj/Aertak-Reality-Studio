@@ -1546,7 +1546,8 @@ class StudioPanels:
         opened = imgui.tree_node_ex(f"{STEP_TITLES[step]}##{step}", flags)
         imgui.pop_style_color()
         made = {"align": aligned, "train": target is not None, "refine": bool(target and target.get("refined_from")),
-                "ortho": "ortho" in (target or {}).get("made", ()), "dsm": "dsm" in (target or {}).get("made", ())}[step]
+                "ortho": "ortho" in (target or {}).get("made", ()), "dsm": "dsm" in (target or {}).get("made", ()),
+                "mesh": "mesh" in (target or {}).get("made", ())}[step]
         note = ICON.CHECK if made else settings_text(tool, s["settings"])
         size = imgui.calc_text_size(note)
         imgui.get_window_draw_list().add_text(

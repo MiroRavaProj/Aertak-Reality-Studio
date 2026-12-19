@@ -121,3 +121,29 @@ def test_too_many_live_blocks_splits_the_brick(gpu_device) -> None:
     g, direction = key_coordinates(keys)
     assert direction.min() >= 1 and direction.max() <= 7
     assert (g >= grid.lo * 8).all() and (g <= grid.hi * 8).all()
+
+
+def test_bricks_finished_apart_join_closed_and_within_tolerance(gpu_device) -> None:
+    from engine.mesh.finish import FinishSettings
+    from engine.mesh.volume import BrickFinisher, decimate_seams, join_finished
+    views = [_view(e, depth_of=_sphere_depth(1.0)) for e in _around(3.5, 8)]
+    voxel = 0.04
+    grid = Grid.covering([-1.3] * 3, [1.3] * 3, voxel)
+    whole, _ = join(fuse_volume(_fusion(gpu_device), grid, views, brick_blocks=64))
+    finisher = BrickFinisher(FinishSettings(tolerance=0.25 * voxel, min_faces=20), workers=1)
+    fuse_volume(_fusion(gpu_device), grid, views, brick_blocks=2, on_brick=finisher.add)
+    meshes = finisher.results()
+    assert len(meshes) > 4
+    joined = join_finished(meshes)
+    report = check(joined)
+    assert report.ok(), str(report)
+    assert report.boundary_edges == 0 and report.parts == 1
+    assert joined.face_count < 0.7 * whole.face_count
+    err = np.abs(np.linalg.norm(joined.vertices, axis=1) - 1.0)
+    assert err.max() < voxel
+    # The dense bands left along the brick sides go in the seam pass, and the mesh stays closed.
+    seamless = decimate_seams(joined, 0.25 * voxel)
+    assert seamless.face_count < joined.face_count and seamless.locked is None
+    report = check(seamless)
+    assert report.ok() and report.boundary_edges == 0 and report.parts == 1, str(report)
+    assert np.abs(np.linalg.norm(seamless.vertices, axis=1) - 1.0).max() < voxel

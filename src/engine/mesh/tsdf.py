@@ -200,6 +200,24 @@ def view_sees_box(view: DepthView, lo, hi) -> bool:
     return not (np.all(y < top * z) or np.all(y > bottom * z))
 
 
+def view_crop(view: DepthView, lo, hi) -> tuple[int, int, int, int]:
+    """The pixels (x0, y0, x1, y1) a box can project to in a view, with a pixel to spare; the whole image when
+    the box reaches behind the camera."""
+    lo, hi = np.asarray(lo, np.float64), np.asarray(hi, np.float64)
+    corners = np.array([[x, y, z] for x in (lo[0], hi[0]) for y in (lo[1], hi[1]) for z in (lo[2], hi[2])])
+    m = np.asarray(view.world_to_view, np.float64)
+    q = corners @ m[:3, :3].T + m[:3, 3]
+    if (q[:, 2] <= 1e-9).any():
+        return 0, 0, view.width, view.height
+    px = q[:, 0] / q[:, 2] * view.fx + view.cx
+    py = q[:, 1] / q[:, 2] * view.fy + view.cy
+    x0 = int(np.clip(np.floor(px.min()) - 1, 0, view.width))
+    x1 = int(np.clip(np.ceil(px.max()) + 2, 0, view.width))
+    y0 = int(np.clip(np.floor(py.min()) - 1, 0, view.height))
+    y1 = int(np.clip(np.ceil(py.max()) + 2, 0, view.height))
+    return x0, y0, max(x1, x0), max(y1, y0)
+
+
 class TsdfFusion(ComputePass):
     """Fuses and extracts one brick at a time through the shared command recorder.
 
@@ -261,11 +279,11 @@ class TsdfFusion(ComputePass):
 
     # ---- views ----
 
-    def _groups(self, views: Sequence[DepthView]) -> list[list[int]]:
-        """Consecutive views whose depth fits ``group_bytes`` together (at least one each)."""
+    def _groups(self, views: Sequence[DepthView], crops: list) -> list[list[int]]:
+        """Consecutive views whose depth crops fit ``group_bytes`` together (at least one each)."""
         groups, current, size = [], [], 0
-        for i, v in enumerate(views):
-            nbytes = v.width * v.height * 4
+        for i, (x0, y0, x1, y1) in enumerate(crops):
+            nbytes = (x1 - x0) * (y1 - y0) * 4
             if current and size + nbytes > self.group_bytes:
                 groups.append(current)
                 current, size = [], 0
@@ -275,19 +293,25 @@ class TsdfFusion(ComputePass):
             groups.append(current)
         return groups
 
-    def _upload_group(self, views: Sequence[DepthView], depths: dict[int, np.ndarray]) -> tuple[int, int]:
-        rows, sizes, chunks, offset = [], [], [], 0
-        for i, v in sorted(depths.items()):
+    def _upload_group(self, views: Sequence[DepthView], depths: dict[int, np.ndarray],
+                      crops: dict[int, tuple[int, int, int, int]]) -> tuple[int, int]:
+        """Send the views of a group and the crop (x0, y0, x1, y1) of each one's depth that the brick needs.
+        Returns (views, most pixels of one crop)."""
+        rows, sizes, chunks, offset, most = [], [], [], 0, 1
+        for i in sorted(depths):
             view = views[i]
+            x0, y0, x1, y1 = crops[i]
             m = np.asarray(view.world_to_view, np.float64)
             rows += [m[0], m[1], m[2], [view.fx, view.fy, view.cx, view.cy]]
-            sizes.append([view.width, view.height, offset, 0])
-            chunks.append(depths[i].ravel())
-            offset += view.width * view.height
+            sizes.append([x1 - x0, y1 - y0, offset, x0 | (y0 << 16)])
+            chunks.append(depths[i][y0:y1, x0:x1].ravel())
+            offset += (x1 - x0) * (y1 - y0)
+            most = max(most, (x1 - x0) * (y1 - y0))
         self._buffer("views", 16 * len(rows)).copy_from_numpy(np.asarray(rows, np.float32))
         self._buffer("view_size", 16 * len(sizes)).copy_from_numpy(np.asarray(sizes, np.uint32))
-        self._buffer("depth", 4 * offset).copy_from_numpy(np.concatenate(chunks).astype(np.float32))
-        return len(sizes), max(v.width * v.height for v in (views[i] for i in depths))
+        depth = np.concatenate(chunks).astype(np.float32) if offset else np.zeros(4, np.float32)
+        self._buffer("depth", 4 * max(offset, 1)).copy_from_numpy(depth)
+        return len(sizes), most
 
     def _common(self, brick_block: np.ndarray, dims: np.ndarray, grid: Grid) -> dict:
         return dict(grid_origin=spy.float3(*grid.origin.astype(np.float32)), voxel=float(grid.voxel),
@@ -306,7 +330,9 @@ class TsdfFusion(ComputePass):
             raise BrickTooLarge(f"brick {dims} blocks is too large for 32-bit edge keys")
         common = self._common(brick.lo, dims, grid)
         band = dict(mu_vox=self.mu_vox, mu_px=self.mu_px)
-        groups = self._groups(views)
+        box = grid.block_box(brick.lo, brick.hi + np.array([1, 1, 0]))
+        crops = [view_crop(v, *box) for v in views]
+        groups = self._groups(views, crops)
         cache = {} if depth_cache is None else depth_cache
 
         def depth_of(i: int) -> np.ndarray:
@@ -321,7 +347,7 @@ class TsdfFusion(ComputePass):
         with self.commands.recording("tsdf_clear_marks"):
             self.commands.batch.encoder.clear_buffer(marks, 0, 4 * block_count)
         for group in groups:
-            n, max_pixels = self._upload_group(views, {i: depth_of(i) for i in group})
+            n, max_pixels = self._upload_group(views, {i: depth_of(i) for i in group}, dict(enumerate(crops)))
             with self.commands.recording("tsdf_mark"):
                 self._dispatch(k.markBands, "tsdf_mark", thread_count=[max_pixels, n, 1],
                                views=self._buffers["views"], view_size=self._buffers["view_size"],
@@ -344,7 +370,7 @@ class TsdfFusion(ComputePass):
                            slots=slots, live=live, block_count=block_count)
             self._dispatch(k.clearVoxels, "tsdf_clear", thread_count=[voxels, 1, 1], tsdf=tsdf, voxel_count=voxels)
         for group in groups:
-            n, _ = self._upload_group(views, {i: depth_of(i) for i in group})
+            n, _ = self._upload_group(views, {i: depth_of(i) for i in group}, dict(enumerate(crops)))
             with self.commands.recording("tsdf_fuse"):
                 self._dispatch(k.fuseVoxels, "tsdf_fuse", thread_count=[voxels, 1, 1],
                                views=self._buffers["views"], view_size=self._buffers["view_size"],

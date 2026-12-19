@@ -257,7 +257,8 @@ def _cost(q: np.ndarray, x: np.ndarray) -> np.ndarray:
 def decimate(mesh: Mesh, tolerance: float | np.ndarray, *, max_flip_deg: float = 60.0, max_triangles: int = 0,
              max_rounds: int = 400) -> Mesh:
     """Collapse edges while the original face planes stay within ``tolerance`` (a number or one per vertex;
-    root mean square over the planes a vertex carries) of the vertex that replaces them (Garland and Heckbert quadrics, plus planes on boundary edges). Locked
+    root mean square over the planes a vertex carries) of the vertex that replaces them (Garland and Heckbert
+    quadrics, plus planes on boundary edges). Locked
     vertices stay where they are; collapses that would fold a face more than ``max_flip_deg``, pinch the mesh or
     break its manifold are refused. Independent collapses run together in rounds, each one the cheapest within
     two rings of its edge, so the result does not depend on how the work is split. With ``max_triangles`` the
