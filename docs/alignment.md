@@ -45,8 +45,19 @@ is `src/engine/survey`.
   RANSAC on the fundamental matrix and a homography (adaptive trials, 4 px), seeded by the pair,
   so results repeat exactly whatever the batching.
 - Pairs come from the photos' GPS look points (and video neighbours), not from all pairs.
-- Without GPS: pairs along the sequence and of photos that look alike; groups of photos the matches
-  still leave apart are then matched against each other.
+- Without GPS: pairs by what the photos show. Each photo's 512 features of largest scale are counted
+  against all of another's features (ratio test only), both ways, and each photo keeps its 24 best
+  partners with at least 4. From 200 photos every pair is first counted on 256 against 256, one way,
+  and only each photo's 128 best get the full count. All of it runs on the GPU, many pairs to one
+  dispatch. The log says how many pairs were chosen of how many there are.
+- Frames of a video: a clip read from the file names is a sequence when 70 % of its next-frame pairs
+  verify with 15 inliers (a folder of unrelated photos sorted by name never is). Along it each frame
+  pairs with the next 8 and those 16 and 32 ahead, and its loops come from content: each frame's 8 best
+  partners at least 32 frames away.
+- Groups of photos the matches still leave apart get each photo's 8 best-scoring partners outside its
+  group, never every pair between them.
+- The pairs of before (a window along the order, and photos that look alike) are still there with
+  `pairs_by = "look-alike"`, for one release.
 - When only some have GPS: those pair as ever, and the photos without it pair as above with all of
   them.
 - Any number of photos: at most 2 GiB of descriptors stay on the GPU; the rest is reloaded from
@@ -59,6 +70,20 @@ them, or if that start fails, `mapper.py` finds one from the matches: relative p
 rotations averaged over the pair graph (spanning tree, then reweighted least squares), centres from
 GPS, or without GPS from the tracks (LiGT). The rounds only use pixel and angle thresholds, so a
 rough start converges.
+
+Before the tree, a pair whose rotation fails to close more than half of the triangles it is in (three
+pairs' rotations composed, 5°) is dropped, so a look-alike pair with many inliers cannot become a
+tree edge. The tree prefers pairs whose triangles close. Pairs taken from one place (their matched rays,
+turned, under 1° apart) give a rotation at half weight and no direction. Along a video, the tree takes
+neighbouring frames first, and a pair of farther frames that disagrees with that chain by more than 5°
+is dropped before it bends the rest.
+
+A photo the start leaves out (its pairs failed the rotation check, or it lies outside the largest group)
+is tried again once the others are adjusted: PnP against the points its features see, kept when 15
+agree and a quarter of those it could see do (in front of the camera, inside the frame). Counting only
+those it could see keeps a wall seen from behind from failing a right pose, while a pose in a
+look-alike room still sees its rival's points and is refused. The photos placed are adjusted with the
+others, and undone if they then fit worse than 1.5 times the error before.
 
 When only some photos have GPS, `place_among` places all from the tracks, then moves the result as one
 onto the GPS there is. Photos that also know their gimbal angles still start from those, and only the
