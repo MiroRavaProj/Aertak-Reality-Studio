@@ -27,6 +27,12 @@ from engine.survey.photos import Photo
 
 ALL_PAIRS_UP_TO = 150
 UNLOCATED_WINDOW = 25
+WINDOW = 8       # frames of a checked sequence: each with the next ones,
+POWERS = 6       # and with those 2, 4, ..., 32 ahead (#80)
+LOOP_GAP = 32    # content partners at least this far along the sequence close its loops,
+LOOPS = 8        # each frame's best of them
+SEQUENCE_SHARE = 0.7  # a clip is a sequence when this share of its next-frame pairs verify,
+SEQUENCE_INLIERS = 15  # with this many inliers
 _NUMBER = re.compile(r"\d+")
 
 
@@ -138,3 +144,37 @@ class PhotoSet:
             orders = [sorted(names, key=lambda n: (self.photos[n].stream, self.photos[n].order, n))]
         return sorted({(a, b) if a < b else (b, a) for seq in orders
                        for i, a in enumerate(seq) for b in seq[i + 1:i + 1 + UNLOCATED_WINDOW]})
+
+    def clips_of(self, names: list[str], least: int = 3) -> list[list[str]]:
+        """The clips that may be sequences: photos whose names differ only in a number (:func:`clip_of`),
+        at least ``least`` of them, each in the order of that number."""
+        seqs: dict[str, list[tuple[int, str]]] = {}
+        for n in names:
+            clip, frame = clip_of(self.photos[n])
+            if _NUMBER.search(self.photos[n].path.stem):
+                seqs.setdefault(clip, []).append((frame, n))
+        return [[n for _, n in sorted(seq)] for _, seq in sorted(seqs.items()) if len(seq) >= least]
+
+
+def window_pairs(seq: list[str], window: int = WINDOW, powers: int = POWERS) -> set[tuple[str, str]]:
+    """Each frame with the next ``window`` and with those 2^k ahead (k < powers): 2, 4, ..., 32."""
+    out = set()
+    for i, a in enumerate(seq):
+        ahead = {i + d for d in range(1, window + 1)} | {i + (1 << k) for k in range(1, powers)}
+        for j in ahead:
+            if j < len(seq):
+                b = seq[j]
+                out.add((a, b) if a < b else (b, a))
+    return out
+
+
+def next_pairs(seq: list[str]) -> list[tuple[str, str]]:
+    return [(a, b) if a < b else (b, a) for a, b in zip(seq, seq[1:])]
+
+
+def is_sequence(seq: list[str], inliers: dict[tuple[str, str], int], share: float = SEQUENCE_SHARE,
+                least: int = SEQUENCE_INLIERS) -> bool:
+    """Whether at least ``share`` of the clip's next-frame pairs verified with ``least`` inliers:
+    a folder of unrelated photos sorted by name never counts."""
+    pairs = next_pairs(seq)
+    return bool(pairs) and sum(inliers.get(p, 0) >= least for p in pairs) >= share * len(pairs)

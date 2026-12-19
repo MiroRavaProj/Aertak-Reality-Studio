@@ -44,7 +44,7 @@ _ROUTE: dict[tuple, str] = {}  # (adapter, backend) -> where the nearest neighbo
 
 
 class MatchKernels(ComputePass):
-    KERNELS = {name: (_SHADER, name) for name in ("nearest", "crossCheck", "verify")}
+    KERNELS = {name: (_SHADER, name) for name in ("nearest", "countNearest", "crossCheck", "verify")}
 
 
 @dataclass
@@ -109,6 +109,25 @@ def nearest_cpu(query: np.ndarray, train: np.ndarray, max_ratio: float, max_dist
     return best
 
 
+def count_cpu(query: np.ndarray, train: np.ndarray, max_ratio: float = 0.8) -> int:
+    """The shader's ``countNearest`` on the CPU: how many rows of ``query`` pass the ratio test
+    against ``train`` (no distance cap); the dot products are exact in float32 as there."""
+    if not len(query) or not len(train):
+        return 0
+    passed = 0
+    train = train.astype(np.float32).T
+    for r0 in range(0, len(query), CPU_ROWS):
+        dots = query[r0:r0 + CPU_ROWS].astype(np.float32) @ train
+        if dots.shape[1] > 1:
+            top = -np.partition(-dots, 1, axis=1)[:, :2]
+        else:
+            top = np.concatenate([dots, np.full_like(dots, -1)], 1)
+        d1 = np.arccos(np.minimum(top[:, 0] * DIST_NORM, np.float32(1)))
+        d2 = np.arccos(np.minimum(np.maximum(top[:, 1], 0) * DIST_NORM, np.float32(1)))
+        passed += int(np.count_nonzero(d1 < np.float32(max_ratio) * d2))
+    return passed
+
+
 def _seconds(commands: CommandRecorder, kernels: list, size: int = 4096) -> list[float]:
     """The best of 5 runs of each nearest kernel (and of the CPU's, for None) on random
     descriptors, taken in turns so that the GPU's clock ramping up favours none."""
@@ -152,6 +171,8 @@ class Matcher:
                 _ROUTE[key] = CPU if cpu < 0.8 * gpu else DP4A if gpu == dp4a else BYTES
             if _ROUTE[key] == BYTES:
                 self.k.nearest = by_hand
+                self.k.countNearest = KernelLibrary(device, create_slang_session(
+                    device, {**defines, "SFM_BYTE_DOT": "1"})).kernel(_SHADER, "countNearest")
         self.route = _ROUTE[key]
         self.b = {name: _Buffer(device, dtype, commands.runtime) for name, dtype in (
             ("best", "uint"), ("pairs", "uint4"), ("place", "uint"), ("matches", "uint2"), ("counts", "uint"),
@@ -267,6 +288,25 @@ class Matcher:
             rows = slice(place[p], place[p + 1])
             out.append(self._decide(matches[rows], flags[rows], results[p], ta[p], tb[p]))
         return out
+
+    def count(self, query: spy.Buffer, train: spy.Buffer, jobs: np.ndarray, rows: int) -> np.ndarray:
+        """For each job (query offset, n, train offset, m; in descriptors of the two buffers) how many
+        of its n query rows pass the ratio test against its m train rows. ``rows``: the most n."""
+        jobs = np.asarray(jobs, np.uint32).reshape(-1, 4)
+        if not len(jobs):
+            return np.zeros(0, np.int64)
+        b = self.b
+        b["pairs"].write(jobs)
+        b["counts"].write(np.zeros(len(jobs), np.uint32))
+        blocks = -(-int(rows) // ROWS)
+        with self.commands.recording("sfm_match"):
+            for first in range(0, len(jobs), 65535):
+                self.commands.dispatch(self.k.countNearest, "sfm_match",
+                                       thread_count=[blocks * MATCH_GROUP, min(len(jobs) - first, 65535), 1],
+                                       query=query, train=train, jobs=b["pairs"].storage, counts=b["counts"].storage,
+                                       first=first, max_ratio=float(self.options.max_ratio))
+        self._wait()
+        return b["counts"].read(np.uint32, len(jobs)).astype(np.int64)
 
     def _nearest_cpu(self, features: list[Features], pairs: np.ndarray) -> np.ndarray:
         """``best`` of the pairs, both ways each, as the GPU's nearest writes it."""

@@ -66,9 +66,11 @@ class Aligner:
     def stop(self) -> None:
         self._stop.set()
 
-    def start_from_matches(self, names: list[str], gps: dict[str, np.ndarray] | None = None):
+    def start_from_matches(self, names: list[str], gps: dict[str, np.ndarray] | None = None,
+                           frames: dict[str, tuple[int, int]] | None = None):
         """(names, rotations, centres) of the photos a global start reaches from the matches
-        alone (:mod:`engine.sfm.mapper`); centres from ``gps`` when given (NaN for a photo without)."""
+        alone (:mod:`engine.sfm.mapper`); centres from ``gps`` when given (NaN for a photo without).
+        ``frames``: (video, frame) of the frames of videos whose order holds (#80)."""
         from engine.sfm import mapper
         from engine.sfm import survey as S
         out = self.work / "start"
@@ -85,20 +87,29 @@ class Aligner:
                      if found else "focal length not recorded, and the matches do not tell it: starting from the usual "
                                    f"guess, {guess:,.0f} px")
         where = None if gps is None else np.array([gps[name] for name in sv.names], float)
-        rot, pos, ok = mapper.start(sv, where, self.log, self._stop.is_set, self.gpu)
+        order = None if not frames else np.array([frames.get(name, (-1, 0)) for name in sv.names], int)
+        rot, pos, ok = mapper.start(sv, where, self.log, self._stop.is_set, self.gpu, order)
         shutil.rmtree(out, ignore_errors=True)
         if ok.sum() < 3:
             raise AlignError("the photos do not overlap enough, or were all taken from the same place: "
                              "their matches do not join enough of them")
         return [name for name, k in zip(sv.names, ok) if k], rot[ok], pos[ok]
 
-    def refine(self, names: list[str], rotations, centres, looks, sparse: Path, gps: bool = True) -> None:
+    def refine(self, names: list[str], rotations, centres, looks, sparse: Path, gps: bool = True,
+               rest: list[str] = ()) -> None:
         """Adjust the photos from these poses; one COLMAP model per separate site in ``sparse``,
-        the biggest first. Without ``gps``, focal lengths are held softly to their EXIF values."""
+        the biggest first. Without ``gps``, focal lengths are held softly to their EXIF values.
+        ``rest``: photos without a pose, placed against the adjusted points where they can be (#85)."""
         self._stop.clear()
         out = self.work / "adjust"
         shutil.rmtree(out, ignore_errors=True)
         out.mkdir(parents=True)
+        if rest:
+            k = len(rest)
+            names = list(names) + list(rest)
+            rotations = np.concatenate([rotations, np.full((k, 3, 3), np.nan)])
+            centres = np.concatenate([centres, np.full((k, 3), np.nan)])
+            looks = np.concatenate([looks, np.zeros((k, 2))])
         np.savez(out / "start.npz", names=np.array(names), rotations=rotations, centres=centres,
                  looks=looks)
         job = {"start": str(out / "start.npz"), "database": str(self.database),

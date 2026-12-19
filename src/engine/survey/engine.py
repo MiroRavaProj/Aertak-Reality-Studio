@@ -42,7 +42,9 @@ from engine.survey import aligner as K
 from engine.survey.frame import SiteFrame, look_point
 from engine.survey.pairs import ALL_PAIRS_UP_TO, PhotoSet
 from engine.survey.photos import labelled, list_photos, read_photo
-from engine.survey.retrieval import matched_with, pairs_between, similar_pairs
+from engine.survey.pairs import LOOP_GAP, LOOPS, is_sequence, next_pairs, window_pairs
+from engine.survey.retrieval import (PARTNERS, by_content, groups_apart, inlier_counts, loop_partners, matched_with,
+                                     outside_partners, pairs_between, similar_pairs)
 
 Log = Callable[[str], None]
 
@@ -76,6 +78,7 @@ class SurveyOptions:
     panoramas: str = "auto"  # engine.survey.photos.PANORAMAS
     hide_below: float = 0.0  # panoramas: degrees around straight down that are not used (who holds the camera)
     align_quality: str = DEFAULT_QUALITY  # engine.sfm.correspondences.QUALITY: the features' size and number
+    pairs_by: str = "content"  # photos without GPS: "content" (#79), or "look-alike" (the window and VLAD before it)
 
 
 class SurveyEngine(threading.Thread):
@@ -244,18 +247,58 @@ class SurveyEngine(threading.Thread):
                  + ", ".join(f"{k} {v:.0f} s" for k, v in self.timings.items()))
 
     def _match_pairs(self, found: Correspondences, names: list[str]) -> None:
-        pairs = self.photos.pairs()
         unlocated = self._unlocated(names)
-        if unlocated and len(names) > ALL_PAIRS_UP_TO:
-            # Sequence neighbours only: also the photos most alike, so that separate clips join.
-            alike = {p for p in similar_pairs(self.database, names) if not unlocated.isdisjoint(p)} - set(pairs)
-            pairs = sorted(set(pairs) | alike)
-            self.log(f"{len(alike):,} more pairs of photos that look alike")
+        self.choice, self.frames = None, {}
+        if unlocated and self.opts.pairs_by == "content":
+            pairs = self._content_pairs(found, names, unlocated)
+        else:
+            pairs = self._look_alike_pairs(names, unlocated)
         self.pair_count = len(pairs)
         self.on_change()
         self.log(f"{len(pairs):,} photo pairs to match ({len(pairs) / len(names):.1f} per photo)")
         self._step("matching", lambda: self._match(found, names, pairs))
         found.close()
+
+    def _content_pairs(self, found: Correspondences, names: list[str], unlocated: set[str]) -> list[tuple[str, str]]:
+        """Photos without GPS paired by what they show (#79), with the next frames of their video;
+        located photos keep their look-point pairs, panoramas their pairs of before."""
+        photos = self.photos.photos
+        panoramas = {n for n in unlocated if photos[n].panorama}
+        pairs = {p for p in self.photos.pairs() if all(photos[n].located and n not in unlocated for n in p)}
+        if panoramas:
+            pairs |= {p for p in self.photos._unlocated_pairs(names) if not panoramas.isdisjoint(p)}
+        plain = [n for n in names if n not in panoramas]
+        self.choice = by_content(found, plain)
+        self.log(self.choice.describe(PARTNERS))
+        # Clips whose next frames verify are sequences (#80): along them a window and links
+        # 2..32 frames ahead, and their loops from content; the other photos keep their content pairs.
+        clips = self.photos.clips_of([n for n in plain if n in unlocated])
+        probe = sorted({p for seq in clips for p in next_pairs(seq)})
+        if probe:
+            self._step("matching", lambda: found.match(probe))
+            inliers = inlier_counts(self.database)
+            sequences = [seq for seq in clips if is_sequence(seq, inliers)]
+            self.frames = {n: (k, i) for k, seq in enumerate(sequences) for i, n in enumerate(seq)}
+            if clips:
+                self.log(f"{len(sequences):,} of {len(clips):,} clips are sequences: their next frames match "
+                         f"({len(self.frames):,} frames)")
+        content = {p for p in self.choice.named() if not unlocated.isdisjoint(p)}
+        pairs |= {p for p in content if not (p[0] in self.frames and p[1] in self.frames)}
+        if self.frames:
+            along = {p for seq in sequences for p in window_pairs(seq)}
+            loops = loop_partners(self.choice, self.frames, LOOPS, LOOP_GAP)
+            self.log(f"{len(along):,} pairs along the sequences, {len(loops):,} where they come back")
+            pairs |= along | loops
+        return sorted(pairs)
+
+    def _look_alike_pairs(self, names: list[str], unlocated: set[str]) -> list[tuple[str, str]]:
+        pairs = self.photos.pairs()
+        if unlocated and len(names) > ALL_PAIRS_UP_TO:
+            # Sequence neighbours only: also the photos most alike, so that separate clips join.
+            alike = {p for p in similar_pairs(self.database, names) if not unlocated.isdisjoint(p)} - set(pairs)
+            pairs = sorted(set(pairs) | alike)
+            self.log(f"{len(alike):,} more pairs of photos that look alike")
+        return pairs
 
     def _models(self, names: list[str]) -> list[tuple[Path, A.Fit]]:
         """The matched photos aligned: the placed models."""
@@ -291,7 +334,12 @@ class SurveyEngine(threading.Thread):
         unlocated = self._unlocated(names)
         if not unlocated:
             return
-        groups, more = pairs_between(self.database, names, set(names) - unlocated)
+        if self.choice is not None:
+            groups = groups_apart(self.database, names, set(names) - unlocated)
+            more = outside_partners(found, self.choice, groups) if len(groups) > 1 else set()
+            groups = len(groups) if self.frame.local else len(groups) - 1
+        else:
+            groups, more = pairs_between(self.database, names, set(names) - unlocated)
         more -= set(pairs)
         if more:
             self.log((f"the matches leave the photos in {groups:,} groups: " if self.frame.local else
@@ -431,19 +479,20 @@ class SurveyEngine(threading.Thread):
         """The placed models from poses found from the matches alone: rotations averaged over the
         pairs and turned into the GPS frame, positions from GPS, then the refinement rounds."""
         gps = dict(zip(names, self._gps(names)))
-        got, rots, centres = self._step("mapping", lambda: self.adjuster.start_from_matches(names, gps))
+        got, rots, centres = self._step("mapping", lambda: self.adjuster.start_from_matches(names, gps, self.frames))
         looks = self._looks(got, centres)
         self._step("refining", lambda: self.adjuster.refine(got, rots, centres, looks, sparse))
         return self._step("placing", lambda: self._place(sparse))
 
     def _align_local(self, names: list[str], sparse: Path):
         """Photos without GPS: poses from the matches alone, levelled, at a drone-like scale."""
-        got, rots, centres = self._step("mapping", lambda: self.adjuster.start_from_matches(names, None))
+        got, rots, centres = self._step("mapping", lambda: self.adjuster.start_from_matches(names, None, self.frames))
         fit = A.level(centres, self._views(got, rots), LOCAL_SPACING)
         centres = fit.apply(centres)
         rots = rots @ fit.rotation.T
         looks = centres[:, :2]
-        self._step("refining", lambda: self.adjuster.refine(got, rots, centres, looks, sparse, gps=False))
+        rest = [n for n in names if n not in set(got)]
+        self._step("refining", lambda: self.adjuster.refine(got, rots, centres, looks, sparse, gps=False, rest=rest))
         return self._step("placing", lambda: self._place(sparse))
 
     def _views(self, names: list[str], rotations: np.ndarray) -> np.ndarray:
