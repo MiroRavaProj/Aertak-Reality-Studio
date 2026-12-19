@@ -298,6 +298,10 @@ void adamRestSplat(uint idx, RWStructuredBuffer<uint> features_rest, RWStructure
     {
         float2 p_pair = unpackHalf2x(features_rest[pbase + u]);
         float p_out[2] = { p_pair.x, p_pair.y };
+#if defined(ADAM_MOMENTS_SH8)
+        // Coefficients 2u and 2u + 1 share moment word u (#98).
+        uint word = adam_rest[u * max_splats + idx];
+#endif
         [unroll]
         for (uint lane = 0u; lane < 2u; ++lane)
         {
@@ -306,15 +310,27 @@ void adamRestSplat(uint idx, RWStructuredBuffer<uint> features_rest, RWStructure
             uint ch = s % 3u;
             float g = basis[s / 3u] * (ch == 0u ? dc.x : (ch == 1u ? dc.y : dc.z));
             if (isnan(g) || isinf(g)) continue;
+#if defined(ADAM_MOMENTS_SH8)
+            float2 mv = sh8Decode(word >> (16u * lane));
+#else
             float2 mv = loadRestMoments(adam_rest, s, idx, max_splats);
+#endif
             float m = mv.x;
             float v = mv.y;
             float p = (lane == 0u) ? p_pair.x : p_pair.y;
             p_out[lane] = adam_scalar(p, g, m, v, lr_rest, bias_correction1, bias_correction2);
             if (sh_decay > 0.0)
                 p_out[lane] -= lr_rest * sh_decay * shBandRoughness(s) * p;
+#if defined(ADAM_MOMENTS_SH8)
+            uint shift = 16u * lane;
+            word = (word & ~(0xFFFFu << shift)) | (sh8Encode(float2(m, max(v, SH_V_FLOOR)), rng) << shift);
+#else
             storeRestMoments(adam_rest, s, idx, max_splats, float2(m, max(v, SH_V_FLOOR)), rng);
+#endif
         }
+#if defined(ADAM_MOMENTS_SH8)
+        adam_rest[u * max_splats + idx] = word;
+#endif
         features_rest[pbase + u] = packHalf2x(p_out[0], p_out[1]);
     }
 }

@@ -319,6 +319,8 @@ class _ShaderTypes:
     adam: object
     sh_moments: object
     gaussian_layout: StructLayout
+    # The 8-bit SH-rest moments (#98): two coefficients per word.
+    sh8: bool = False
 
 
 def _reflect_types(module: spy.Module) -> _ShaderTypes:
@@ -335,6 +337,7 @@ def _reflect_types(module: spy.Module) -> _ShaderTypes:
         blend=need("BlendData"),
         adam=need("AdamState"),
         sh_moments=need("ShRestMoments"),
+        sh8=module.layout.find_type_by_name("ShRestMomentPair") is not None,
         gaussian_layout=StructLayout.of(gaussian),
     )
 
@@ -599,12 +602,14 @@ def allocate(
     sh = None
     if sh_rest_floats > 0:
         feat_uints = (sh_rest_floats + 1) // 2
-        moment_planes = sh_rest_floats * int(types.sh_moments.buffer_layout.reflection.stride) // 4
+        # restMomentPlanes in adam_precision.slang.
+        moment_planes = ((sh_rest_floats + 1) // 2 if types.sh8
+                         else sh_rest_floats * int(types.sh_moments.buffer_layout.reflection.stride) // 4)
         sh = SphericalHarmonicsResources(
             rest_floats=sh_rest_floats,
             feat_uints=feat_uints,
             features_rest=allocator.uint_buffer("sh.features_rest", max_splats * feat_uints),
-            # fp32 (or bf16-pair) moments: fp16 underflows the tiny SH v = g^2.
+            # fp32, bf16-pair or 8-bit (#98) moments: fp16 underflows the tiny SH v = g^2.
             adam_rest=allocator.uint_buffer("sh.adam_rest", max_splats * moment_planes),
             moment_planes=moment_planes,
         )

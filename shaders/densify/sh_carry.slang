@@ -10,8 +10,8 @@
 #include "../common/adam_precision.slang"
 
 // Copies rest coefficients parent->child and zeroes the child's rest moments (a zero word is a zero
-// moment in either precision). features_rest is fp16 AoS, (rest_floats+1)/2 uints per gaussian;
-// adam_rest is SoA: word k of `slot` at k*max_splats + slot, k < SH_MOMENT_WORDS*rest_floats.
+// moment in every precision). features_rest is fp16 AoS, (rest_floats+1)/2 uints per gaussian;
+// adam_rest is SoA: word k of `slot` at k*max_splats + slot, k < restMomentPlanes(rest_floats).
 void shInheritRest(uint child, uint parent, uint rest_floats, uint max_splats,
                    RWStructuredBuffer<uint> features_rest,
                    RWStructuredBuffer<uint> adam_rest)
@@ -20,7 +20,7 @@ void shInheritRest(uint child, uint parent, uint rest_floats, uint max_splats,
     uint fc = child * fu, fp = parent * fu;
     for (uint c = 0u; c < fu; ++c)
         features_rest[fc + c] = features_rest[fp + c];
-    uint au = rest_floats * SH_MOMENT_WORDS;
+    uint au = restMomentPlanes(rest_floats);
     for (uint c = 0u; c < au; ++c)
         adam_rest[c * max_splats + child] = 0u;
 }
@@ -29,7 +29,7 @@ void shInheritRest(uint child, uint parent, uint rest_floats, uint max_splats,
 void shZeroRestAdam(uint slot, uint rest_floats, uint max_splats,
                     RWStructuredBuffer<uint> adam_rest)
 {
-    uint au = rest_floats * SH_MOMENT_WORDS;
+    uint au = restMomentPlanes(rest_floats);
     for (uint c = 0u; c < au; ++c)
         adam_rest[c * max_splats + slot] = 0u;
 }
