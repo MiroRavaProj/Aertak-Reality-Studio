@@ -120,12 +120,17 @@ ChromaMap chromaHomography(float4 chroma_a, float4 chroma_b)
 [Differentiable]
 float3 applyChroma(float3 rgb, ChromaMap h)
 {
-    float intensity = rgb.r + rgb.g + rgb.b;
-    float3 q = h.c0 * rgb.r + h.c1 * rgb.g + h.c2 * intensity;
-    float scale = intensity / max(q.z, CHROMA_MIN_Z * abs(intensity) + 1e-8);
-    float r = q.x * scale;
-    float g = q.y * scale;
-    return float3(r, g, intensity - r - g);     // intensity written back: kept exactly
+    // Only the light moves: a render's negative values (artefacts) pass as they are. Where the channels had
+    // mixed signs summing to about zero, the chromaticity would be undefined, and rounding would blow up.
+    float3 light = max(rgb, float3(0.0));
+    // The homography acts on (r, g, r + g + b); taken on (r, g, b) instead, with blue's own row, so a small
+    // channel beside large ones keeps its precision rather than being what is left of the intensity.
+    float3 d0 = h.c0 + h.c2, d1 = h.c1 + h.c2, d2 = h.c2;
+    float intensity = light.r + light.g + light.b;
+    float3 q = d0 * light.r + d1 * light.g + d2 * light.b;
+    float blue = (d0.z - d0.x - d0.y) * light.r + (d1.z - d1.x - d1.y) * light.g + (d2.z - d2.x - d2.y) * light.b;
+    float scale = intensity / max(q.z, CHROMA_MIN_Z * intensity + 1e-8);
+    return float3(q.x, q.y, blue) * scale + (rgb - light);     // r + g + b = q.z * scale: the intensity is kept
 }
 
 [Differentiable]

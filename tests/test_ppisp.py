@@ -95,20 +95,30 @@ def test_ppisp_backward_matches_finite_differences(gpu_device, force_int32, colo
     for channel in range(4):
         delta = np.zeros_like(rgba)
         delta[..., channel] = eps
-        hi = forward(rgba + delta, params)[..., channel]
-        lo = forward(rgba - delta, params)[..., channel]
-        expected = (hi - lo) * seed[..., channel] / (2 * eps)
-        np.testing.assert_allclose(canonical[..., channel], expected, atol=4e-4, rtol=2e-3)
+        hi = forward(rgba + delta, params)
+        lo = forward(rgba - delta, params)
+        # The colour map mixes the channels: the gradient of one input channel gathers all outputs, and an
+        # output that crosses the sRGB curve's kink (or an input that crosses zero) makes the difference wrong.
+        expected = np.sum((hi - lo) * seed, axis=-1) / (2 * eps)
+        kink = 0.04045
+        smooth = (np.all((np.abs(hi[..., :3]) > kink) == (np.abs(lo[..., :3]) > kink), axis=-1)
+                  & np.all((hi[..., :3] > 0) == (lo[..., :3] > 0), axis=-1)
+                  & ((rgba[..., channel] - eps > 0) == (rgba[..., channel] + eps > 0)))
+        assert smooth.mean() > 0.99
+        np.testing.assert_allclose(canonical[..., channel][smooth], expected[smooth], atol=4e-4, rtol=2e-3)
 
     for channel in range(PPISP_PARAMS):
         if colour == "white_balance" and 3 <= channel < 9:
             assert sums[channel] == 0.0
             continue
-        delta = np.zeros_like(params)
-        delta[slot, channel] = eps
-        hi = forward(rgba, params + delta)
-        lo = forward(rgba, params - delta)
-        expected = np.sum((hi - lo) * seed, dtype=np.float64) / (2 * eps)
+        # In float64 on the numpy port, which the forward matches: float32 differences summed over every
+        # pixel, some across the sRGB kink, are off by more than the tolerance (a chroma latent: 0.047 for 0.052).
+        step = np.zeros(PPISP_PARAMS)
+        step[channel] = 1e-6
+
+        def shown(values):
+            return np.sum(isp_numpy.apply_isp(rgba[..., :3].astype(np.float64), values, colour) * seed[..., :3])
+        expected = (shown(used + step) - shown(used - step)) / 2e-6
         assert sums[channel] == pytest.approx(expected, abs=0.004, rel=0.003)
 
 

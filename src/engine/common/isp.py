@@ -65,12 +65,15 @@ def chroma_homography(latents: np.ndarray) -> np.ndarray:
 
 
 def apply_chroma(linear: np.ndarray, h: np.ndarray) -> np.ndarray:
-    """Moves chromaticity by ``h`` and keeps R + G + B exactly."""
-    intensity = linear.sum(-1)
-    q = np.stack((linear[..., 0], linear[..., 1], intensity), -1) @ h.T
-    scale = intensity / np.maximum(q[..., 2], CHROMA_MIN_Z * np.abs(intensity) + 1e-8)
-    r, g = q[..., 0] * scale, q[..., 1] * scale
-    return np.stack((r, g, intensity - r - g), -1)
+    """Moves chromaticity by ``h`` (acting on r, g and r + g + b) and keeps R + G + B, as the shader does:
+    only the light moves, negative values (a render's artefacts) pass as they are."""
+    light = np.maximum(linear, 0.0)
+    d = h @ np.array([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [1.0, 1.0, 1.0]])  # The same map on (r, g, b),
+    d = np.vstack((d, d[2] - d[0] - d[1]))                                  # and blue's own row.
+    intensity = light.sum(-1)
+    q = light @ d.T
+    scale = intensity / np.maximum(q[..., 2], CHROMA_MIN_Z * intensity + 1e-8)
+    return q[..., (0, 1, 3)] * scale[..., None] + (linear - light)
 
 
 def apply_isp(rgb: np.ndarray, params: np.ndarray, model: str = CHROMA_MODEL) -> np.ndarray:

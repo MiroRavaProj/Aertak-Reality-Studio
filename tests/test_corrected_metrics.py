@@ -84,6 +84,24 @@ def test_the_chroma_map_keeps_intensity() -> None:
     assert not np.allclose(out, linear)
 
 
+def test_the_chroma_map_moves_only_the_light() -> None:
+    """A render's negative values pass as they are; where channels of mixed signs sum to about zero, the
+    chromaticity would be undefined."""
+    linear = np.array([[-0.05, 0.01, -0.02], [0.08, 0.02, -0.1], [-1e-6, -2e-6, 1e-7]])
+    h = isp.chroma_homography(isp.latents_for_gains(np.array([0.3, -0.2, 0.4])))
+    light = np.maximum(linear, 0.0)
+    np.testing.assert_allclose(isp.apply_chroma(linear, h), isp.apply_chroma(light, h) + linear - light,
+                               rtol=1e-12, atol=1e-18)
+    np.testing.assert_allclose(isp.apply_chroma(linear, np.eye(3)), linear, rtol=1e-12, atol=1e-18)
+    assert np.all(np.isfinite(isp.apply_chroma(linear, h)))
+
+
+def test_a_small_channel_beside_large_ones_keeps_its_precision() -> None:
+    linear = np.array([[3.0, 2.5, 1e-4]], np.float32)
+    out = isp.apply_chroma(linear.astype(np.float64), np.eye(3))
+    np.testing.assert_allclose(out, linear, rtol=1e-12)
+
+
 def test_a_diagonal_white_balance_is_a_chroma_homography() -> None:
     stops = np.array([0.3, -0.2, 0.4])
     linear = np.random.default_rng(6).uniform(0.05, 1.0, (500, 3))
