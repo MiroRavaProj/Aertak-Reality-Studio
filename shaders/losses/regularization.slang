@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Electronic Arts Inc. All rights reserved.
 
-// Opacity + scale regularization gradients (int64 fixed-point).
+// Scale and elongation regularization gradients (fixed point). The opacity regularizer is in the Adam
+// step (optimizers/adam.slang, #70), in float and only on the splats rendered that step.
 
 #include "../common/types.slang"
 #include "../common/math.slang"
@@ -13,12 +14,10 @@ void addRegularization(
     uint3 dtid: SV_DispatchThreadID,
     StructuredBuffer<Gaussian3D> gaussians,
     StructuredBuffer<uint> num_gaussians_counter,
-    RWStructuredBuffer<fixed_t> grad_opacity,
     RWStructuredBuffer<fixed_t> grad_log_scale_x,
     RWStructuredBuffer<fixed_t> grad_log_scale_y,
     RWStructuredBuffer<fixed_t> grad_log_scale_z,
     StructuredBuffer<uint> cluster_visible,
-    uniform float w_opacity,
     uniform float w_scale,
     uniform float w_anisotropy,
     uniform float log_max_anisotropy)
@@ -31,13 +30,6 @@ void addRegularization(
     float inv_n = 1.0 / float(max(n, 1u));
 
     Gaussian3D g = gaussians[i];
-
-    if (w_opacity > 0.0)
-    {
-        float sig = sigmoid(g.opacity);
-        float d_opa = w_opacity * sig * (1.0 - sig) * inv_n;
-        InterlockedAdd(grad_opacity[i], toFixed(d_opa));
-    }
 
     if (w_scale > 0.0)
     {

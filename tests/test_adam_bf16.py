@@ -109,6 +109,8 @@ def test_stochastic_rounding_keeps_the_second_moment_moving(gpu_device) -> None:
             gaussians=b.primitive.values.storage, adam_state=b.adam.state.storage,
             num_gaussians_counter=b.primitive.active_count.storage,
             **b.gradients.param_kwargs(), cluster_visible=b.raster.cluster_visible.storage,
+            **pipeline.optimizer.view_size_kwargs(),
+            last_rendered=b.densification.last_rendered.storage,
             cfg={"lr_mean": 0.0, "lr_scale": 0.0, "lr_rot": 0.0, "lr_opacity": 0.0,
                  "lr_color": 0.0, "bias_correction1": 1.0, "bias_correction2": 1.0,
                  "step": step},

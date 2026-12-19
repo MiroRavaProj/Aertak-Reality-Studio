@@ -11,12 +11,16 @@ from collections.abc import Sequence
 from engine.backend.compute.device import default_backend
 from engine.common.lens import parse_strength
 from engine.config.config import (
+    OPACITY_CONTROLS,
+    DeadSplatConfig,
     DensifyConfig,
     LossConfig,
     RasterConfig,
     RegularizationConfig,
     StbnConfig,
     StructureConfig,
+    ViewSizeConfig,
+    VIEW_SIZE_HINGES,
 )
 from engine.frontend.settings import PRESET, SETTINGS_MAP, preset_values
 
@@ -136,13 +140,59 @@ def build_parser() -> argparse.ArgumentParser:
                          "of the distance, for soft backgrounds. Only active after the first opacity reset.")
     _shared(parser, "prune_blend_weight")
     _shared(parser, "prune_blend_from")
+    dead = parser.add_argument_group(
+        "dead-splat test (#68): prune the splats that are never the main contribution to any pixel")
+    dead.add_argument("--dead-weight", type=float, default=DeadSplatConfig.weight,
+                      help="on densify ticks, prune splats whose peak blend weight max(alpha * T) over "
+                           "every pixel, decayed with a half-life of one epoch, is under this (0.05 to "
+                           "start; it backs off by itself where many splats are faint). 0 = off (default).")
+    dead.add_argument("--dead-after-epochs", type=float, default=DeadSplatConfig.after_epochs,
+                      help="on densify ticks, prune splats no view rendered for this many epochs "
+                           "(2 to start). 0 = off (default).")
+    dead.add_argument("--max-dead-fraction", type=float, default=DeadSplatConfig.max_dead_fraction,
+                      help="share of splats dead by --dead-weight on one tick above which the floor "
+                           "backs off for the next tick (default 0.02).")
+    dead.add_argument("--dead-splat-stats", action="store_true", default=DeadSplatConfig.stats,
+                      help="measure only: log on each densify tick how many splats each dead-splat rule "
+                           "would remove, the peak's p10/p50/p90 and the share of large faint splats. "
+                           "Reads the splats back on every tick.")
     _shared(parser, "reset_every")
-    parser.add_argument("--opacity-reg", type=float,
-                        default=RegularizationConfig.opacity_weight)
+    opacity = parser.add_argument_group(
+        "opacity regularizer (#70): keep opacity honest without, or with fewer, opacity resets")
+    opacity.add_argument("--opacity-reg", type=float, default=RegularizationConfig.opacity_weight,
+                         help="lambda0 of an L1 pull on the opacity of the splats rendered this step, "
+                              "applied in the Adam step in float: it adds lambda(t) * (logit >= 0 ? 0.25 : "
+                              "sigmoid(1 - sigmoid)) / N to the logit's gradient (N live splats: lambda times "
+                              "the mean opacity, as 3DGS-MCMC), with lambda(t) = lambda0 (p + 1) (1 - t / T)^p. "
+                              "0 = off (default). Before #70 this pull vanished for opaque splats and acted on "
+                              "every splat of a visible cluster.")
+    opacity.add_argument("--opacity-reg-decay", type=float, default=RegularizationConfig.opacity_decay,
+                         help="the power p of the regularizer's decay to 0 at the end of the run "
+                              "(default 1: linear; 2 front-loads it); 0 = a constant weight lambda0.")
+    opacity.add_argument("--opacity-control", choices=OPACITY_CONTROLS, default="reset",
+                         help="reset (default): the periodic opacity resets of --reset-every, as before; "
+                              "reg: no resets, the regularizer alone (needs --opacity-reg); both: one reset "
+                              "at --reset-every and the regularizer after it.")
     parser.add_argument("--scale-reg", type=float, default=RegularizationConfig.scale_weight)
     _shared(parser, "anisotropy_reg")
     _shared(parser, "export_cleanup")
     _shared(parser, "max_anisotropy")
+    _shared(parser, "max_view_size")
+    _shared(parser, "view_size_penalty")
+    _shared(parser, "view_size_clip")
+    parser.add_argument("--view-size-hinge", default=ViewSizeConfig.hinge, choices=list(VIEW_SIZE_HINGES),
+                        help="how the --max-view-size hinge acts: 'decoupled' on the log-scales after the "
+                             "Adam update (the moments keep the photo loss alone), 'coupled' added to the "
+                             "gradient, scaled by Adam's denominator.")
+    parser.add_argument("--view-size-clip-opacity", default=ViewSizeConfig.clip_opacity,
+                        action=argparse.BooleanOptionalAction,
+                        help="a splat the view-size clip shrinks by f also gets 3 ln f more logit opacity, "
+                             "up to max(logit, 5), so it can still be split.")
+    parser.add_argument("--view-size-stats", default=ViewSizeConfig.stats,
+                        action=argparse.BooleanOptionalAction,
+                        help="debug: on every densify tick print the share of splats whose view size is over "
+                             "0.1 / 0.2 / 0.3, by count and by opacity-weighted size, also with "
+                             "--max-view-size 0. Costs a GPU wait and a model read each tick.")
     parser.add_argument("--w-alpha", type=float, default=LossConfig.alpha_weight,
                     help="alpha loss weight; set > 0 for RGBA targets (e.g. 1.0)")
     parser.add_argument("--w-solid", type=float, default=0.1,
@@ -155,9 +205,9 @@ def build_parser() -> argparse.ArgumentParser:
     _shared(parser, "max_splats")
     _shared(parser, "final_splat_fraction")
     parser.add_argument("--max-sort-pairs", type=int, help="Training renderer's splat–tile pair capacity; defaults to a budget derived from --max-splats.")
-    parser.add_argument("--z-near-cull", type=float, default=RasterConfig.z_near_cull,
-                    help="view-space depth floor for bin cull; raise for scenes "
-                         "where points can land near a camera pose (e.g. 0.2)")
+    parser.add_argument("--z-near-cull", type=float, default=None,
+                    help="view-space depth floor for bin cull, in scene units (default: 1e-4 of the scene "
+                         "extent); raise for scenes where points can land near a camera pose (e.g. 0.2)")
     parser.add_argument("--profile-every", type=int, default=0,
                     help="profile one full step every N iters (0 to disable)")
     parser.add_argument("--morton-every", type=int, default=0,
@@ -310,6 +360,16 @@ def build_parser() -> argparse.ArgumentParser:
                          "with --mip-splatting; vanilla uses 0.3 with no compensation.")
     _shared(parser, "sh_degree")
     _shared(parser, "sh_band_interval")
+    _shared(parser, "sh_smoothness")
+    _shared(parser, "colour_range")
+    parser.add_argument("--colour-range-weight", type=float,
+                        default=RegularizationConfig.colour_range_weight,
+                        help="weight of --colour-range above 1 (below 0 it is four times this): the "
+                             "gradient on sh0 is 2 * SH_C0 * w * (how far the colour is out of range).")
+    parser.add_argument("--colour-grad-stats", default="", metavar="STEPS",
+                        help="debug: at these comma-separated steps (e.g. 500,1500,3000) print the "
+                             "50th/90th/99th percentile of the colour gradients Adam sees, per SH band, "
+                             "and the share of base colours outside [0, 1]. Costs a GPU wait each.")
     _shared(parser, "ppisp")
     parser.add_argument("--sample-mode", type=str, default="sadgs", choices=["ours", "sadgs"],
                     help="per-iteration train-camera draw. 'ours': "

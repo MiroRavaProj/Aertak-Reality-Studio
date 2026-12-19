@@ -4,6 +4,7 @@
 #include "../common/math.slang"
 #include "../common/waves.slang"
 #include "blend_weight.slang"
+#include "dead_splat.slang"
 #include "focus.slang"
 
 static const uint ACTION_KEEP  = 0;
@@ -46,6 +47,10 @@ void decideActionsStructure(
     uniform float split_power, uniform uint max_split_factor,
     uniform float t_opacity, uniform float dense_scale,
     uniform float min_blend_weight,
+    StructuredBuffer<uint> peak_weight,     // the dead-splat test (#68), read only when dead_test.enabled
+    StructuredBuffer<uint> last_rendered,
+    RWStructuredBuffer<uint> dead_count,
+    uniform DeadSplatTest dead_test,
     uniform float3 focus_center, uniform float3 focus_half, uniform float2 focus_turn,
     uniform uint max_splats)
 {
@@ -80,7 +85,11 @@ void decideActionsStructure(
     uint out_action = ACTION_KEEP;
     uint nkx = 1u, nky = 1u, nkz = 1u;
 
-    bool is_prune = ((low_ratio > tau_prune) && seen) || (opacity < t_opacity)
+    // Today's opacity floor first; the dead-splat rules count only the splats it keeps.
+    uint dead = opacity < t_opacity ? DEAD_ALIVE
+              : deadSplatRule(g, gaussian_idx, peak_weight, last_rendered, dead_test);
+    countDeadSplat(dead_count, dead);
+    bool is_prune = ((low_ratio > tau_prune) && seen) || (opacity < t_opacity) || dead != DEAD_ALIVE
         || isUnderweight(blend_weight_accum[gaussian_idx], vis, min_blend_weight);
     bool triggered = (high_ratio > tau_split) && is_grad_high && seen
         && inFocus(g.mean, focus_center, focus_half, focus_turn);

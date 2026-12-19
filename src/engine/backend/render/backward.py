@@ -58,9 +58,12 @@ class RasterBackward(ComputePass):
                  tracking: DensificationResources,
                  sh: SphericalHarmonicsResources | None, scan: PrefixScan,
                  capacity: int, max_sort_pairs: int, per_splat: bool = True,
-                 per_bucket: bool = True, stbn_compacted: bool = False) -> None:
+                 per_bucket: bool = True, stbn_compacted: bool = False,
+                 track_view_distance: bool = False) -> None:
         assert per_splat or not per_bucket, \
             "use_flat_bucket_backward=True requires use_persplat_backward=True"
+        if track_view_distance and not per_splat:
+            raise RuntimeError("the view-size limit needs the per-splat backward, which writes the view distance")
         if rasterizer.config.mip_enabled and not per_splat:
             raise RuntimeError(
                 "mip_enabled requires the per-splat backward: the per-pixel "
@@ -85,22 +88,32 @@ class RasterBackward(ComputePass):
         self.per_splat = per_splat
         self.per_bucket = per_bucket
         self._stbn_compacted = stbn_compacted
+        # The view-relative size limit (#71): each rendered splat's nearest camera distance.
+        self._track_view_distance = bool(track_view_distance)
         self._pixel_phase = 0   # rotates the visited pixel subset (BACKWARD_PIXEL_STRIDE > 1)
+        # The unit the mean's gradient is stored in: the scene extent while training, so that its fixed-point
+        # resolution and Adam's epsilon mean the same at any scale of the scene (#105). 1 is world units.
+        self.position_unit = 1.0
 
     def tracks_screen_gradient(self, contextual: IterationContextualVariables) -> bool:
         """Whether this step writes the per-step screen gradient (the per-pixel backward always does)."""
         variables = contextual.densification_variables
         return variables is None or variables.track_screen_grad or not self.per_splat
 
-    def record(self, contextual: IterationContextualVariables, stbn_kwargs: dict) -> None:
+    def record(self, contextual: IterationContextualVariables, stbn_kwargs: dict,
+               peak: dict | None = None) -> None:
+        """``peak``: the dead-splat tracking's bindings for this step (``PeakTracker.begin_step``)."""
         variables = contextual.densification_variables
         track_blend_weight = variables is not None and variables.track_blend_weight
         if track_blend_weight and not self.per_splat:
             raise RuntimeError("blend-weight tracking needs the per-splat backward")
+        if peak is not None and (peak["track_peak"] or peak["track_rendered"]) and not self.per_splat:
+            raise RuntimeError("peak and rendered-step tracking need the per-splat backward")
         tracking = {
             "blend_weight_accum": self._tracking.blend_weight.storage,
             "track_blend_weight": int(track_blend_weight),
             "track_screen_grad": int(self.tracks_screen_gradient(contextual)),
+            **(peak if peak is not None and self.per_splat else self._peak_off()),
         }
         # The loss already applied the mask; the compacted backward skips unsampled pixels.
         backward_stbn = stbn_kwargs if self._stbn_compacted else {}
@@ -115,6 +128,11 @@ class RasterBackward(ComputePass):
         if self._sh is not None:
             with self._marker_group("sh_backward"):
                 self._record_sh(contextual.sh_degree)
+
+    def _peak_off(self) -> dict:
+        return {"peak_weight": self._tracking.peak_weight.storage,
+                "last_rendered": self._tracking.last_rendered.storage,
+                "track_peak": 0, "track_rendered": 0, "peak_step_scale": 1.0, "render_step": 0}
 
     def _blend_kwargs(self) -> dict:
         r, grads = self._raster, self._gradients.params
@@ -209,7 +227,11 @@ class RasterBackward(ComputePass):
             filter_3D=self._primitive.filter_3d.storage,
             mip_enabled=1 if config.mip_enabled else 0,
             kernel_size=config.kernel_size,
+            position_unit=float(self.position_unit),
             cluster_visible=self._raster.cluster_visible.storage,
+            view_distance=self._tracking.view_distance.storage,
+            tile_count_per_gaussian=self._raster.tile_count_per_gaussian.storage,
+            track_view_distance=int(self._track_view_distance),
             max_splats=self._capacity)
 
     def _record_per_pixel(self) -> None:
@@ -228,7 +250,8 @@ class RasterBackward(ComputePass):
             dL_dC_texture=self._image_gradient,
             **self._gradients.param_kwargs(),
             grad_2d_x_iter=self._gradients.screen_x.storage,
-            grad_2d_y_iter=self._gradients.screen_y.storage)
+            grad_2d_y_iter=self._gradients.screen_y.storage,
+            position_unit=float(self.position_unit))
 
     def _record_sh(self, sh_degree: int) -> None:
         grads = self._gradients.params
@@ -247,5 +270,6 @@ class RasterBackward(ComputePass):
             grad_mean_z=grads["mean_z"].storage,
             cluster_visible=self._raster.cluster_visible.storage,
             active_sh_degree=sh_degree,
+            position_unit=float(self.position_unit),
             rest_floats=self._sh.rest_floats,
             max_splats=self._capacity)

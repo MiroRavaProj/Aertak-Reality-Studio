@@ -247,6 +247,19 @@ def test_pipeline_factory_separates_configuration_ownership(monkeypatch) -> None
         sh_degree=0, band_interval=1000)
 
 
+def test_colour_terms_reach_the_regularization_config() -> None:
+    """--sh-smoothness, --colour-range and --colour-range-weight become the Adam step's colour terms;
+    without them both terms are off, so old command lines train as before."""
+    off = RunConfig.from_args(_parse(), 1.0).regularization
+    assert off.sh_smoothness == 0.0 and off.colour_range is False
+    assert off.colour_range_weights == (0.0, 0.0)
+
+    on = RunConfig.from_args(_parse("--sh-smoothness", "1.5", "--colour-range",
+                                    "--colour-range-weight", "0.01"), 1.0).regularization
+    assert on.sh_smoothness == 1.5 and on.colour_range is True
+    assert on.colour_range_weights == pytest.approx((0.01, 0.04))
+
+
 def test_pipeline_factory_ensures_stbn_before_constructing_pipeline(monkeypatch) -> None:
     order: list[str] = []
     monkeypatch.setattr(

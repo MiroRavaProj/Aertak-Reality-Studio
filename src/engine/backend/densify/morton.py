@@ -36,7 +36,8 @@ def morton_bounds(means: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
 class MortonReorder(ComputePass):
     """Permutes primitives (and their optimizer state) into Morton order for cache locality.
 
-    Slot-indexed densification statistics are not permuted: the caller clears them afterwards.
+    Slot-indexed densification statistics are not permuted: the caller clears them afterwards. The
+    dead-splat tracking buffers (#68) live across windows, so they are.
     """
 
     KERNELS = {
@@ -53,8 +54,9 @@ class MortonReorder(ComputePass):
                  primitive: PrimitiveStorage, adam: AdamResources,
                  eta: EtaResources | None, sh: SphericalHarmonicsResources | None,
                  sort: RadixSort, scan: PrefixScan, arena: ArenaCommitter,
-                 capacity: int) -> None:
+                 capacity: int, peak=None) -> None:
         super().__init__(commands, kernels)
+        self._peak = peak   # PeakTracker: its per-splat buffers move with the splats
         self._primitive = primitive
         self._adam = adam
         self._eta = eta
@@ -123,6 +125,9 @@ class MortonReorder(ComputePass):
                     sh.adam_rest, k.scatter_adam_rest, "morton_scatter_adam_rest",
                     sh.moment_planes, count,
                     sorted_values=order.storage, count_buf=count.storage)
+            if self._peak is not None and self._peak.carries:
+                self._peak.permute(arena, k.scatter_adam_rest, "morton_scatter", count,
+                                   sorted_values=order.storage, count_buf=count.storage)
             if carry_eta:
                 assert self._eta is not None
                 self._dispatch(k.scatter_eta, "morton_scatter_eta",

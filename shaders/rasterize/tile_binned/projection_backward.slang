@@ -41,8 +41,14 @@ void projectionBackward(
     StructuredBuffer<float> filter_3D,
     uniform uint mip_enabled,
     uniform float kernel_size,
+    uniform float position_unit,
     // Cluster-cull mask: seeded all-ones when disabled.
     StructuredBuffer<uint> cluster_visible,
+    // View-relative size limit (#71): the nearest camera distance of the step, as float bits; Adam resets it.
+    // tile_count_per_gaussian (bin_count's, this view) tells which splats the view rendered.
+    RWStructuredBuffer<uint> view_distance,
+    StructuredBuffer<uint> tile_count_per_gaussian,
+    uniform uint track_view_distance,
     uniform uint max_splats)
 {
     uint gid = dtid.x;
@@ -51,6 +57,14 @@ void projectionBackward(
     if (gid >= num_gaussians_counter[0]) return;
     // Culled clusters have zero 2D seeds; their 3D grads stay zero (Adam's freeze-state contract).
     if (cluster_visible[gid / CLUSTER_SIZE] == 0u) return;
+
+    // Every splat this view rendered, with a gradient or not. d >= 0, so its bits order like the float; an
+    // atomic for steps that render several views.
+    if (track_view_distance != 0u && tile_count_per_gaussian[gid] != 0u)
+    {
+        float3 mean_vs = mul(camera[0].view_matrix, float4(gaussians[gid].mean, 1.0)).xyz;
+        InterlockedMin(view_distance[gid], asuint(length(mean_vs)));
+    }
 
     fixed_t seed_mean_x = grad_mean2d_x[gid], seed_mean_y = grad_mean2d_y[gid];
     fixed_t seed_conic_a = grad_conic_a[gid], seed_conic_b = grad_conic_b[gid];
@@ -110,9 +124,11 @@ void projectionBackward(
         grad_mean2d, dp_cov2d.d, 0.0, 0.0, dp_comp.d);
 
     // Sole writer, so a plain store; later regularization/Adam dispatches InterlockedAdd on top.
-    grad_mean_x[gid] = toFixed(dp_model.d.mean.x);
-    grad_mean_y[gid] = toFixed(dp_model.d.mean.y);
-    grad_mean_z[gid] = toFixed(dp_model.d.mean.z);
+    // The mean's gradient is stored per position_unit (scene_extent), not per world unit: its fixed-point
+    // resolution and Adam's epsilon then mean the same at any scale of the scene (#105).
+    grad_mean_x[gid] = toFixed(dp_model.d.mean.x * position_unit);
+    grad_mean_y[gid] = toFixed(dp_model.d.mean.y * position_unit);
+    grad_mean_z[gid] = toFixed(dp_model.d.mean.z * position_unit);
     grad_log_scale_x[gid] = toFixed(dp_model.d.log_scale.x);
     grad_log_scale_y[gid] = toFixed(dp_model.d.log_scale.y);
     grad_log_scale_z[gid] = toFixed(dp_model.d.log_scale.z);

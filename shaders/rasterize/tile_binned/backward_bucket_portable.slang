@@ -71,6 +71,14 @@ void backwardRasterizePerBucket(
     RWStructuredBuffer<fixed_t> grad_2d_y_iter,
     RWStructuredBuffer<fixed_t> blend_weight_accum,
     uniform uint track_blend_weight,
+    // Dead-splat tracking (#68): the decayed peak of alpha * T as float bits (32-bit atomic max), and
+    // the last step each splat was rendered. Written only when track_peak / track_rendered != 0.
+    RWStructuredBuffer<uint> peak_weight,
+    RWStructuredBuffer<uint> last_rendered,
+    uniform uint track_peak,
+    uniform uint track_rendered,
+    uniform float peak_step_scale,   // 2^((t - b) / h), from the host
+    uniform uint render_step,
     uniform uint track_screen_grad,
     uniform uint pixel_phase,
 #if STBN_ENABLED
@@ -152,6 +160,7 @@ void backwardRasterizePerBucket(
     float  acc_absx = 0.0;
     float  acc_absy = 0.0;
     float  acc_weight = 0.0;
+    float  acc_peak = 0.0;     // largest alpha * T: a max, never scaled by stride or coverage
 
     [loop]
     for (uint first = 0u; first < max_slots; first += SCAN_PIXELS)
@@ -239,6 +248,7 @@ void backwardRasterizePerBucket(
                                                 1.0 - C_total.a);
             acc_color += dLdC4[j].rgb * alpha_T;
             acc_weight += alpha_T;
+            acc_peak = max(acc_peak, alpha_T);
 
             var dp_prim = diffPair(prim);
             bwd_diff(primitiveCoverage<GaussianPrimitive>)(
@@ -271,6 +281,11 @@ void backwardRasterizePerBucket(
 #endif
         InterlockedAdd(blend_weight_accum[g_idx], toFixed(acc_weight * coverage));
     }
+    // A max, so the order of the atomics does not matter: the same W on every API and fixed-point path.
+    if (track_peak != 0u && acc_peak > 0.0)
+        InterlockedMax(peak_weight[g_idx], asuint(acc_peak * peak_step_scale));
+    if (track_rendered != 0u)
+        last_rendered[g_idx] = render_step;   // every writer stores the same value
     InterlockedAdd(grad_mean2d_x[g_idx], toFixed(acc_mean2d.x));
     InterlockedAdd(grad_mean2d_y[g_idx], toFixed(acc_mean2d.y));
     InterlockedAdd(grad_conic_a[g_idx], toFixed(acc_conic.x));
