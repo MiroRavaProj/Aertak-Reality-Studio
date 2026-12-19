@@ -4,13 +4,15 @@
 
 from __future__ import annotations
 
+import math
+
 import numpy as np
 
 from _mesh_testkit import grid
 from engine.mesh.check import check
 from engine.mesh.mesh import Mesh
 from engine.mesh.tsdf import KEY_BIAS, Brick
-from engine.mesh.volume import finish_workers, free_ram_bytes, join_finished, on_brick_sides
+from engine.mesh.volume import decimate_seams, finish_workers, free_ram_bytes, join_finished, on_brick_sides
 
 
 def _key(g, d) -> np.ndarray:
@@ -63,3 +65,25 @@ def test_the_seam_pass_works_on_the_band_and_leaves_the_rest_alone() -> None:
     kept = np.unique(out.vertices[np.abs(out.vertices[:, 0] - 1.0) > 0.6], axis=0)
     np.testing.assert_array_equal(kept, far_points)
     assert np.abs(out.vertices[:, 2]).max() < 1e-9          # flat stays flat
+
+
+def test_the_seam_pass_never_gives_an_edge_outside_its_band_a_third_face() -> None:
+    # A fan around a side vertex (the band), and outside it three tents, each over two of the fan's rim vertices
+    # (r0-r2, r2-r4, r4-r0): those edges already have two faces. Collapsing the fan's middle onto r0 would make
+    # faces on r0-r2 and r4-r0 inside the band too.
+    rim = [(math.cos(k * math.pi / 3), math.sin(k * math.pi / 3), 0.0) for k in range(6)]
+    v = [(0.0, 0.0, 0.0)] + rim
+    f = [(0, 1 + k, 1 + (k + 1) % 6) for k in range(6)]
+    for i, j in ((0, 2), (2, 4), (4, 0)):
+        a, b = 1 + i, 1 + j
+        mid = (np.array(v[a]) + np.array(v[b])) / 2
+        v.append(tuple(mid * 1.6 + [0, 0, 0.5]))
+        f.append((b, a, len(v) - 1))
+        v.append(tuple(mid * 1.6 + [0, 0, -0.5]))
+        f.append((a, b, len(v) - 1))
+    mesh = Mesh(np.array(v), np.array(f, np.int64))
+    mesh.locked = np.zeros(len(v), bool)
+    mesh.locked[0] = True
+    out = decimate_seams(mesh, 0.5, rings=1)
+    report = check(out, allow_nonmanifold_vertices=True)
+    assert report.nonmanifold_edges == 0 and report.misoriented_edges == 0
