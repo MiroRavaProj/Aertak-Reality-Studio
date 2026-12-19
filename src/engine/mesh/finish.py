@@ -421,26 +421,32 @@ def _apply(v: np.ndarray, f: np.ndarray, survivor: np.ndarray, gone: np.ndarray,
     folded = (ln <= 1e-12 * np.maximum(lo, 1e-300)) | (dot < cos_flip * lo * ln)
     bad[who[touched][folded]] = True
     kept = new_f[keep]
-    kept_who = who[keep]
+    # Every check below is about the faces around a survivor: all of them hold it, and a face that does not
+    # cannot break them. So they look at those faces only, not at the whole mesh.
+    at_survivor = np.zeros(n, bool)
+    at_survivor[survivor] = True
+    local = kept[at_survivor[kept].any(axis=1)]
+    local_who = owner[local].max(axis=1)
     # Manifold: no edge of three faces, no face twice.
-    edges = Edges(kept, n)
+    edges = Edges(local, n)
     over = edges.count[edges.of_face] > 2
     for k in range(3):
-        bad[kept_who[over[:, k] & (kept_who >= 0)]] = True
-    sorted_f = np.sort(kept, axis=1)
+        bad[local_who[over[:, k] & (local_who >= 0)]] = True
+    sorted_f = np.sort(local, axis=1)
     _, first, counts = np.unique(sorted_f, axis=0, return_index=True, return_counts=True)
     if (counts > 1).any():
         dup = np.isin(sorted_f.view([("", sorted_f.dtype)] * 3).ravel(),
                       sorted_f[first[counts > 1]].view([("", sorted_f.dtype)] * 3).ravel())
-        bad[kept_who[dup & (kept_who >= 0)]] = True
+        bad[local_who[dup & (local_who >= 0)]] = True
     # A collapse whose faces form a bowtie shows as two fans at its survivor.
     if not bad.all():
-        fans = vertex_fans(kept, n, edges)
-        corners = kept.ravel()
-        pairs = np.unique(np.c_[corners, fans.ravel()], axis=0)
+        fans = vertex_fans(local, n, edges)
+        pairs = np.unique(np.c_[local.ravel(), fans.ravel()], axis=0)
         per = np.bincount(pairs[:, 0], minlength=n)
         pinched = per[survivor] > 1
-        before = vertex_fan_count(f, n)
+        ends = at_survivor.copy()
+        ends[gone] = True
+        before = vertex_fan_count(f[ends[f].any(axis=1)], n)
         bad |= pinched & (before[survivor] <= 1) & (before[gone] <= 1)
     return new_f[keep], new_v, bad
 
