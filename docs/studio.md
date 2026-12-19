@@ -186,8 +186,8 @@ as usual, but **not georeferenced**:
 
 ## Reconstruction region
 
-Each alignment has a region: a turned box that training, refining, the orthophoto and the surface model
-keep to, so that no time goes on what lies outside, and that the views show. At first it is the smallest
+Each alignment has a region: a turned box that the finished model, the orthophoto, the surface model and the
+views are cut to. At first it is the smallest
 box around all the cameras, with its four sides moved out until it holds 90 % of the aligned points (**File > Preferences** in Studio,
 **Preferences** in the browser, or the API sets
 how many, for new alignments: the regions there are already stay as they are). It has
@@ -200,8 +200,10 @@ starts. **Automatic** makes it anew, with the percentage set now. **Hide everyth
 A smaller region needs no training: make the orthophoto and the surface model again. A larger one needs a
 new model, as nothing was trained out there.
 
-Photos also show what is behind the region. Training and refining model that roughly too, and leave it out of the
-result: without it, splats in the region would imitate the walls behind a person, for example.
+Training does not keep to the region: every photo trains on all it shows, so that what lies around and behind
+the region is modelled too. Kept out of training, it was imitated by splats inside the region: floaters, and the
+walls behind a person painted onto the air in front of them. Only the tiles of a large survey that miss the region
+are not trained. Refining starts outside the region from the aligned points, as the model was cut to it.
 
 ## Photo colours
 
