@@ -2,6 +2,17 @@
 
 Each release's section here is the top of its release page on GitHub.
 
+## 0.5.12
+
+This version is for Windows. The Mac app stays at 0.5.2 for now.
+
+**Changed**
+- Training needs less graphics memory: the gradient of each splat's colour detail is no longer stored, but formed where the optimizer uses it. That is 48 bytes less per splat at colour degree 2 and 90 at degree 3, about 120 MB on the benchmark scenes, with the same quality (#88).
+
+**New, off by default**
+- `--fused-step on` runs the backward pass and the optimizer in one step per splat, without the buffers for the 3D gradients: 80 bytes less per splat and about 6 % faster training. It stays off until the shift at very large scales is fixed (#94, #114).
+- `--adam-moments sh8` keeps the optimizer's memory of the colour detail in 8 bits: 48 bytes less per splat at degree 2 and 88 at degree 3, with the same quality and speed on the benchmark scene. It stays off until it is checked on a large scene at degree 3 (#98).
+
 ## 0.5.11
 
 This version is for Windows. The Mac app stays at 0.5.2 for now.
