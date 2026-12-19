@@ -25,6 +25,7 @@ PARTNERS = 24      # each photo's best partners by content (#79)
 MIN_SCORE = 4      # descriptors that must pass the ratio test for a pair to count
 SHORTLIST_FROM = 200  # photos from which every pair is first scored on 256 descriptors a side
 SHORTLIST = 128    # each photo's partners kept by that first stage
+SHORTLIST_PAIRS = 1 << 22  # pairs counted in one block of it
 OUTSIDE = 8        # partners outside its group for each photo of a group the matches leave apart
 
 
@@ -208,6 +209,26 @@ class TopPartners:
         return sorted({(min(i, -b), max(i, -b)) for i, h in enumerate(self.heaps) for _, b in h})
 
 
+def top_pairs(n: int, pairs: np.ndarray, scores: np.ndarray, k: int, min_score: int) -> np.ndarray:
+    """The pairs (i < j) that are among the ``k`` best of i or of j, by score descending and partner
+    ascending, scores below ``min_score`` never: :class:`TopPartners` at once, in NumPy."""
+    pairs = np.asarray(pairs, np.int64).reshape(-1, 2)
+    scores = np.asarray(scores, np.int64)
+    ok = scores >= min_score
+    pairs, scores = pairs[ok], scores[ok]
+    if not len(pairs) or k <= 0:
+        return np.zeros((0, 2), np.int64)
+    own = np.concatenate([pairs[:, 0], pairs[:, 1]])
+    other = np.concatenate([pairs[:, 1], pairs[:, 0]])
+    both = np.concatenate([scores, scores])
+    order = np.lexsort((other, -both, own))
+    own, other = own[order], other[order]
+    first = np.searchsorted(own, own, side="left")
+    keep = np.arange(len(own)) - first < k
+    kept = np.stack([np.minimum(own, other), np.maximum(own, other)], 1)[keep]
+    return np.unique(kept, axis=0)
+
+
 @dataclass
 class ContentChoice:
     """Pairs chosen by content: (i, j) indices of ``names``, and the score of every pair scored."""
@@ -242,21 +263,26 @@ def by_content(found, names: list[str], k: int = PARTNERS, min_score: int = MIN_
     if n < 2:
         return ContentChoice(names, [])
     if n >= shortlist_from:
-        top = TopPartners(n, coarse, 1)  # No min_score: this stage is not yet a reliable score.
-        rows = max(1, (1 << 22) // n)  # Photos of pairs at a time: the pairs of all at once grow as n².
-        for a in range(0, n, rows):
-            i, j = np.triu_indices(n, 1)
-            keep = (i >= a) & (i < a + rows)
-            block = np.stack([i[keep], j[keep]], 1)
-            top.add_all(block, found.shortlist(names, block))
-        candidates = np.array(top.pairs(), np.int64).reshape(-1, 2)
+        # Each photo's best partners kept block by block: the pairs of all at once grow as n².
+        rows = max(1, SHORTLIST_PAIRS // n)
+        kept_pairs, kept_scores = np.zeros((0, 2), np.int64), np.zeros(0, np.int64)
+        for a in range(0, n - 1, rows):
+            i = np.concatenate([np.full(n - 1 - r, r) for r in range(a, min(a + rows, n - 1))])
+            j = np.concatenate([np.arange(r + 1, n) for r in range(a, min(a + rows, n - 1))])
+            block = np.stack([i, j], 1)
+            pairs = np.concatenate([kept_pairs, block])
+            scores = np.concatenate([kept_scores, found.shortlist(names, block)])
+            kept_pairs = top_pairs(n, pairs, scores, coarse, 1)  # No min_score: not yet a reliable score.
+            key = pairs[:, 0] * n + pairs[:, 1]
+            order = np.argsort(key)
+            kept_scores = scores[order[np.searchsorted(key[order], kept_pairs[:, 0] * n + kept_pairs[:, 1])]]
+        candidates = kept_pairs
     else:
         candidates = all_pairs(n)
     both = found.score(names, np.concatenate([candidates, candidates[:, ::-1]]))
     score = np.maximum(both[:len(candidates)], both[len(candidates):])
-    top = TopPartners(n, k, min_score)
-    top.add_all(candidates, score)
-    return ContentChoice(names, top.pairs(), {(int(i), int(j)): int(c) for (i, j), c in zip(candidates, score)},
+    chosen = [tuple(p) for p in top_pairs(n, candidates, score, k, min_score).tolist()]
+    return ContentChoice(names, chosen, {(int(i), int(j)): int(c) for (i, j), c in zip(candidates, score)},
                          len(candidates), time.perf_counter() - started)
 
 

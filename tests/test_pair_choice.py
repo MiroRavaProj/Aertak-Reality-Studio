@@ -239,3 +239,40 @@ def test_a_pair_taken_from_one_place_only_turns():
         Y = X @ R.T + shift
         b = Y[:, :2] / Y[:, 2:]
         assert (parallax(a, b, R) < ROTATION_ONLY) == only
+
+
+def test_the_top_pairs_at_once_are_those_of_the_heaps():
+    from engine.survey.retrieval import TopPartners, all_pairs, top_pairs
+    rng = np.random.default_rng(7)
+    n = 60
+    pairs = all_pairs(n)
+    scores = rng.integers(0, 12, len(pairs))  # Many ties.
+    for k, least in ((1, 0), (5, 4), (24, 4), (100, 1)):
+        top = TopPartners(n, k, least)
+        top.add_all(pairs, scores)
+        assert [tuple(p) for p in top_pairs(n, pairs, scores, k, least).tolist()] == top.pairs()
+
+
+def test_the_shortlist_in_blocks_is_the_shortlist_at_once(monkeypatch):
+    """Stage one keeps each photo's best partners block by block; the result is that of all pairs at once."""
+    import engine.survey.retrieval as R
+
+    class Random:
+        def __init__(self):
+            self.rng = np.random.default_rng(8)
+            self.seen = {}
+
+        def shortlist(self, names, pairs, rows=256):
+            return np.array([self.seen.setdefault(tuple(p), int(self.rng.integers(0, 30))) for p in pairs.tolist()])
+
+        def score(self, names, pairs, rows=512):
+            return np.array([self.seen[tuple(sorted(p))] + 5 for p in pairs.tolist()])
+
+    names = [f"p{i:03d}" for i in range(90)]
+    found = Random()
+    whole = R.by_content(found, names, k=5, shortlist_from=10, coarse=7)
+    monkeypatch.setattr(R, "SHORTLIST_PAIRS", 3 * 90)  # Blocks of 3 photos' pairs.
+    small = R.by_content(found, names, k=5, shortlist_from=10, coarse=7)
+    assert small.candidates == whole.candidates and small.pairs == whole.pairs
+    expected = R.top_pairs(90, R.all_pairs(90), [found.seen[tuple(p)] for p in R.all_pairs(90).tolist()], 7, 1)
+    assert small.candidates == len(expected)
