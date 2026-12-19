@@ -313,8 +313,9 @@ class TrainingApplication:
                 packed = packed.copy()
                 packed[~mask, 3] = 0
         # A fisheye sees only its image circle: the rest of the picture is not the scene (#55).
-        circle = (image_circle(self._sceneContext.colmapScene.images[index].camera, packed.shape[1],
-                               packed.shape[0]) if self.args.w_alpha <= 0 else None)
+        camera = getattr(self._sceneContext.colmapScene.images[index], "camera", None)
+        circle = (image_circle(camera, packed.shape[1], packed.shape[0])
+                  if self.args.w_alpha <= 0 and getattr(camera, "lens", None) is not None else None)
         if circle is not None:
             packed = packed.copy()
             packed[~circle, 3] = 0
