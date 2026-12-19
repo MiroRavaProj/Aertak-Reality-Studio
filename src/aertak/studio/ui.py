@@ -11,7 +11,7 @@ from aertak.projects import MODEL, photo_files
 from aertak.tools import STEP_TITLES, STEPS
 from aertak.trash import BIN
 from engine.survey.photos import PHOTO_SUFFIXES, is_photo
-from engine.survey.video import AUTO, is_video, list_videos, probe, recordings
+from engine.survey.video import AUTO, STUDIO_BLUR, STUDIO_REPEAT, is_video, list_videos, probe, recordings
 from engine.frontend.viewer.session import format_count
 from engine.frontend.viewer.ui.palette import (
     ACCENT,
@@ -673,9 +673,9 @@ class StudioPanels:
     def _video_choices() -> dict:
         """``found``: what is in each chosen folder or video, None while it is being looked at. ``how``: let Aertak
         choose the frames, or one every ``every``; from ``start`` to ``end`` seconds (0: the end) of one video,
-        shown at ``time``."""
+        shown at ``time``; ``blur`` and ``repeat``: leave out blurred and repeated photos."""
         return {"found": {}, "videos": False, "how": 0, "every": 10, "start": 0.0, "end": 0.0, "time": 0.0,
-                "playing": False, "preview": None, "texture": None}
+                "blur": False, "repeat": False, "playing": False, "preview": None, "texture": None}
 
     @staticmethod
     def _look_in(found: dict, path: str) -> None:
@@ -703,6 +703,10 @@ class StudioPanels:
             how["video_every"] = d["every"]
         if d["start"] or d["end"]:
             how["video_start"], how["video_end"] = round(d["start"], 3), round(d["end"], 3)
+        if d.get("blur"):
+            how["video_blur"] = STUDIO_BLUR
+        if d.get("repeat"):
+            how["video_repeat"] = STUDIO_REPEAT
         return how
 
     @staticmethod
@@ -889,6 +893,15 @@ class StudioPanels:
                 d["every"] = max(1, min(1000, every))
                 imgui.same_line()
                 imgui.text_unformatted("frames")
+        _, d["blur"] = imgui.checkbox("Leave out blurred photos", d["blur"])
+        self._tip(f"A photo blurred by more than {STUDIO_BLUR:g} pixels beyond what the camera always leaves is left out, "
+                  "for the sharp one nearest to it if there is one. Never three in a row. Off by default: in a fast "
+                  "turn the blurred photos may be the ones that hold the walk together.")
+        imgui.same_line()
+        _, d["repeat"] = imgui.checkbox("Leave out repeated photos", d["repeat"])
+        self._tip("Where the camera stands still, one photo instead of the same view again and again. A view that "
+                  "moves, however plain, is no repeat. Off by default: on a slow walk round a building the steady "
+                  "stretches left out cost the model a seventh of its photos and a decibel of its quality.")
         if around:
             st._dim("360°: its photos are panoramas. To leave out who or what carries the camera, set Hide below a 360° "
                     "camera in the alignment step's advanced settings.")

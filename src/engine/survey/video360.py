@@ -139,17 +139,25 @@ def marked(jpeg: bytes, width: int, height: int) -> bytes:
 
 
 def around_the_horizon(picture: np.ndarray) -> np.ndarray:
-    """The part of a panorama that sharpness is judged on, grey."""
+    """The part of a panorama (in colour, or grey) that sharpness is judged on, grey."""
     high, wide = picture.shape[:2]
     edge = round(high * (0.5 - LEVEL / 180.0))
     part = picture[edge:high - edge]
     if wide > LOOK_WIDTH:
         part = cv2.resize(part, (LOOK_WIDTH, round(len(part) * LOOK_WIDTH / wide)), interpolation=cv2.INTER_AREA)
-    return cv2.cvtColor(part, cv2.COLOR_BGR2GRAY)
+    return part if part.ndim == 2 else cv2.cvtColor(part, cv2.COLOR_BGR2GRAY)
 
 
 def small(panorama: np.ndarray) -> np.ndarray:
-    return cv2.cvtColor(cv2.resize(panorama, SMALL, interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY)
+    """The small grey copy of a panorama, in colour or grey, that the movement is measured on."""
+    shrunk = cv2.resize(panorama, SMALL, interpolation=cv2.INTER_AREA)
+    return shrunk if shrunk.ndim == 2 else cv2.cvtColor(shrunk, cv2.COLOR_BGR2GRAY)
+
+
+def horizon(small_copy: np.ndarray) -> np.ndarray:
+    """The band of a small copy around the horizon: the poles and whoever holds the camera stay the same."""
+    edge = round(SMALL[1] * (0.5 - LEVEL / 180.0))
+    return small_copy[edge:-edge]
 
 
 def _directions(points: np.ndarray) -> np.ndarray:
@@ -205,14 +213,46 @@ def _spun(before: np.ndarray, after: np.ndarray) -> np.ndarray:
 
 def follow(small: list[np.ndarray]):
     """``far(a, b)``: how far the things around moved from one of the small copies to a later one."""
-    turns = [travelled(a, b, _spun(a, b))[1] for a, b in zip(small, small[1:])]
+    travel = Travel()
+    for picture in small:
+        travel.add(picture)
+    return travel.far
 
-    def far(here: int, there: int) -> float:
-        turned = np.eye(3)
-        for turn in turns[here:there]:
-            turned = turned @ turn
-        return travelled(small[here], small[there], turned)[0]
-    return far
+
+def turned(before: np.ndarray, after: np.ndarray) -> np.ndarray:
+    """How the camera turned from one small copy to the next."""
+    return travelled(before, after, _spun(before, after))[1]
+
+
+class Travel:
+    """How far the things around moved from one small copy to a later one, with the camera's turning between them
+    taken out. ``turns[k]``: from the one before to the k-th. ``known``: distances already measured, by the times of
+    the two."""
+
+    def __init__(self) -> None:
+        self.small: list[np.ndarray | None] = []
+        self.times: list[float] = []
+        self.turns: list[np.ndarray] = []
+        self.known: dict[tuple[float, float], float] = {}
+        self._from, self._to, self._turned = -1, -1, np.eye(3)
+
+    def add(self, picture: np.ndarray | None, turn: np.ndarray | None = None, time: float | None = None) -> None:
+        if turn is None:
+            turn = turned(self.small[-1], picture) if self.small else np.eye(3)
+        self.small.append(picture)
+        self.turns.append(turn)
+        self.times.append(len(self.times) if time is None else time)
+
+    def far(self, a: int, b: int) -> float:
+        if self._from != a or self._to > b:
+            self._from, self._to, self._turned = a, a, np.eye(3)
+        while self._to < b:
+            self._to += 1
+            self._turned = self._turned @ self.turns[self._to]
+        key = (self.times[a], self.times[b])
+        if key not in self.known:
+            self.known[key] = travelled(self.small[a], self.small[b], self._turned)[0]
+        return self.known[key]
 
 
 class Panoramas:

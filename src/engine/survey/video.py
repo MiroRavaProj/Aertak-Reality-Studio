@@ -8,8 +8,17 @@ photos a second no longer overlap enough to be aligned, while for a drone more w
 Run as ``python -m engine.survey.video VIDEO FOLDER RATE``: its own process, and in it one process per
 part of the video, as decoding is what takes the time. While the sharpness changes (a video from the
 hand) every frame is looked at; while it does not (a steady drone) most are passed over, as every look at
-a 4K frame costs as much as decoding it. The stretches are measured on the video's own clock, so the parts
-make the same photos as one pass would.
+a 4K frame costs as much as decoding it. Frames are judged on the brightness the decoder gives, and a frame
+larger than 1080p is decoded by the graphics card where it can (:mod:`engine.survey.frames`).
+
+Each part decides which photos to keep while it reads (:class:`engine.survey.choice.Walk`) and writes only
+those: it holds the frames of one window, not a file for every candidate. It starts reading a little before
+its part, to fall into step with the part before; the whole video's choice is then made again from what the
+parts measured, and the few photos a part could not know are put right, so the parts make the same photos as
+one pass would. The stretches are measured on the video's own clock.
+
+Photos may be left out for blur (:mod:`engine.survey.blur`) and as repeats of the last one where the camera
+stands still (:func:`engine.survey.choice.frame_hash`); both are off unless asked for.
 
 Only a part of the video may be used, from ``start`` to ``end`` seconds; and instead of a rate the photos may be one
 every ``every`` frames, the sharpest of each run of that many, which with 1 is every frame.
@@ -24,6 +33,7 @@ The photos are called ``frame_<n>.jpg``, not ``<clip>_frame_<n>.jpg``: those the
 from __future__ import annotations
 
 import math
+import multiprocessing
 import os
 import shutil
 import subprocess
@@ -36,6 +46,7 @@ from typing import Callable
 
 from engine.processes import kill_tree
 from engine.survey import insta360, video360
+from engine.survey.choice import Candidate, Flat, Walk, frame_hash
 
 VIDEO_SUFFIXES = (".mp4", ".mov", ".m4v", ".mkv", ".webm", ".avi", ".mts", ".m2ts", ".3gp", ".wmv", insta360.SUFFIX,
                   ".lrv", ".360", ".osv")
@@ -57,6 +68,13 @@ JPEG_QUALITY = 95
 BYTES_PER_PIXEL = 0.6  # Of such a JPEG, on the safe side.
 PROCESS_BYTES_PER_PIXEL = 150  # Of a frame, for each process: about 1.2 GB at 4K.
 STEADY, LOOKS, SKIP = 0.02, 3, 3  # So many looks in a row within this part of each other: pass over so many frames.
+MOST_WORKERS = 8
+HARDWARE_PIXELS = 1920 * 1088  # Larger frames are decoded by the graphics card: smaller ones are as fast without.
+HARDWARE_WORKERS = 4  # Its decoder is one engine: more processes only wait for it (4K HEVC on an RTX 4090).
+HOLD = 8  # Frames a part holds before it lets go of those that cannot be chosen.
+LENS_LOOKS = 32  # Frames, spread over the video, that say what its lens alone leaves on an edge.
+MAX_BLUR, MAX_REPEAT = 100.0, 32  # The most the rules accept: pixels of blur, bits of 64.
+STUDIO_BLUR, STUDIO_REPEAT = 8.0, 6  # What Studio's boxes ask for; the command line and the API ask for none.
 
 
 @dataclass(frozen=True)
@@ -91,13 +109,18 @@ class Video:
         return last - first
 
 
-def check_rate(rate: float, every: int = 0, start: float = 0.0, end: float = 0.0) -> None:
+def check_rate(rate: float, every: int = 0, start: float = 0.0, end: float = 0.0, blur: float = 0.0,
+               repeat: int = 0) -> None:
     if rate != AUTO and not MIN_RATE <= rate <= MAX_RATE:
         raise ValueError(f"photos per second of video: from {MIN_RATE:g} to {MAX_RATE:g}, or 0 to follow the camera")
     if every < 0:
         raise ValueError("one photo every so many frames of video: 1 for all, or 0 to not")
     if start < 0 or end < 0 or (end and end <= start):
         raise ValueError("the part of the video: its end must come after its start (0: the end of the video)")
+    if not 0 <= blur <= MAX_BLUR:
+        raise ValueError(f"pixels of blur a photo from a video may have: from 0 (any) to {MAX_BLUR:g}")
+    if not 0 <= repeat <= MAX_REPEAT:
+        raise ValueError(f"bits a photo from a video must differ by from the one before: from 0 (off) to {MAX_REPEAT}")
 
 
 def is_video(path: Path) -> bool:
@@ -152,95 +175,270 @@ def probe(path: Path) -> Video:
         video.release()
 
 
-def sharpness(grey) -> float:
-    """How much fine detail a picture shows; only to compare pictures of the same thing."""
+def _look(grey):
+    """A grey frame at the size it is judged at."""
     import cv2
     scale = LOOK_PX / max(grey.shape)
     if scale < 1.0:
         grey = cv2.resize(grey, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
-    return float(cv2.Laplacian(grey, cv2.CV_32F).var())
+    return grey
+
+
+def sharpness(grey) -> float:
+    """How much fine detail a picture shows; only to compare pictures of the same thing."""
+    return _detail(_look(grey))
+
+
+def _detail(grey) -> float:
+    """The variance of the Laplacian of a grey picture as it is."""
+    import cv2
+    _, spread = cv2.meanStdDev(cv2.Laplacian(grey, cv2.CV_16S))  # Of 8 bits it fits in 16, and is summed in 64.
+    return float(spread[0, 0]) ** 2
 
 
 def _frames(path: Path, start: float, threads: int):
-    """The open video and the time of each frame from ``start`` on; the caller retrieves what it wants."""
-    import cv2
-    video = _open(path, threads)
+    """The open video and the time of each frame from ``start`` on, with OpenCV; the caller retrieves what it
+    wants. The photos are read with :func:`engine.survey.frames.open_frames`."""
+    from engine.survey.frames import Captured
+    reader = Captured(path, threads)
     try:
-        if start > 0:
-            video.set(cv2.CAP_PROP_POS_MSEC, max(0.0, start * 1000 - 1000))
-        found = video.grab()
-        if start > 0 and (not found or video.get(cv2.CAP_PROP_POS_MSEC) / 1000 > start):
-            video.release()  # It cannot jump there: read up to it.
-            video = _open(path, threads)
-            found = video.grab()
-        while found:
-            at = video.get(cv2.CAP_PROP_POS_MSEC) / 1000
-            if at >= start:
-                yield video, at
-            found = video.grab()
+        for frame in reader.read(start):
+            yield reader.video, frame.time
     finally:
-        video.release()
+        reader.close()
 
 
 def _small(picture):
+    """The small grey copy of a frame, in colour or grey, that the movement is measured on."""
     import cv2
     scale = SMALL_PX / max(picture.shape[:2])
-    return cv2.cvtColor(cv2.resize(picture, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA),
-                        cv2.COLOR_BGR2GRAY)
+    shrunk = cv2.resize(picture, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+    return shrunk if shrunk.ndim == 2 else cv2.cvtColor(shrunk, cv2.COLOR_BGR2GRAY)
 
 
-def _part(job: tuple) -> list[tuple]:
-    """Save the sharpest frame of each stretch from ``first`` up to ``last`` (None: to the end); the file,
-    time, sharpness and a small copy of each. ``whole``: what makes panoramas of the frames of a 360° video.
-    ``every``: a stretch is so many frames, else ``1 / rate`` seconds."""
+@dataclass(frozen=True)
+class Rules:
+    """How a video's candidates become photos. ``auto``: following the camera, else each is one; ``blur``: pixels of
+    blur a photo may have (0: any), against ``lens``; ``repeat``: bits a photo must differ by from the last (0: off)."""
+
+    auto: bool = True
+    blur: float = 0.0
+    lens: float = math.nan
+    repeat: int = 0
+    shift: float = SHIFT
+    rate: float = LEAST
+
+    @property
+    def stateless(self) -> bool:
+        """Whether each candidate is decided on its own: then parts need no run-up."""
+        return not self.auto and not self.blur and not self.repeat
+
+
+@dataclass
+class _Job:
+    path: str
+    folder: str
+    rate: float  # Stretches per second, or ``fps / every``.
+    fps: float
+    first: int  # The stretches this part writes the photos of: from ``first``,
+    last: int | None  # up to ``last`` (None: to the end),
+    lead: int  # after reading so many before ``first`` to fall into step.
+    threads: int
+    whole: object  # What makes panoramas of a 360° video's frames, or None.
+    every: int
+    rules: Rules
+    hardware: bool = True
+    progress: str = ""  # A file with a counter for each part,
+    slot: int = 0  # and this part's.
+    measure: bool = False  # Measure each candidate's edge width, even with no blur limit.
+
+
+def _write(job: _Job, folder: Path, c: Candidate, sampling: int) -> str:
     import cv2
-    path, folder, rate, fps, first, last, threads, whole, every = job
-    cv2.setNumThreads(1)
-    now, best, picture, when, saved = first, -1.0, None, 0.0, []
+    picture = c.frame.colour()
+    photo = job.whole.photo(picture) if job.whole else picture
+    how = [cv2.IMWRITE_JPEG_QUALITY, JPEG_QUALITY]
+    if sampling != cv2.IMWRITE_JPEG_SAMPLING_FACTOR_420:
+        how += [cv2.IMWRITE_JPEG_SAMPLING_FACTOR, sampling]
+    done, data = cv2.imencode(".jpg", photo, how)
+    if not done:
+        raise OSError("a frame could not be saved")
+    data = data.tobytes()
+    if job.whole:
+        data = video360.marked(data, photo.shape[1], photo.shape[0])
+    target = folder / _name(c.time, job.fps)
+    part = target.with_suffix(".part")
+    part.write_bytes(data)
+    part.replace(target)
+    return target.name
+
+
+def _name(time: float, fps: float) -> str:
+    return f"frame_{round(time * fps):06d}.jpg"
+
+
+def _part(job: _Job) -> dict:
+    """Read from the ``lead`` stretches before ``first`` up to ``last``, keep the sharpest frame of each, choose as
+    :class:`engine.survey.choice.Walk` does and write the photos chosen from ``first`` on. Returns what the whole
+    video's choice needs of each candidate from ``first`` on: time, sharpness, edge width, hash and movement."""
+    import cv2
+
+    from engine.survey.blur import edge_width
+    from engine.survey.frames import open_frames
+    cv2.setNumThreads(max(1, job.threads))  # Shrinking a 4K frame to judge it takes longest; the decoder waits anyway.
+    rules, folder, whole = job.rules, Path(job.folder), job.whole
+    flat = whole is None
+    moves = Flat() if flat else video360.Travel()
+    walks = _Walks(rules, moves.far, max(1, job.lead - 1))
+    begin = max(0, job.first - job.lead)
+    own: list[tuple] = []  # (stretch, time, score, width, hash, move or turn, small copy)
+    written: list[str] = []
+    lost: list[int] = []  # Chosen photos of this part whose frame was let go: the whole video's choice writes them.
+    measure = job.measure or rules.blur > 0
+    counter = open(job.progress, "r+b") if job.progress else None
+
+    def told(done: int) -> None:
+        if counter:
+            counter.seek(4 * job.slot)
+            counter.write(done.to_bytes(4, "little"))
+            counter.flush()
+
+    began = time.perf_counter()
+    reader = open_frames(Path(job.path), job.threads, job.hardware)
+    now, best, held, when, look, done = begin, -1.0, None, 0.0, None, 0
     before, same, skip = 0.0, 1, 0
 
-    def save() -> None:
-        if picture is None:
-            return
-        photo = whole.photo(picture) if whole else picture
-        done, data = cv2.imencode(".jpg", photo, [cv2.IMWRITE_JPEG_QUALITY, JPEG_QUALITY])
-        if not done:
-            raise OSError("a frame could not be saved")
-        data = data.tobytes()
-        if whole:
-            data = video360.marked(data, photo.shape[1], photo.shape[0])
-        target = Path(folder) / f"frame_{round(when * fps):06d}.jpg"
-        part = target.with_suffix(".part")
-        part.write_bytes(data)
-        part.replace(target)
-        saved.append((target.name, when, best, video360.small(photo) if whole else _small(photo)))
+    def decided(photos: list[Candidate]) -> None:
+        for c in photos:
+            if c.stretch >= job.first and _name(c.time, job.fps) not in written:
+                if c.frame is not None:
+                    written.append(_write(job, folder, c, reader.sampling))
+                else:
+                    lost.append(c.stretch)
+        waiting = walks.waiting()
+        for k in holding[:]:
+            if k not in waiting:
+                walks.all[k].frame = None
+                holding.remove(k)
+        if len(holding) > HOLD and len(walks.walks) == 1:
+            _let_go(walks.walks[0][1], walks.walks[0][0], holding)
 
-    for video, at in _frames(Path(path), max(0.0, first / rate - (0.5 / fps if every else 0.0)), threads):
-        stretch = round(at * fps) // every if every else int(at * rate + 1e-6)
-        if stretch < first:
-            continue
-        if last is not None and stretch >= last:
-            break
-        if stretch != now:
-            save()
-            now, best, picture = stretch, -1.0, None
-            before, same, skip = 0.0, 1, 0
-        if skip:
-            skip -= 1
-            continue
-        found, seen = video.retrieve()
-        if not found:
-            continue
-        score = (float(cv2.Laplacian(whole.look(seen), cv2.CV_32F).var()) if whole
-                 else sharpness(cv2.cvtColor(seen, cv2.COLOR_BGR2GRAY)))
-        same = same + 1 if abs(score - before) < STEADY * before else 1
-        if same >= LOOKS:
-            skip = SKIP
-        before = score
-        if score > best:
-            best, picture, when = score, seen, at
-    save()
-    return saved
+    holding: list[int] = []
+
+    def candidate() -> None:
+        nonlocal done
+        if held is None:
+            return
+        grey = held.luma()
+        small = _small(grey) if flat else (video360.small(grey) if isinstance(whole, video360.Panoramas)
+                                            else video360.small(whole.photo(held.colour())))
+        width = edge_width(look) if measure else math.nan
+        c = Candidate(now, when, best, width, frame_hash(small if flat else video360.horizon(small)), held)
+        if flat:
+            moves.add(moved(walk_small[-1], small) if walk_small else math.inf)
+            walk_small[:] = [small]
+            step = moves.moves[-1]
+        else:
+            moves.add(small, time=when)
+            step = moves.turns[-1]
+        if now >= job.first:
+            own.append((now, when, best, width, c.hash, step, None if flat else small))
+            done += 1
+            told(done)
+        holding.append(len(walks.all))
+        decided(walks.feed(c))
+
+    walk_small: list = []
+    try:
+        start = max(0.0, begin / job.rate - (0.5 / job.fps if job.every else 0.0))
+        for frame in reader.read(start):
+            at = frame.time
+            stretch = round(at * job.fps) // job.every if job.every else int(at * job.rate + 1e-6)
+            if stretch < begin:
+                continue
+            if job.last is not None and stretch >= job.last:
+                break
+            if stretch != now:
+                candidate()
+                now, best, held, look = stretch, -1.0, None, None
+                before, same, skip = 0.0, 1, 0
+            if skip:
+                skip -= 1
+                continue
+            try:
+                grey = frame.luma()
+            except OSError:
+                continue
+            seen = whole.look(grey) if whole else _look(grey)
+            score = _detail(seen)
+            same = same + 1 if abs(score - before) < STEADY * before else 1
+            if same >= LOOKS:
+                skip = SKIP
+            before = score
+            if score > best:
+                best, held, when, look = score, frame.kept(), at, seen
+        candidate()
+        held = None
+        decided(walks.finish())
+    finally:
+        reader.close()
+        if counter:
+            counter.close()
+    return {"own": own, "written": written, "lost": lost, "decoder": reader.decoder,
+            "known": {} if flat else moves.known, "took": (began, time.perf_counter())}
+
+
+class _Walks:
+    """The walk of a part, followed from each of the first ``starts`` candidates of its run-up: the whole video's walk
+    kept one of them, as no window is longer. Each keeps its photos, until they fall into step and only one is left;
+    the whole video's choice then removes the few it does not keep (:func:`_whole_video`)."""
+
+    def __init__(self, rules: Rules, far: Callable[[int, int], float], starts: int) -> None:
+        from engine.survey.blur import BlurRule
+        self.rules, self.far, self.starts = rules, far, starts
+        self.blur = BlurRule(rules.blur, rules.lens)
+        self.all: list[Candidate] = []
+        self.walks: list[tuple[int, Walk]] = []  # (the first candidate it was fed, the walk)
+
+    def feed(self, c: Candidate) -> list[Candidate]:
+        self.all.append(c)
+        if len(self.all) <= self.starts:
+            begin = len(self.all) - 1
+            self.walks.append((begin, Walk(self.rules.auto, lambda a, b, at=begin: self.far(a + at, b + at),
+                                           self.rules.shift, self.rules.rate, self.blur, self.rules.repeat)))
+        photos = [x for _, walk in self.walks for x, photo in walk.feed(c) if photo]
+        self._fall_in()
+        return photos
+
+    def finish(self) -> list[Candidate]:
+        return [c for _, walk in self.walks for c, photo in walk.finish() if photo]
+
+    def waiting(self) -> set[int]:
+        return {at + k for at, walk in self.walks for k in walk.waiting}
+
+    def _fall_in(self) -> None:
+        """Walks that are where another is go on as one."""
+        seen, left = set(), []
+        for at, walk in self.walks:
+            where = (None if walk.here is None else at + walk.here, None if walk.seen is None else at + walk.seen,
+                     walk.run, tuple(at + k for k in walk.waiting))
+            if where not in seen:
+                seen.add(where)
+                left.append((at, walk))
+        self.walks = left
+
+
+def _let_go(walk: Walk, at: int, holding: list[int]) -> None:
+    """Let go of the frames that cannot be chosen: those with a sharper one after them in the window that is no
+    more blurred and no more a repeat. Standing still, the window grows long. ``at``: the walk's first candidate.
+    After one left out for blur, the first sharp one is held too: it is the one kept."""
+    flags = {k: (walk.all[k - at].blurred, walk.is_repeat(k - at)) for k in holding}
+    first = next((k for k in holding if not any(flags[k])), None) if walk.run else None
+    for k in holding[:-1]:
+        if k != first and any(j > k and walk.all[j - at].score > walk.all[k - at].score and flags[j][0] <= flags[k][0]
+               and flags[j][1] <= flags[k][1] for j in holding):
+            walk.all[k - at].frame = None
+            holding.remove(k)
 
 
 def _workers(video: Video) -> int:
@@ -248,7 +446,7 @@ def _workers(video: Video) -> int:
     quarter of the computer's memory."""
     from engine.backend.memory.budget import host_memory_bytes
     pixels = max(1, video.width * video.height)
-    most = 8 if pixels <= 4096 * 2304 else 4
+    most = MOST_WORKERS if pixels <= 4096 * 2304 else MOST_WORKERS // 2
     room = (host_memory_bytes() or 8 * 2**30) // 4 // (pixels * PROCESS_BYTES_PER_PIXEL)
     return max(1, min(most, (os.cpu_count() or 4) // 2, room))
 
@@ -273,25 +471,56 @@ def choose(times: list[float], scores: list[float], moves: list[float] | Callabl
            rate: float = LEAST) -> list[int]:
     """Which photos to keep: from each kept one the sharpest of the later half of those still within
     ``shift`` and ``1 / rate`` seconds of it, or the next one when none is. ``moves[k]``: from k to k+1; or
-    ``moves(a, b)``: from a to b."""
-    far_from = moves if callable(moves) else lambda a, b: sum(moves[a:b])
-    kept, last = [0], len(times) - 1
-    while kept[-1] < last:
-        here, near = kept[-1], []
-        for k in range(here + 1, last + 1):
-            part = max(far_from(here, k) / shift, (times[k] - times[here]) * rate)
-            if part > 1.0 + 1e-6:
-                break
-            near.append((k, part))
-        far = [k for k, part in near if part >= 0.5 * near[-1][1]]
-        kept.append(max(far, key=lambda k: scores[k]) if far else here + 1)
-    return kept
+    ``moves(a, b)``: from a to b. :class:`engine.survey.choice.Walk` over the whole list."""
+    far = moves if callable(moves) else Flat([math.inf, *moves]).far
+    walk = Walk(True, far, shift, rate)
+    kept = []
+    for k, (at, score) in enumerate(zip(times, scores)):
+        kept += [c.stretch for c, _ in walk.feed(Candidate(k, at, score))]
+    return kept + [c.stretch for c, _ in walk.finish()]
+
+
+def hardware_decoder(path: Path) -> str:
+    """The graphics card's decoder that reads this video, or "" when none does."""
+    from engine.survey.frames import Frames, devices
+    if Path(path).suffix.lower() == insta360.SUFFIX or not devices():
+        return ""
+    try:
+        reader = Frames(path, 1, True)
+    except Exception:
+        return ""
+    reader.close()
+    return reader.decoder
+
+
+def _lens(path: Path, times: list[float], whole, hardware: bool) -> list[float]:
+    """The edge widths of the frames nearest to these times, for what the video's lens alone leaves."""
+    import cv2
+
+    from engine.survey.blur import edge_width
+    from engine.survey.frames import open_frames
+    cv2.setNumThreads(1)
+    reader, out = open_frames(path, 1, hardware), []
+    try:
+        for at in times:
+            frame = reader.near(at)
+            if frame is not None:
+                grey = frame.luma()
+                out.append(edge_width(whole.look(grey) if whole else _look(grey)))
+    finally:
+        reader.close()
+    return out
 
 
 def extract(path: Path, folder: Path, rate: float = AUTO, every: int = 0, start: float = 0.0,
-            end: float = 0.0) -> int:
+            end: float = 0.0, blur: float = 0.0, repeat: int = 0, progress: Path | None = None) -> int:
     """Write the photos of the video at ``path`` from ``start`` to ``end`` seconds (0: its end) into ``folder``;
-    returns how many."""
+    returns how many. ``blur``: leave out photos blurred by more than so many pixels (0: none); ``repeat``: leave out
+    photos that differ from the last one kept by fewer than so many bits of 64 (0: none). ``progress``: a file to count
+    the stretches read in, 4 bytes for each part."""
+    from engine.survey.blur import lens_width
+    started = time.perf_counter()
+    path, folder = Path(path), Path(folder)
     video, auto = probe(path), rate == AUTO and not every
     rate = video.fps / every if every else rate or video.most
     whole = (None if not video.panorama else insta360.Pictures(insta360.fit(path))
@@ -299,71 +528,161 @@ def extract(path: Path, folder: Path, rate: float = AUTO, every: int = 0, start:
     folder.mkdir(parents=True, exist_ok=True)
     first, last = video.stretches(rate, start, end)
     count = last - first
-    workers = min(_workers(video), max(1, int(video.length(start, end) // 4)))
+    hardware = video.width * video.height > HARDWARE_PIXELS and bool(hardware_decoder(path))
+    workers = min(_workers(video), HARDWARE_WORKERS if hardware else MOST_WORKERS,
+                  max(1, int(video.length(start, end) // 4)))
     threads = max(1, (os.cpu_count() or 4) // workers) if workers > 1 else 0
-    cuts = [first + count * k // workers for k in range(workers)] + [last if end else None]
-    jobs = [(str(path), str(folder), rate, video.fps, a, b, min(threads, 16), whole, every)
-            for a, b in zip(cuts, cuts[1:])]
-    if workers == 1:
-        photos = _part(jobs[0])
-    else:
-        with ProcessPoolExecutor(workers) as pool:
-            photos = [photo for part in pool.map(_part, jobs) for photo in part]
-    if not auto or not photos:
-        return len(photos)
-    files, times, scores, small = zip(*photos)
-    if whole:
-        chosen = choose(times, scores, video360.follow(small), SHIFT_360, LEAST_360)
-    else:
-        chosen = choose(times, scores, [moved(a, b) for a, b in zip(small, small[1:])])
-    kept = {files[k] for k in chosen}
-    for name in set(files) - kept:
-        (folder / name).unlink()
+    rules = (Rules(auto, blur, math.nan, repeat, SHIFT_360, LEAST_360) if whole
+             else Rules(auto, blur, math.nan, repeat))
+    # Started afresh, as on Windows: a forked worker would inherit the decoders' threads and locks of this process.
+    pool = ProcessPoolExecutor(workers, mp_context=multiprocessing.get_context("spawn")) if workers > 1 else None
+    run = pool.map if pool else map
+    try:
+        if blur > 0:
+            ends = video.length(start, end) + start
+            times = [start + (ends - start) * (k + 0.5) / LENS_LOOKS for k in range(LENS_LOOKS)]
+            widths = [w for part in run(_lens, *zip(*[(path, times[k::workers], whole, hardware)
+                                                      for k in range(workers)])) for w in part]
+            rules = Rules(rules.auto, blur, lens_width(widths), repeat, rules.shift, rules.rate)
+        lead = 0 if rules.stateless else math.ceil(rate / rules.rate) + 2 if auto else 3
+        cuts = [first + count * k // workers for k in range(workers)] + [last if end else None]
+        jobs = [_Job(str(path), str(folder), rate, video.fps, a, b, lead if k else 0, min(threads, 16), whole, every,
+                     rules, hardware, str(progress or ""), k, bool(os.environ.get("AERTAK_VIDEO_MEASURE")))
+                for k, (a, b) in enumerate(zip(cuts, cuts[1:]))]
+        before = time.perf_counter()
+        parts = list(run(_part, jobs))
+        read = time.perf_counter()
+    finally:
+        if pool:
+            pool.shutdown()
+    kept, fixed = _whole_video(path, folder, video, rules, whole, parts, jobs[0])
+    if os.environ.get("AERTAK_VIDEO_MEASURE"):
+        print("phases: start %.2f, parts %.2f (each %s), whole %.2f" % (
+            before - started, read - before, " ".join(f"{p['took'][0] - before:.1f}-{p['took'][1] - before:.1f}"
+                                                      for p in parts), time.perf_counter() - read), flush=True)
+    decoder = next((p["decoder"] for p in parts if p["decoder"]), "") or "the processor"
+    candidates = sum(len(p["own"]) for p in parts)
+    said = (f"{path.name}: {len(kept)} photos of {candidates} candidates in {time.perf_counter() - started:.1f} s, "
+            f"decoded by {decoder}")
+    if blur > 0:
+        said += f"; left out for blur {kept.left_blurred} (lens {rules.lens:.2f} px, limit {blur:g} px)"
+    if repeat and auto:
+        said += (f"; the picture changed too little for a photo for {kept.still:.1f} s, at most {kept.stillest:.1f} s "
+                 "at a time")
+    elif repeat:
+        said += f"; left out as repeats {kept.left_repeated}"
+    if fixed:
+        said += f"; parts that did not fall into step: {fixed[0]} photos written again, {fixed[1]} removed"
+    print(f"video: {said}", flush=True)
+    if os.environ.get("AERTAK_VIDEO_MEASURE"):
+        _dump(folder, video, rules, parts)
     return len(kept)
+
+
+class _Kept(list):
+    left_blurred = left_repeated = 0
+    still = stillest = 0.0
+
+
+def _whole_video(path: Path, folder: Path, video: Video, rules: Rules, whole, parts: list[dict], job: _Job):
+    """The photos the whole video's choice keeps, as one pass would make them: what a part wrote that this does not
+    keep is removed, what it did not write is written. Returns them and (written again, removed)."""
+    import dataclasses
+
+    from engine.survey.blur import BlurRule
+    own = [c for p in parts for c in p["own"]]
+    if whole is None:
+        moves = Flat([c[5] for c in own])
+    else:
+        moves = video360.Travel()
+        for c in own:
+            moves.add(c[6], c[5], c[1])
+        for p in parts:
+            moves.known.update(p["known"])
+    walk = Walk(rules.auto, moves.far, rules.shift, rules.rate, BlurRule(rules.blur, rules.lens), rules.repeat)
+    kept = _Kept()
+    for stretch, at, score, width, hashed, _, _ in own:
+        kept += [c for c, photo in walk.feed(Candidate(stretch, at, score, width, hashed)) if photo]
+    kept += [c for c, photo in walk.finish() if photo]
+    kept.left_blurred, kept.left_repeated = walk.left_blurred, walk.left_repeated
+    kept.still, kept.stillest = walk.still, walk.stillest
+    want = {_name(c.time, job.fps): c.stretch for c in kept}
+    written = {n for p in parts for n in p["written"]}
+    extra, missing = written - set(want), sorted(want[n] for n in set(want) - written)
+    for name in extra:
+        (folder / name).unlink()
+    for stretch in missing:  # The sharpest frame of that stretch, read again.
+        again = dataclasses.replace(job, first=stretch, last=stretch + 1, lead=0, rules=Rules(False), progress="",
+                                    measure=False)
+        _part(again)
+    return kept, ((len(missing), len(extra)) if extra or missing else None)
+
+
+def _dump(folder: Path, video: Video, rules: Rules, parts: list[dict]) -> None:
+    """Every candidate, for tuning the rules: beside the photos, in ``candidates.json``."""
+    import json
+    rows = [{"stretch": c[0], "time": c[1], "score": c[2], "width": c[3], "hash": c[4],
+             "move": c[5] if isinstance(c[5], float) else None} for p in parts for c in p["own"]]
+    (folder.parent / f"{folder.name}.candidates.json").write_text(json.dumps(
+        {"video": vars(video), "lens": rules.lens, "candidates": rows}))
 
 
 def extract_apart(path: Path, folder: Path, rate: float = AUTO,
                   progress: Callable[[int, int], None] | None = None, every: int = 0, start: float = 0.0,
-                  end: float = 0.0) -> int:
+                  end: float = 0.0, blur: float = 0.0, repeat: int = 0) -> int:
     """:func:`extract` in a process of its own. ``folder`` must be new or empty: it is removed when this fails."""
     path, folder = Path(path), Path(folder)
-    check_rate(rate, every, start, end)
+    check_rate(rate, every, start, end, blur, repeat)
     video = probe(path)
     first, last = video.stretches(video.fps / every if every else rate or video.most, start, end)
     total = last - first
     folder.mkdir(parents=True, exist_ok=True)
     if any(folder.iterdir()):
         raise ValueError(f"{folder} is not empty")
-    log = folder / "log.part"
+    log, counter = folder / "log.part", folder / "progress.part"
     try:
         need = total * video.width * video.height * BYTES_PER_PIXEL
         if need > shutil.disk_usage(folder).free * 0.95:
             raise ValueError(f"not enough space on {folder.drive or folder}: {need / 1e9:.1f} GB needed")
+        counter.write_bytes(bytes(4 * MOST_WORKERS))
         with log.open("wb") as out:
             run = subprocess.Popen([sys.executable, "-m", "engine.survey.video", str(path), str(folder), str(rate),
-                                    str(every), str(start), str(end)],
+                                    str(every), str(start), str(end), str(blur), str(repeat), str(counter)],
                                    stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             try:
                 while run.poll() is None:
                     if progress:
-                        progress(min(total, _count(folder)), total)
+                        progress(min(total, _read(counter)), total)
                     time.sleep(0.2)
             finally:
                 kill_tree(run)
                 run.wait()
+        said = log.read_text(encoding="utf-8", errors="replace").strip()
         if run.returncode:
-            said = log.read_text(encoding="utf-8", errors="replace").strip()
             why = said.splitlines()[-1] if said else "reading it failed"
             raise ValueError(why if why.startswith(path.name) else f"{path.name}: {why[-300:]}")
+        for line in said.splitlines():
+            if line.startswith("video: "):
+                print(line, flush=True)
         count = _count(folder)
         if not count:
             raise ValueError(f"no pictures in {path.name}")
         log.unlink()
+        counter.unlink()
         return count
     except BaseException:
         shutil.rmtree(folder, ignore_errors=True)
         raise
+
+
+def _read(counter: Path) -> int:
+    """The stretches read in, by all parts."""
+    try:
+        data = counter.read_bytes()
+    except OSError:
+        return 0
+    return sum(int.from_bytes(data[k:k + 4], "little") for k in range(0, len(data) - 3, 4))
 
 
 def _count(folder: Path) -> int:
@@ -373,8 +692,10 @@ def _count(folder: Path) -> int:
 def main() -> None:
     sys.stderr.reconfigure(encoding="utf-8")  # As the log is read, whatever the computer's language.
     try:
+        more = sys.argv[7:]  # Blur, repeats and the progress counter, after 0.5.2.
         extract(Path(sys.argv[1]), Path(sys.argv[2]), float(sys.argv[3]), int(sys.argv[4]), float(sys.argv[5]),
-                float(sys.argv[6]))
+                float(sys.argv[6]), float(more[0]) if more else 0.0, int(more[1]) if len(more) > 1 else 0,
+                Path(more[2]) if len(more) > 2 and more[2] else None)
     except ValueError as error:
         sys.exit(str(error))  # Written to be read, without where in the program it was.
 

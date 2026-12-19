@@ -110,36 +110,62 @@ def prepare(data: Path, frana: bool = False) -> dict[str, Path]:
     return folders
 
 
-def _prepare_frana(folder: Path) -> Path:
-    """Frana's photos, taken from the video once by this checkout's import with the Studio's defaults.
-
-    Both sides then align and train the same photos. A release that changes the import compares the
-    imports by itself.
-    """
-    photos = folder / "photos"
-    if _photos(photos):
-        return folder
+def _prepare_frana(folder: Path, c: Checkout | None = None) -> Path:
+    """Frana's photos, taken from the video once by a checkout's import with its Studio's defaults: ``c``'s, kept
+    apart for each side and commit (``frana/<side>-<commit>``), so a release that changes the import is measured with
+    it; without ``c``, this checkout's, in ``frana`` itself."""
     video = folder / SOURCES["frana"].name
     if not video.is_file() or video.stat().st_size != SOURCES["frana"].stat().st_size:
         folder.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(SOURCES["frana"], video)
-    work = folder / "import"
-    shutil.rmtree(work, ignore_errors=True)
     repo = Path(__file__).resolve().parents[1]
-    env = dict(os.environ, PYTHONPATH=str(repo / "src"), AERTAK_HOME=str(work / "home"),
+    here = folder / f"{c.side}-{c.commit[:12]}" if c else folder
+    photos = here / "photos"
+    if _photos(photos):
+        return here
+    python, src = (c.python, c.folder / "src") if c else (Path(sys.executable), repo / "src")
+    work = here / "import"
+    shutil.rmtree(work, ignore_errors=True)
+    env = dict(os.environ, PYTHONPATH=str(src), AERTAK_HOME=str(work / "home"),
                AERTAK_FEEDBACK_URL="http://127.0.0.1:9/none")
+    flags = studio_video_flags(python, env)
+    began = time.perf_counter()
     try:
-        for command in (["new", "frana", "--in", str(work)], ["add", "frana", str(video)]):
-            subprocess.run([sys.executable, "-m", "aertak.cli", *command], env=env, check=True)
+        for command in (["new", "frana", "--in", str(work)], ["add", "frana", str(video), *flags]):
+            subprocess.run([str(python), "-m", "aertak.cli", *command], env=env, check=True)
     finally:
         # The commands started a background service for this home: stop it, or it keeps the folder open.
-        subprocess.run([sys.executable, "-m", "aertak.cli", "server", "stop"], env=env, check=False)
+        subprocess.run([str(python), "-m", "aertak.cli", "server", "stop"], env=env, check=False)
+    took = time.perf_counter() - began
     taken = [p for p in (work / "frana" / "photos").rglob("*") if p.suffix.lower() in PHOTO_SUFFIXES]
     photos.mkdir(parents=True, exist_ok=True)
     for p in sorted(taken):
         shutil.move(p, photos / p.name)
     shutil.rmtree(work, ignore_errors=True)
-    return folder
+    (here / "import.json").write_text(json.dumps({"flags": flags, "photos": len(taken), "seconds": round(took, 1)},
+                                                 indent=2), encoding="utf-8")
+    print(f"[frana] {c.side if c else 'this checkout'}: {len(taken)} photos from the video in {took:.1f} s "
+          f"({' '.join(flags) or 'the command line defaults'})", flush=True)
+    return here
+
+
+# What Studio's import dialog asks for by default, as ``aertak add`` flags: its settings by name.
+STUDIO_FLAGS = {"video_rate": "--video-rate", "video_every": "--video-every", "video_blur": "--video-blur",
+                "video_repeat": "--video-repeat"}
+_STUDIO_DEFAULTS = ("import json\nfrom aertak.studio.ui import StudioPanels as S\n"
+                    "print(json.dumps(S._video_settings(S._video_choices())))")
+
+
+def studio_video_flags(python: Path, env: dict) -> list[str]:
+    """The flags that make ``aertak add`` import a video as that checkout's Studio does by default; none (the command
+    line's defaults) when its Studio cannot say."""
+    try:
+        done = subprocess.run([str(python), "-c", _STUDIO_DEFAULTS], env=env, capture_output=True, text=True,
+                              timeout=120)
+        settings = json.loads(done.stdout.strip().splitlines()[-1]) if done.returncode == 0 else {}
+    except (OSError, subprocess.TimeoutExpired, ValueError, IndexError):
+        settings = {}
+    return [x for key, flag in STUDIO_FLAGS.items() if key in settings for x in (flag, f"{settings[key]:g}")]
 
 
 def _photos(folder: Path) -> list[Path]:
@@ -760,7 +786,7 @@ def write_results(out: Path, records: list[dict], sides: dict[str, str], version
 def run(a: argparse.Namespace) -> None:
     out = a.out
     out.mkdir(parents=True, exist_ok=True)
-    data = prepare(a.data, frana=a.frana)
+    data = prepare(a.data)
     sides = {"before": checkout("before", a.before, out, a.before_python),
              "after": checkout("after", a.after, out, a.after_python)}
     for c in sides.values():
@@ -773,8 +799,13 @@ def run(a: argparse.Namespace) -> None:
     plan = [(seed, dataset, side, False) for seed in a.seeds for dataset in a.datasets for side in ("before", "after")]
     if a.frana:
         plan += [(a.seeds[0], "frana", side, False) for side in ("before", "after")]
+        frana = {side: _prepare_frana(a.data / "frana", c) for side, c in sides.items()}
     if a.repeat:
         plan += [(a.seeds[0], dataset, "after", True) for dataset in a.datasets]
+
+    def photos(side: str, dataset: str) -> Path:
+        """Frana's photos are each side's own import; the other datasets are the same for both."""
+        return frana[side] if dataset == "frana" else data[dataset]
 
     # The before side from the cache, when it was measured here with the same settings. A folder with
     # uncommitted changes is not its commit, so it is neither read from the cache nor kept in it.
@@ -785,7 +816,7 @@ def run(a: argparse.Namespace) -> None:
         for seed, dataset, side, again in plan:
             if side == "before":
                 keys[(seed, dataset)] = cache_key(before.commit, dataset, seed, a.api, gpu,
-                                                  dataset_fingerprint(data[dataset]))
+                                                  dataset_fingerprint(photos("before", dataset)))
     hits = {} if a.fresh_before else {k: r for k, key in keys.items() if (r := cache_load(key)) is not None}
     if a.fresh_before:
         meta["notes"].append("The before side was run again (--fresh-before), and the cache refreshed.")
@@ -800,7 +831,7 @@ def run(a: argparse.Namespace) -> None:
         where = out / dataset / f"{side}-seed{seed}{'-again' if again else ''}"
         label = f"[run {number}/{len(plan)}] {dataset} seed {seed} {side}{' again' if again else ''}"
         print(label, flush=True)
-        record = one_run(sides[side], dataset, data[dataset], seed, where, a.api, counters, a.wait_minutes * 60,
+        record = one_run(sides[side], dataset, photos(side, dataset), seed, where, a.api, counters, a.wait_minutes * 60,
                          Progress(label))
         record["repeat"] = again
         if side == "before" and not again and (seed, dataset) not in hits and (seed, dataset) not in checked_ok:
@@ -888,8 +919,11 @@ def seed(folders: list[Path], data: Path, as_ref: str = "", root: Path | None = 
             where = folder / record["dataset"] / f"{record['side']}-seed{record['seed']}"
             measured = time.strftime("%Y-%m-%d", time.localtime((where / "run.json").stat().st_mtime)) \
                 if (where / "run.json").is_file() else ""
+            folder_of = folders_by_name[record["dataset"]]
+            if record["dataset"] == "frana" and _photos(own := folder_of / f"{record['side']}-{commit[:12]}" / "photos"):
+                folder_of = own.parent  # that side's own import of the video
             key = cache_key(target or commit, record["dataset"], record["seed"], record["api"], gpu,
-                            dataset_fingerprint(folders_by_name[record["dataset"]]))
+                            dataset_fingerprint(folder_of))
             if cache_load(key, root) is None and cache_store(record, key, root, measured):
                 kept += 1
                 print(f"[cache] {key['commit'][:9]} {record['dataset']} seed {record['seed']} from {folder}",
@@ -914,7 +948,8 @@ def main() -> None:
     c.add_argument("--after", required=True, help="folder of an Aertak checkout, or a git ref")
     c.add_argument("--out", type=Path, required=True, help=r"e.g. D:\Aertak Research\bench\runs\0.5.3")
     c.add_argument("--data", type=Path, default=BENCH / "data")
-    c.add_argument("--datasets", type=lambda s: s.split(","), default=list(DATASETS))
+    c.add_argument("--datasets", type=lambda s: [d for d in s.split(",") if d], default=list(DATASETS),
+                   help="comma-separated; empty (\"\") with --frana for Frana alone")
     c.add_argument("--seeds", type=lambda s: [int(x) for x in s.split(",")], default=[0, 1])
     c.add_argument("--api", default="vulkan", choices=("vulkan", "d3d12", "metal"))
     c.add_argument("--before-python", default="", help="default: the checkout's runtime, else this Python")
