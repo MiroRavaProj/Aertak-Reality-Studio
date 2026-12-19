@@ -1,13 +1,18 @@
 """Check this computer's alignment and training against the Charlie baseline (docs/baseline.md).
 
-    python scripts/baseline.py align   PHOTOS OUT [--api vulkan|d3d12|metal] [--keep-lens]
+    python scripts/baseline.py align   PHOTOS OUT [--api vulkan|d3d12|metal] [--keep-lens] [--lens fisheye]
     python scripts/baseline.py compare REFERENCE RUN [--json FILE]
     python scripts/baseline.py train   SCENE OUT [--api ...]
     python scripts/baseline.py lenses  MODEL PHOTOS OUT [--api ...]
+    python scripts/baseline.py faces   FISHEYE_SCENE OUT [--api ...]
 
 lenses: one aligned model with its distortion (OPENCV, FULL_OPENCV), made into a scene with the lens kept and
 one with it removed, both trained the same way, and both models scored on the removed scene's held-out
 pictures (the undistorted ones): one reference for both (#54).
+
+faces: a fisheye scene trained as it is, against five pinhole faces cut from the same pictures (front, and four
+tilted 55 degrees, all at the fisheye's own focal length) trained as photos; the held-out fisheyes' faces are
+left out, and both models are scored on the held-out fisheye pictures inside their image circle (#55).
 
 REFERENCE and RUN are COLMAP models, text or binary, from any program: photos are paired by name and the two
 frames fitted by a similarity (seven numbers), so neither the origin, the axes nor the scale have to agree."""
@@ -104,7 +109,7 @@ def setup(api: str) -> dict:
     return {"aertak": __version__, "slangpy": slangpy.__version__, "api": api, "system": platform.platform()}
 
 
-def align(photos: Path, out: Path, api: str, keep_lens: bool = False) -> dict:
+def align(photos: Path, out: Path, api: str, keep_lens: bool = False, lens: str = "ordinary") -> dict:
     """The GPS-guided alignment with its default settings, from nothing: an older run in ``out`` is refused.
     ``keep_lens``: the scene keeps the cameras' lenses instead of undistorting (#54)."""
     from engine.survey.engine import SurveyEngine, SurveyOptions
@@ -116,7 +121,7 @@ def align(photos: Path, out: Path, api: str, keep_lens: bool = False) -> dict:
     def log(message: str) -> None:
         print(message, flush=True)
         lines.append(message)
-    engine = SurveyEngine([photos], out, SurveyOptions(backend=api, keep_lens=keep_lens), log)
+    engine = SurveyEngine([photos], out, SurveyOptions(backend=api, keep_lens=keep_lens, lens=lens), log)
     engine.run()
     (out / "log.txt").write_text("\n".join(lines), encoding="utf-8")
     if engine.error is not None:
@@ -185,13 +190,19 @@ def held_out_score(model_ply: Path, scene: Path, api: str) -> dict:
                            natural_vignetting=float(data.get("natural_vignetting", 0.0) or 0.0),
                            active_sh_degree=degree, opacity_logits=data.get("opacity_logits"))
     pipeline.set_extinction_hardness(1.0)
+    from engine.data.distortion import image_circle
     psnrs, ssims = [], []
     for i in test:
         entry = dataset.images[i]
         pipeline.render(entry.camera)
         rendered = np.clip(pipeline.read_output_image()[..., :3], 0.0, 1.0)
         target = load_colmap_image(entry, dataset.image_dir, *entry.camera.image_size)[..., :3]
-        psnrs.append(psnr(rendered, target))
+        circle = image_circle(entry.camera, *entry.camera.image_size)
+        if circle is None:
+            psnrs.append(psnr(rendered, target))
+        else:   # a fisheye: only its image circle is the scene
+            mse = float(np.mean((rendered[circle] - target[circle]) ** 2))
+            psnrs.append(10.0 * math.log10(1.0 / max(mse, 1e-20)))
         ssims.append(ssim(rendered, target))
     return {"views": len(test), "psnr": float(np.mean(psnrs)), "ssim": float(np.mean(ssims))}
 
@@ -223,6 +234,86 @@ def lenses(model: Path, photos: Path, out: Path, api: str, size: int = 1600) -> 
     return result
 
 
+def fisheye_faces(scene: Path, out: Path, size_scale: float = 1.0) -> Path:
+    """A pinhole scene of five faces per fisheye picture of ``scene``, but those of its held-out photos."""
+    import cv2
+
+    from engine.data.colmap import load_colmap
+    from engine.data.distortion import fisheye_theta_d
+    from engine.frontend.scene import holdout_split
+    from engine.survey import colmap_io as io
+    model = io.read_model(scene / "sparse" / "0")
+    cams = {cid: p for cid, _mid, _w, _h, p in io.read_cameras(model.cameras_bin)}
+    names = [e.image_name for e in load_colmap(scene).images]
+    test, _ = holdout_split(len(names), 8, True, names)
+    held = {names[i] for i in test}
+    tilt = np.radians(55.0)
+
+    def turn(axis: int, angle: float) -> np.ndarray:
+        c, s_ = np.cos(angle), np.sin(angle)
+        return {0: np.array([[1, 0, 0], [0, c, -s_], [0, s_, c]]), 1: np.array([[c, 0, s_], [0, 1, 0], [-s_, 0, c]])}[axis]
+
+    # Face -> camera (rotation of the face's axes in the fisheye's), field of view.
+    faces = [(np.eye(3), 90.0), (turn(1, tilt), 70.0), (turn(1, -tilt), 70.0), (turn(0, tilt), 70.0),
+             (turn(0, -tilt), 70.0)]
+    (out / "images").mkdir(parents=True, exist_ok=True)
+    names_out, cids, rots, cents, cameras, maps = [], [], [], [], {}, {}
+    for name, cid, rot, centre in zip(model.names, model.camera_ids, model.rotations, model.centres):
+        if name in held:
+            continue
+        fx, fy, cx, cy, *k = cams[cid]
+        picture = cv2.imread(str(scene / "images" / name), cv2.IMREAD_COLOR)
+        for f, (turned, fov) in enumerate(faces):
+            focal = 0.5 * (fx + fy) * size_scale
+            size = int(round(2 * focal * np.tan(np.radians(fov / 2))))
+            key = (cid, f)
+            if key not in maps:
+                u, v = np.meshgrid(np.arange(size) + 0.5 - size / 2, np.arange(size) + 0.5 - size / 2)
+                d = np.stack([u / focal, v / focal, np.ones_like(u)], -1) @ turned.T     # in the fisheye's axes
+                rho = np.hypot(d[..., 0], d[..., 1])
+                scale = fisheye_theta_d(np.arctan2(rho, d[..., 2]), k) / np.maximum(rho, 1e-12)
+                maps[key] = ((fx * scale * d[..., 0] + cx - 0.5).astype(np.float32),
+                             (fy * scale * d[..., 1] + cy - 0.5).astype(np.float32))
+                cameras[key] = (len(cameras) + 1, 1, size, size, (focal, focal, size / 2, size / 2))
+            face_name = f"{Path(name).stem}_f{f}.jpg"
+            cv2.imwrite(str(out / "images" / face_name), cv2.remap(picture, *maps[key], cv2.INTER_CUBIC,
+                                                                   borderMode=cv2.BORDER_CONSTANT),
+                        [cv2.IMWRITE_JPEG_QUALITY, 95])
+            names_out.append(face_name)
+            cids.append(cameras[key][0])
+            rots.append(turned.T @ rot)
+            cents.append(centre)
+    faced = io.Model(names=names_out, image_ids=list(range(1, len(names_out) + 1)), camera_ids=cids,
+                     rotations=np.array(rots), centres=np.array(cents), points=model.points, colours=model.colours,
+                     cameras_bin=io.write_cameras(list(cameras.values())))
+    io.write_model(faced, out / "sparse" / "0")
+    return out
+
+
+def faces(scene: Path, out: Path, api: str) -> dict:
+    """The fisheye trained as it is against five pinhole faces of it (module docstring)."""
+    import os
+    import shutil
+    result: dict = {**setup(api), "scene": str(scene)}
+    face_scene = out / "faces" / "scene"
+    if not (face_scene / "sparse" / "0").is_dir():
+        shutil.rmtree(face_scene, ignore_errors=True)
+        fisheye_faces(scene, face_scene)
+    runs = {}
+    for kind, where, extra in (("fisheye", scene, ("--save-ply",)), ("faces", face_scene, ("--save-ply", "--eval", "0"))):
+        os.environ["AERTAK_RUN_DIR"] = str(out / kind / "runs")
+        report = train(where, out / kind, api, extra)
+        runs[kind] = {"views": len(list((where / "images").iterdir())),
+                      "train_s": report.get("timing", {}).get("train_active_s"),
+                      "splats": report.get("model", {}).get("n_gaussians")}
+    for kind in runs:
+        ply = sorted((out / kind / "runs").rglob("output.ply"), key=lambda p: p.stat().st_mtime)[-1]
+        runs[kind]["on_held_out_fisheyes"] = held_out_score(ply, scene, api)
+    result.update(runs)
+    (out / "faces.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
+    return result
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="do", required=True)
@@ -234,9 +325,15 @@ def main() -> None:
                        default="metal" if sys.platform == "darwin" else "vulkan")
         if name == "align":
             c.add_argument("--keep-lens", action="store_true", help="keep the cameras' lenses (#54)")
+            c.add_argument("--lens", choices=("ordinary", "fisheye"), default="ordinary",
+                           help="fisheye: photos taken through a fisheye lens (#55)")
     c = sub.add_parser("lenses")
     c.add_argument("model", type=Path)
     c.add_argument("photos", type=Path)
+    c.add_argument("out", type=Path)
+    c.add_argument("--api", choices=("vulkan", "d3d12", "metal"), default="metal" if sys.platform == "darwin" else "vulkan")
+    c = sub.add_parser("faces")
+    c.add_argument("scene", type=Path)
     c.add_argument("out", type=Path)
     c.add_argument("--api", choices=("vulkan", "d3d12", "metal"), default="metal" if sys.platform == "darwin" else "vulkan")
     c = sub.add_parser("compare")
@@ -245,10 +342,12 @@ def main() -> None:
     c.add_argument("--json", type=Path, help="also write the numbers here")
     a = parser.parse_args()
     if a.do == "align":
-        result = align(a.photos, a.out, a.api, a.keep_lens)
+        result = align(a.photos, a.out, a.api, a.keep_lens, a.lens)
         print(f"{result['registered']} of {result['photos']} photos aligned, {result['points']:,} points: {a.out}")
     elif a.do == "train":
         train(a.scene, a.out, a.api)
+    elif a.do == "faces":
+        print(json.dumps(faces(a.scene, a.out, a.api), indent=2))
     elif a.do == "lenses":
         print(json.dumps(lenses(a.model, a.photos, a.out, a.api), indent=2))
     else:

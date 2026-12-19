@@ -598,13 +598,20 @@ class SurveyEngine(threading.Thread):
         originals = {n: p.path for n, p in self.photos.photos.items() if p.panorama}
         # The training pictures come from the photos themselves, not from the reduced copies (#53).
         sources = {n: p.path for n, p in self.photos.photos.items() if not p.panorama}
-        parts = []
+        parts, angles = [], {}
         for k, (d, fit) in enumerate(models):
             out = self.work / f"undist_{k}"
             shutil.rmtree(out, ignore_errors=True)
             undistort_model(d, self.images, out, self.opts.image_size, self._counted, self._cancel.is_set,
                             originals, gpu, self.log, sources=sources, keep_lens=self.opts.keep_lens)
             model = io.read_model(out / "sparse")
+            # The fisheyes' widest angles (#55), numbered as io.merge numbers the cameras.
+            first = len(parts) and sum(len(io.read_cameras(m.cameras_bin)) for m in parts)
+            lenses = out / "sparse" / "fisheye.json"
+            if lenses.is_file():
+                for cid, record in json.loads(lenses.read_text(encoding="utf-8"))["cameras"].items():
+                    own = [c for c, *_ in io.read_cameras(model.cameras_bin)]
+                    angles[str(int(cid) if len(models) == 1 else first + own.index(int(cid)) + 1)] = record
             inliers = {n for n, ok in zip(io.read_model(d).names, fit.inliers) if ok}
             keep = np.array([cube.split_name(n)[0] in inliers for n in model.names])
             model = io.subset(model, keep)
@@ -615,6 +622,9 @@ class SurveyEngine(threading.Thread):
                 (out / "images" / name).replace(dst)
             shutil.rmtree(out, ignore_errors=True)
         io.write_model(io.merge(parts), self.scene / "sparse" / "0")
+        if angles:
+            (self.scene / "sparse" / "0" / "fisheye.json").write_text(json.dumps({"cameras": angles}, indent=1),
+                                                                      encoding="utf-8")
         if originals and self.opts.hide_below > 0:
             (self.scene / "images" / cube.BELOW_FILE).write_text(json.dumps({"hide_below": self.opts.hide_below}))
 
