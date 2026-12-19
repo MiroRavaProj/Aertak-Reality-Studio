@@ -125,17 +125,8 @@ def is_360(path: Path, video: cv2.VideoCapture, width: int, height: int, frames:
 
 def marked(jpeg: bytes, width: int, height: int) -> bytes:
     """The JPEG, saying that it is a whole 360° panorama (GPano)."""
-    sizes = "".join(f' GPano:{name}="{value}"' for name, value in (
-        ("FullPanoWidthPixels", width), ("FullPanoHeightPixels", height), ("CroppedAreaImageWidthPixels", width),
-        ("CroppedAreaImageHeightPixels", height), ("CroppedAreaLeftPixels", 0), ("CroppedAreaTopPixels", 0)))
-    xmp = ('http://ns.adobe.com/xap/1.0/\0<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf='
-           '"http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:GPano='
-           '"http://ns.google.com/photos/1.0/panorama/" GPano:ProjectionType="equirectangular"'
-           f'{sizes}/></rdf:RDF></x:xmpmeta>').encode()
-    at = 2  # After the start of the picture, and its JFIF header, which has to be first.
-    if jpeg[2:4] == b"\xff\xe0":
-        at = 4 + struct.unpack(">H", jpeg[4:6])[0]
-    return jpeg[:at] + b"\xff\xe1" + struct.pack(">H", len(xmp) + 2) + xmp + jpeg[at:]
+    from engine.survey import frame_tags
+    return frame_tags.tagged(jpeg, frame_tags.Tags(panorama=(width, height)))
 
 
 def around_the_horizon(picture: np.ndarray) -> np.ndarray:

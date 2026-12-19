@@ -94,6 +94,9 @@ class RasterBackward(ComputePass):
         # The unit the mean's gradient is stored in: the scene extent while training, so that its fixed-point
         # resolution and Adam's epsilon mean the same at any scale of the scene (#105). 1 is world units.
         self.position_unit = 1.0
+        # The fused step (#94) does the projection and SH backward itself, inside Adam (AdamOptimizer.record
+        # with fused_kwargs()); the blend backward is all this pass then records.
+        self.fused = False
 
     def tracks_screen_gradient(self, contextual: IterationContextualVariables) -> bool:
         """Whether this step writes the per-step screen gradient (the per-pixel backward always does)."""
@@ -121,6 +124,8 @@ class RasterBackward(ComputePass):
         with self._marker_group("rasterize_backward"):
             if self.per_splat:
                 self._record_blend(stbn_kwargs, backward_stbn, tracking, hardness)
+                if self.fused:
+                    return
                 with self._marker_group("projection_backward"):
                     self._record_projection()
             else:
@@ -128,6 +133,18 @@ class RasterBackward(ComputePass):
         if self._sh is not None:
             with self._marker_group("sh_backward"):
                 self._record_sh(contextual.sh_degree)
+
+    def fused_kwargs(self) -> dict:
+        """What the fused step (#94) binds from the backward: this step's camera, the seeds and the projection
+        settings that projectionBackward would have used."""
+        config = self._rasterizer.config
+        return {"camera": self._rasterizer.camera_buffer,
+                "seeds": self._gradients.seed_kwargs(),
+                "filter_3D": self._primitive.filter_3d.storage,
+                "mip_enabled": 1 if config.mip_enabled else 0,
+                "kernel_size": config.kernel_size,
+                "position_unit": float(self.position_unit),
+                "tile_count_per_gaussian": self._raster.tile_count_per_gaussian.storage}
 
     def _peak_off(self) -> dict:
         return {"peak_weight": self._tracking.peak_weight.storage,
@@ -261,7 +278,6 @@ class RasterBackward(ComputePass):
             num_gaussians_counter=self._primitive.active_count.storage,
             camera=self._rasterizer.camera_buffer,
             features_rest=self._sh.features_rest.storage,
-            features_rest_grad=self._sh.features_rest_grad.storage,
             grad_color_r=grads["color_r"].storage,
             grad_color_g=grads["color_g"].storage,
             grad_color_b=grads["color_b"].storage,

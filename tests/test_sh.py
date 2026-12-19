@@ -29,10 +29,14 @@ def _read_features_rest(p: TestPipeline, n: int) -> np.ndarray:
 
 
 def _read_features_grad(p: TestPipeline, n: int) -> np.ndarray:
-    sh = p.buffers.sh
-    packed = np.frombuffer(p.buffers.sh.features_rest_grad.storage.to_numpy().tobytes(),
-                           dtype=np.uint32)[: n * sh.feat_uints]
-    return unpack_features_rest(packed, n, sh.rest_floats)
+    """The rest gradient the Adam step uses (pixel-sum units), from its first moment after one step from
+    zero moments with every learning rate 0: m = (1 - beta1) g / pixels. The gradient is not stored (#88)."""
+    p.optimizer.clear_state()
+    with p.commands.recording("adam"):
+        p.optimizer.record(AdamLRs(mean=0.0, scale=0.0, rot=0.0, opacity=0.0, color=0.0, sh_rest=0.0),
+                           p.active_sh_degree)
+    p.device.wait_for_idle()
+    return _read_adam_m(p, n).astype(np.float64) / (1.0 - 0.9) * (p.width * p.height)
 
 
 def _pack_adam_mv(m: np.ndarray, v: np.ndarray, max_splats: int) -> np.ndarray:

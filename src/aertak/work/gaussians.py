@@ -83,24 +83,56 @@ def _session(job: Job):
     return link
 
 
+OPACITY_CHOICES = ("auto", "reset", "reg", "both")  # The train step's opacity control; see tools/perfgs.py.
+
+
+def opacity_settings(choice: str | None) -> dict:
+    """The run arguments of the train step's opacity control: "auto" leaves the scene presets' (today the
+    resets, see LARGE_SCENE_OPACITY_DEFAULT); none, as in steps saved before it was a setting and in
+    a refinement, means the resets those trained with."""
+    from engine.frontend.settings import LARGE_SCENE_OPACITY, SETTINGS_MAP
+    if choice == "auto":
+        return {}
+    if choice in OPACITY_CHOICES[2:]:
+        return {**LARGE_SCENE_OPACITY, "opacity_control": choice}
+    return {dest: SETTINGS_MAP[dest].default for dest in LARGE_SCENE_OPACITY}
+
+
+def training_setup(settings: dict, args):
+    """The step's settings as the trainer's store: the Large scene presets at its quality, and the
+    values the step fixes (applied after the store's, see ``apply_setup``)."""
+    from engine.frontend.settings import LARGE, PRESET, SCENE_SIZE, SETTINGS_MAP, TrainingSetup
+    setup = TrainingSetup.from_args(args)
+    setup.set(SCENE_SIZE, LARGE)
+    s = dict(settings)
+    quality = s.pop("quality", "balanced")
+    opacity = s.pop("opacity_control", None)
+    setup.set_index(PRESET, SETTINGS_MAP[PRESET].choice_index(quality))
+    fixed = {k: v for k, v in s.items() if k in SETTINGS_MAP and v} | opacity_settings(opacity)
+    return setup, fixed, quality
+
+
+def apply_setup(setup, fixed: dict, args, photos: int, points: int) -> None:
+    """Size ``setup`` to a scene and put it, then the fixed values, on ``args``."""
+    from engine.frontend.settings import SceneScale
+    setup.set_scene(SceneScale(images=photos, points=points))
+    setup.apply_to(args)
+    for key, value in fixed.items():
+        setattr(args, key, value)
+
+
 class Trainer:
     """PERF-GS on one GPU device, for as many scenes as the step trains."""
 
     def __init__(self, job: Job) -> None:
         from engine.frontend.app import TrainingApplication
         from engine.frontend.cli import parse_args
-        from engine.frontend.settings import LARGE, PRESET, SCENE_SIZE, SETTINGS_MAP, TrainingSetup
         self.job = job
         sys.argv = sys.argv[:1]
         from aertak import config, sky
         args = parse_args(["--no-viewer", "--backend", config.gpu_api()])
-        self.setup = TrainingSetup.from_args(args)
-        self.setup.set(SCENE_SIZE, LARGE)
-        s = dict(job.settings)
-        quality = s.pop("quality", "balanced")
+        self.setup, self.fixed, quality = training_setup(job.settings, args)
         self.enough = ENOUGH.get(quality, 1.0)
-        self.setup.set_index(PRESET, SETTINGS_MAP[PRESET].choice_index(quality))
-        self.fixed = {k: v for k, v in s.items() if k in SETTINGS_MAP and v}
         self.app = TrainingApplication(args)
         self.link = self.app.viewer = _session(job)
         self.app._create_device()
@@ -123,17 +155,18 @@ class Trainer:
         from copy import copy
 
         from engine.backend.render.pipeline import _module_for_reflection, estimate_pipeline_bytes
-        from engine.frontend.settings import SceneScale
-        self.setup.set_scene(SceneScale(images=photos, points=points))
+        from engine.config.config import DeadSplatConfig, tracking_buffers
         args = copy(self.app.args)
-        self.setup.apply_to(args)
-        for key, value in self.fixed.items():
-            setattr(args, key, value)
+        apply_setup(self.setup, self.fixed, args, photos, points)
+        dead = DeadSplatConfig(weight=float(args.dead_weight), after_epochs=float(args.dead_after_epochs),
+                               stats=bool(args.dead_splat_stats))
+        tracking = tracking_buffers(dead, float(args.opacity_reg))
+        tracking["view_size"] = (float(getattr(args, "max_view_size", 0.0)) > 0.0
+                                 or bool(getattr(args, "view_size_stats", False)))
         return estimate_pipeline_bytes(_module_for_reflection(self.app.device), structure_aware=True,
                                        max_splats=int(self.enough * args.max_splats), sh_degree=args.sh_degree,
                                        max_sort_pairs=args.max_sort_pairs, width=1600, height=1200,
-                                       tracking={"view_size": float(getattr(args, "max_view_size", 0.0)) > 0.0
-                                                 or bool(getattr(args, "view_size_stats", False))})
+                                       tracking=tracking)
 
     def _noise(self) -> None:
         """The licence-free noise pattern, where the published one is not wanted or not there."""
@@ -156,7 +189,6 @@ class Trainer:
         from engine.data.stereo import DEFAULT_SEED_LIMIT
         from engine.frontend.hub import _pipeline_model
         from engine.frontend.refine import overridden
-        from engine.frontend.settings import SceneScale
         from engine.survey import products as P
         app = self.app
         with contextlib.ExitStack() as stack:
@@ -184,12 +216,9 @@ class Trainer:
                 app.region = here
             if getattr(app.args, "stereo_init", False):
                 points += DEFAULT_SEED_LIMIT
-            self.setup.set_scene(SceneScale(images=photos, points=points))
             app._begin_repeat_run()
             self.link.state.reset_for_new_run()
-            self.setup.apply_to(app.args)
-            for key, value in self.fixed.items():
-                setattr(app.args, key, value)
+            apply_setup(self.setup, self.fixed, app.args, photos, points)
             app.args.downsample, app.args.eval_holdout = 1, 0
             if seed is not None:
                 stack.enter_context(overridden(app.args, overrides))

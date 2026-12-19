@@ -28,6 +28,8 @@ class TestPipeline(TrainingPipeline):
     def __init__(self, device, width, height, max_splats=500_000, max_sort_pairs=None, *args, **kwargs):
         # Numerical tests exercise both densifiers on the same small pipeline.
         kwargs.setdefault("densify_mode", DensificationMode.STRUCTURE_AWARE)
+        # The probes read the stored 3D gradients: the split chain unless a test asks for the fused step (#94).
+        kwargs.setdefault("fused_step", False)
         if max_sort_pairs is None:
             # A splat can emit at most one pair per tile in this image.
             tiles = ((width + TILE_WIDTH - 1) // TILE_WIDTH) * ((height + TILE_HEIGHT - 1) // TILE_HEIGHT)
@@ -70,7 +72,7 @@ class TestPipeline(TrainingPipeline):
             self.record_loss(contextual)
             self.record_backward(contextual)
             self.regularizer.record()
-            self.optimizer.record(lrs, adam_degree)
+            self.optimizer.record(lrs, adam_degree, gradient_degree=contextual.sh_degree)
 
     def run_backward(self, structure_tensor=None, structure_kwargs: dict | None = None,
                      stbn: StbnVariables | None = None) -> None:
