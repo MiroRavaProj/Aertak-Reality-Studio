@@ -45,7 +45,8 @@ def shader_specialization(args: argparse.Namespace) -> ShaderSpecialization:
         hardness_is_one=float(args.extinction_hardness) <= 1.0,
         stbn_enabled=enabled,
         stbn_staged_fraction=(max(staged, fraction) if enabled and staged else 0.0),
-        adam_bf16=args.adam_moments == "bf16",
+        adam_bf16=args.adam_moments in ("bf16", "sh8"),
+        adam_sh8=args.adam_moments == "sh8",
         splat_kernel=SplatKernel(args.splat_kernel),
         splat_profile_power=float(args.splat_profile_power),
         splat_profile_onset=float(args.splat_profile_onset),
@@ -74,6 +75,8 @@ class RunConfig:
     dead_splats: DeadSplatConfig = DeadSplatConfig()
     recycle: RecycleConfig = RecycleConfig()
     mean_noise: MeanNoiseConfig = MeanNoiseConfig()
+    # The fused per-splat step (#94); arguments without it read as off.
+    fused_step: bool = False
 
     @classmethod
     def from_args(cls, args: argparse.Namespace, scene_extent: float) -> RunConfig:
@@ -135,6 +138,7 @@ class RunConfig:
             dead_splats=_dead_splats(args),
             recycle=_recycle(args),
             mean_noise=_mean_noise(args),
+            fused_step=getattr(args, "fused_step", "off") == "on",
         )
 
 

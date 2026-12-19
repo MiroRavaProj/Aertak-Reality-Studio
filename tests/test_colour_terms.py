@@ -23,7 +23,7 @@ from engine.backend.optimize.colour_stats import (
     out_of_range_share,
     parse_step_list,
 )
-from engine.common.sh import SH_REST_FLOATS_MAX, sh_band_of_rest_float, sh_band_roughness
+from engine.common.sh import SH_REST_FLOATS_MAX, sh_band_of_rest_float, sh_band_roughness, sh_degree_from_rest_floats
 from engine.config.config import COLOUR_RANGE_LOW_FACTOR, RegularizationConfig
 from engine.frontend.settings import SETTINGS_MAP, TrainingSetup
 
@@ -183,8 +183,13 @@ def _dispatch_adam_rest(p, *, lr: float, sh_decay: float, active: int) -> None:
     p.commands.dispatch(p.kernels.kernel(*AdamOptimizer.KERNELS["adam_rest"]), "adam_rest",
         thread_count=[p.max_splats, 1, 1],
         features_rest=sh.features_rest.storage,
-        features_rest_grad=sh.features_rest_grad.storage,
         adam_rest=sh.adam_rest.storage,
+        gaussians=p.buffers.primitive.values.storage,
+        camera=p.rasterizer.camera_buffer,
+        grad_color_r=p.buffers.gradients.params["color_r"].storage,
+        grad_color_g=p.buffers.gradients.params["color_g"].storage,
+        grad_color_b=p.buffers.gradients.params["color_b"].storage,
+        active_sh_degree=sh_degree_from_rest_floats(active),
         num_gaussians_counter=p.buffers.primitive.active_count.storage,
         cluster_visible=p.buffers.raster.cluster_visible.storage,
         lr_rest=lr, bias_correction1=1.0 - BETA1, bias_correction2=1.0 - 0.999,
@@ -260,8 +265,7 @@ def test_sh_decay_scales_each_band_by_its_roughness(gpu_device, sh_degree: int) 
     rng = np.random.default_rng(11)
     rest = rng.uniform(-1.0, 1.0, (2, rest_floats)).astype(np.float16).astype(np.float32)
     p.primitives.write_features_rest(rest)
-    p.buffers.sh.features_rest_grad.storage.copy_from_numpy(
-        np.zeros(p.buffers.sh.features_rest_grad.storage.size // 4, np.uint32))
+    p.optimizer.zero_grad()  # Zero colour gradient: a zero rest gradient (#88).
     lr, w = 1e-2, 2.0
     active = sh_rest_coeffs(sh_degree) * 3
     _dispatch_adam_rest(p, lr=lr, sh_decay=w, active=active)
@@ -280,8 +284,7 @@ def test_sh_decay_zero_is_bit_identical_and_culled_splats_keep_colour(gpu_device
     rest_floats = p.buffers.sh.rest_floats
     rest = np.random.default_rng(5).uniform(-1, 1, (2, rest_floats)).astype(np.float16).astype(np.float32)
     p.primitives.write_features_rest(rest)
-    grad = p.buffers.sh.features_rest_grad.storage
-    grad.copy_from_numpy(np.zeros(grad.size // 4, np.uint32))
+    p.optimizer.zero_grad()
     before = p.buffers.sh.features_rest.storage.to_numpy().tobytes()
 
     _dispatch_adam_rest(p, lr=1e-2, sh_decay=0.0, active=rest_floats)
@@ -315,8 +318,6 @@ def test_optimizer_passes_the_colour_terms(gpu_device) -> None:
     visible.copy_from_numpy(np.ones(visible.size // 4, np.uint32))
     rest = np.full((1, p.buffers.sh.rest_floats), 0.5, np.float32)
     p.primitives.write_features_rest(rest)
-    grad = p.buffers.sh.features_rest_grad.storage
-    grad.copy_from_numpy(np.zeros(grad.size // 4, np.uint32))
     before = _read_sh0(p, 1)
 
     lrs = AdamLRs(mean=0.0, scale=0.0, rot=0.0, opacity=0.0, color=1e-2, sh_rest=1e-2)

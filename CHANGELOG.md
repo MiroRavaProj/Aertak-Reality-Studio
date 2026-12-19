@@ -2,6 +2,42 @@
 
 Each release's section here is the top of its release page on GitHub.
 
+## 0.5.14
+
+This version is for Windows. The Mac app stays at 0.5.2 for now.
+
+**Fixed**
+- The extra starting points from stereo now come out the same whatever the model's size. Cameras spaced exactly evenly made two neighbours equally good stereo partners, and rounding chose between them, so the same photos could start from a different set of points at another size. Now the first of the two is always taken. On the benchmark scenes the points are the same as before (#114).
+
+## 0.5.13
+
+This version is for Windows. The Mac app stays at 0.5.2 for now.
+
+**New**
+- **About N photos** when adding videos in Studio, next to Let Aertak choose and One every N frames: say how many photos you want from all the videos together, and they are spread along the walk. On the command line `--video-photos N` (#90).
+- Photos from a video now carry what the video knows: make, model and the time of each frame, and from a DJI `.SRT` beside the video, GoPro GPS or a CAMM track, each photo's position at its own frame. The `.SRT` is found by itself, and taken with its video when both are dropped on Studio (#93, #95).
+- HLG and PQ (HDR) videos are turned into ordinary photos, from 10 bits. Log videos (DJI D-Log and D-Log M, Apple Log, GoPro GP-Log, Sony S-Log3, Panasonic V-Log, Fujifilm F-Log, Canon Log 3, Nikon N-Log, Insta360 I-Log) are converted when you choose the curve under **Colour** when adding the video, or `--video-colour` (#96).
+- GoPro `.360` files are read directly, without exporting them with GoPro Player first (#97).
+
+**Changed**
+- An HD video that does not say which colour matrix it uses is now read as BT.709, as such videos are made, instead of BT.601. Photos from some drone videos have slightly different colours than before (#96).
+
+**New, off by default**
+- `--video-spacing view` spaces the photos by how much of the picture is new, not by time. On the walks measured so far it placed as many photos, not more, so it stays an option (#90).
+
+GPS from a video, log curves and `.360` files are checked on files made to the published descriptions; checks on real clips follow.
+
+## 0.5.12
+
+This version is for Windows. The Mac app stays at 0.5.2 for now.
+
+**Changed**
+- Training needs less graphics memory: the gradient of each splat's colour detail is no longer stored, but formed where the optimizer uses it. That is 48 bytes less per splat at colour degree 2 and 90 at degree 3, about 120 MB on the benchmark scenes, with the same quality (#88).
+
+**New, off by default**
+- `--fused-step on` runs the backward pass and the optimizer in one step per splat, without the buffers for the 3D gradients: 80 bytes less per splat and about 6 % faster training. It stays off until the shift at very large scales is fixed (#94, #114).
+- `--adam-moments sh8` keeps the optimizer's memory of the colour detail in 8 bits: 48 bytes less per splat at degree 2 and 88 at degree 3, with the same quality and speed on the benchmark scene. It stays off until it is checked on a large scene at degree 3 (#98).
+
 ## 0.5.11
 
 This version is for Windows. The Mac app stays at 0.5.2 for now.

@@ -18,7 +18,9 @@ Two rules may leave photos out, both off unless asked for:
   untouched. A plain wall changes few bits as the camera pans along it: the movement tells the two apart. A repeat
   does not count as blurred for the run.
 
-:class:`Walk` is the rule, fed one candidate at a time; :func:`engine.survey.video.choose` is it over a whole list."""
+:class:`Walk` is the rule, fed one candidate at a time; :func:`engine.survey.video.choose` is it over a whole list.
+How far the picture moved is measured by :class:`Flat` (the movements added up) or :class:`Seen` (what the next photo
+adds: the part of the view that is new, and the depth seen on the way)."""
 from __future__ import annotations
 
 import math
@@ -32,6 +34,7 @@ from engine.survey.blur import RUN, BlurRule
 
 STEP = 1.0 + 1e-6  # A part of the window above this is outside it.
 STILL = 0.1  # A repeat moved less than this part of a step from the last photo: 1% of a flat picture.
+PARALLAX = 2.0  # A view with depth is worth this much more than one that only slid sideways.
 
 
 def frame_hash(small: np.ndarray) -> int:
@@ -212,3 +215,87 @@ class Flat:
             self._to += 1
             self._sum += self.moves[self._to]
         return self._sum
+
+
+def new_part(affine: np.ndarray) -> float:
+    """How much of the view is new once the frame is carried by ``affine`` (2 × 3, of the unit square): the larger of
+    the part of the moved frame outside the old one and the part of the old one it no longer covers. Moving back from
+    a scene loses nothing of the old view, but shows new things: the second counts that."""
+    corners = np.array([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]])
+    moved = corners @ np.asarray(affine, np.float64)[:, :2].T + np.asarray(affine, np.float64)[:, 2]
+    area = abs(_area(moved))
+    if not area > 1e-9:
+        return 1.0
+    shared = abs(_area(_clipped(moved)))
+    return min(1.0, max(1.0 - shared / area, 1.0 - shared))
+
+
+def _area(polygon: np.ndarray) -> float:
+    if len(polygon) < 3:
+        return 0.0
+    x, y = polygon[:, 0], polygon[:, 1]
+    return 0.5 * float(np.dot(x, np.roll(y, -1)) - np.dot(y, np.roll(x, -1)))
+
+
+def _clipped(polygon: np.ndarray) -> np.ndarray:
+    """The part of a polygon inside the unit square (Sutherland and Hodgman), in doubles: OpenCV's
+    ``intersectConvexConvex`` goes wrong when an edge nearly lies on one of the square's, which is the usual case here."""
+    points = [tuple(p) for p in polygon]
+    for axis, side in ((0, 0.0), (0, 1.0), (1, 0.0), (1, 1.0)):
+        def inside(p, axis=axis, side=side):
+            return p[axis] >= side if side == 0.0 else p[axis] <= side
+        out = []
+        for k, here in enumerate(points):
+            before = points[k - 1]
+            if inside(here) != inside(before):
+                t = (side - before[axis]) / (here[axis] - before[axis])
+                out.append(tuple(before[i] + t * (here[i] - before[i]) for i in range(2)))
+            if inside(here):
+                out.append(here)
+        points = out
+        if not points:
+            break
+    return np.array(points, np.float64).reshape(-1, 2)
+
+
+def compose(since: np.ndarray, step: np.ndarray) -> np.ndarray:
+    """``step`` after ``since``; both 2 × 3 affines of the unit square."""
+    return step[:, :2] @ since + np.array([0.0, 0.0, 1.0]) * step[:, 2:]
+
+
+class Seen:
+    """How much the next photo adds, from one candidate to a later one: the affines of the steps between them composed
+    (a wobble that comes back composes to nothing) and the new part of the view measured on that, plus ``PARALLAX``
+    times the depth seen on each step (it does not compose: it is evidence gained on the way). ``steps[k]``: (affine,
+    parallax) into the k-th from the one before; an affine of None, too little in common to tell, is infinitely far."""
+
+    def __init__(self, steps: list[tuple] | None = None) -> None:
+        self.steps = list(steps or [])
+        self._from, self._to = -1, -1
+        self._since, self._depth, self._lost = np.eye(3)[:2], 0.0, False
+        self._known: dict[tuple[int, int], float] = {}  # A plan walks the same steps many times.
+
+    def add(self, step: tuple) -> None:
+        self.steps.append(step)
+
+    def far(self, a: int, b: int) -> float:
+        if (a, b) in self._known:
+            return self._known[a, b]
+        self._known[a, b] = out = self._far(a, b)
+        return out
+
+    def _far(self, a: int, b: int) -> float:
+        if self._from != a or self._to > b:
+            self._from, self._to = a, a
+            self._since, self._depth, self._lost = np.eye(3)[:2], 0.0, False
+        while self._to < b:
+            self._to += 1
+            affine, parallax = self.steps[self._to]
+            if affine is None:
+                self._lost = True
+            else:
+                self._since = compose(self._since, affine)
+                self._depth += PARALLAX * parallax
+        if self._lost:
+            return math.inf
+        return (new_part(self._since) if self._to > a else 0.0) + self._depth

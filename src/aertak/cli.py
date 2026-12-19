@@ -10,7 +10,8 @@ from pathlib import Path
 from aertak import APP_NAME
 from aertak.client import Client, ServiceError
 from aertak.projects import MODEL
-from engine.survey.video import AUTO, STUDIO_BLUR, STUDIO_REPEAT
+from engine.survey.colour import CHOICES
+from engine.survey.video import AUTO, SPACINGS, STUDIO_BLUR, STUDIO_REPEAT
 
 
 def seconds(value: float) -> str:
@@ -50,6 +51,15 @@ def build() -> argparse.ArgumentParser:
     c.add_argument("--video-repeat", type=int, default=0, metavar="BITS",
                    help="leave out photos of video that show what the last one showed: fewer than BITS of 64 differ "
                         f"(default: 0, none; Studio's box, off by default, asks for {STUDIO_REPEAT})")
+    c.add_argument("--video-photos", type=int, default=0, metavar="N",
+                   help="following the camera, about N photos from all the videos together, spaced alike (default: 0, "
+                        "as many as the movement asks for)")
+    c.add_argument("--video-spacing", choices=SPACINGS, default="slide",
+                   help="following the camera, a photo each time the picture slid so far (slide, the default) or as "
+                        "each adds to the view: what is new, and the depth seen (view)")
+    c.add_argument("--video-colour", choices=list(CHOICES), default="", metavar="CURVE",
+                   help="the videos' colour, turned into normal photos: " + ", ".join(CHOICES) + " (default: what the "
+                        "file says: HLG and PQ are said, log curves seldom are)")
     c = command("run", "Process one or more projects.")
     c.add_argument("projects", nargs="+", metavar="project")
     c.add_argument("--preset", default="", help="see 'aertak presets'")
@@ -165,7 +175,8 @@ def act(a: argparse.Namespace) -> int:
                     folders=[str(Path(f).resolve()) for f in a.folders], keep=a.keep,
                     videos=a.videos or None, video_rate=a.video_rate,
                     video_every=a.video_every, video_start=a.video_start, video_end=a.video_end,
-                    video_blur=a.video_blur, video_repeat=a.video_repeat)
+                    video_blur=a.video_blur, video_repeat=a.video_repeat, video_photos=a.video_photos,
+                    video_spacing=a.video_spacing, video_colour=a.video_colour)
         while True:
             p = client.get(f"/projects/{p['id']}")
             chunk = _chunk(p, chunk["id"])

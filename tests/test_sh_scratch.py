@@ -33,7 +33,7 @@ def _types():
                            adam=layout(ADAM_STATE_FLOAT_COUNT * 4),
                            sh_moments=layout(8),
                            projected=layout(28), blend=layout(40),
-                           gaussian_layout=None)
+                           gaussian_layout=None, sh8=False)
 
 
 @pytest.mark.parametrize("degree", [0, 1, 2, 3])

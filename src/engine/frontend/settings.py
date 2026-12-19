@@ -540,10 +540,11 @@ SETTINGS: tuple[Setting, ...] = (
     Setting("adam_moments", "Adam moments", "perf", str, default="bf16",
             about="Precision of the optimizer state. bf16: the same quality with "
                   "0.7-1.7 GiB less memory, and slightly faster.",
-            choices=("fp32", "bf16"),
+            choices=("fp32", "bf16", "sh8"),
             help="storage precision of the Adam moments. 'bf16' (stochastic "
                  "rounding) halves optimizer memory: 56 B/splat at SH0, "
-                 "236 B at SH3."),
+                 "236 B at SH3. 'sh8': bf16, with the SH colour moments in 8 bits "
+                 "(148 B/splat at SH3, 88 less)."),
     Setting("prune_blend_weight", "blend-weight prune floor", "perf", float,
             about="Densify steps remove splats that barely show in any view (under "
                   "this many pixels of blend weight per megapixel): fewer splats, faster.",
