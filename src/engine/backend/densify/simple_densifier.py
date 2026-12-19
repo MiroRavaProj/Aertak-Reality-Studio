@@ -10,10 +10,11 @@ from engine.backend.densify.densifier import Densifier
 
 
 class SimpleDensifier(Densifier):
-    """One wait-free tick: decide, split/clone into the tail, prune, compact in place."""
+    """One wait-free tick: decide, reserve tail slots, split/clone into them, prune, compact in place."""
 
     KERNELS = {
         "decide_actions": ("densify/decide_actions_simple.slang", "decideActionsSimple"),
+        "count_growth": ("densify/split_and_clone.slang", "countSimpleGrowth"),
         "split_and_clone": ("densify/split_and_clone.slang", "splitAndClone"),
         "split_and_clone_sh": ("densify/split_and_clone.slang", "splitAndCloneSH"),
     }
@@ -60,10 +61,12 @@ class SimpleDensifier(Densifier):
                 max_splats=capacity)
             self._snapshot_count(primitive.active_count, r.pre_count)
             self._prepare_dispatch(r.pre_count)
+            tail_offsets = self._reserve_tail_slots(k.count_growth, "count_growth_simple",
+                                                    action=r.actions.storage)
             split_kwargs = dict(
                 gaussians=primitive.values.storage,
                 adam_state=adam.state.storage,
-                num_gaussians_counter=primitive.active_count.storage,
+                tail_offsets=tail_offsets.storage,
                 action=r.actions.storage,
                 pre_count_buf=r.pre_count.storage,
                 max_splats=capacity)
@@ -75,7 +78,6 @@ class SimpleDensifier(Densifier):
             self._dispatch_indirect(
                 k.split_and_clone_sh if self._sh is not None else k.split_and_clone,
                 "split_and_clone", r.dispatch_args, **split_kwargs)
-            self._snapshot_count(primitive.active_count, r.post_count)
             self._build_prune_mask()
             self._compact(carry_eta=carry_eta)
 

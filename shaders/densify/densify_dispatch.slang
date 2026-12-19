@@ -9,6 +9,19 @@ void snapshotCount(
     dst[0] = src[0];
 }
 
+// After the growth scan: total holds the appended slots; it and the counter become pre_count + total.
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void commitGrowth(
+    StructuredBuffer<uint> pre_count_buf,
+    RWStructuredBuffer<uint> total,
+    RWStructuredBuffer<uint> num_gaussians_counter)
+{
+    uint post_count = pre_count_buf[0] + total[0];
+    num_gaussians_counter[0] = post_count;
+    total[0] = post_count;
+}
+
 [shader("compute")]
 [numthreads(1, 1, 1)]
 void prepareDensifyArgs(
