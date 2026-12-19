@@ -73,17 +73,17 @@ def _train(device, scene, seed: int, monkeypatch) -> tuple[float, int, np.ndarra
         app.runtime.artifacts.close_all()
 
 
-SEEDS = (5, 6, 7)
+SEEDS = tuple(range(5, 13))   # Eight: with fewer, the seeds' noise alone could fail the checks (#114).
 _trained: dict[float, tuple[float, float, np.ndarray, float]] = {}
 
 
 def _trained_at(device, scale: float, root, monkeypatch) -> tuple[float, float, np.ndarray, float]:
-    """Mean PSNR and splat count over SEEDS, the median splat position and the extent at one scale."""
+    """Over SEEDS: the mean PSNR, splat count and median splat position (#114), and the extent, at one scale."""
     if scale not in _trained:
         scene = _write_scene(root / f"x{scale}", scale)
         runs = [_train(device, scene, seed, monkeypatch) for seed in SEEDS]
         _trained[scale] = (float(np.mean([r[0] for r in runs])), float(np.mean([r[1] for r in runs])),
-                           np.median(runs[0][2], axis=0), runs[0][3])
+                           np.mean([np.median(r[2], axis=0) for r in runs], axis=0), runs[0][3])
     return _trained[scale]
 
 
@@ -94,13 +94,34 @@ def test_a_scaled_scene_trains_the_same(gpu_device, scale, tmp_path, monkeypatch
     psnr_s, count_s, centre_s, extent_s = _trained_at(gpu_device, scale, tmp_path, monkeypatch)
     assert extent_s == pytest.approx(scale * extent_1, rel=1e-5)
     assert count_1 > 10 * 8_000, "densification should have added splats"
-    # One run's held-out PSNR varies by about 0.15 dB between seeds and its splat count by 0.4 %; over
-    # three seeds the means of two scales agree to well within these bounds when nothing depends on scale.
+    # One run's held-out PSNR varies by about 0.15 dB between seeds and its splat count by 0.4 %. Over three
+    # seeds the means of two scales differed by up to 0.46 dB and 1.2 %, over eight by at most 0.21 dB and 0.5 %.
     # Before #105, at x0.01 the Mip-Splatting compensation underflowed and the count fell by a third.
     assert psnr_s == pytest.approx(psnr_1, abs=0.25), f"PSNR {psnr_1:.3f} at x1, {psnr_s:.3f} at x{scale}"
     assert count_s == pytest.approx(count_1, rel=0.01), f"{count_1:.0f} splats at x1, {count_s:.0f} at x{scale}"
-    # Scaled back, the splats sit where the unscaled training put them.
-    assert np.abs(centre_s / scale - centre_1).max() < 0.01 * extent_1
+    # Scaled back, the splats sit where the unscaled training put them. One run's median moves by about 0.5 % of
+    # the extent between seeds, and float rounding alone sends two scales of one seed that far apart, so the
+    # check takes the mean of every seed's median: over eight seeds at most 0.36 of the limit (#114).
+    assert np.abs(centre_s / scale - centre_1).max() < 0.01 * extent_1, \
+        f"median {centre_1} at x1, {centre_s / scale} at x{scale} scaled back"
+
+
+def test_stereo_seeds_sit_in_the_same_place_at_any_size(tmp_path) -> None:
+    """The scene's cameras are evenly spaced, so two neighbours tie as stereo partners. Float rounding chose
+    one at x1 and the other at x1000, and moved the seed median by 7 % of the extent (#114)."""
+    from engine.data.colmap import load_colmap
+    from engine.data.stereo import seed_from_stereo
+
+    seeds = {}
+    for scale in (1.0, 1000.0):
+        dataset = load_colmap(str(_write_scene(tmp_path / f"x{scale}", scale)))
+        before = len(dataset.initial_points["means"])
+        train = [i for i in range(len(dataset.images)) if i % 4 != 0]   # --eval-holdout-stride 4
+        assert seed_from_stereo(dataset, train) > 1_000
+        seeds[scale] = (dataset.initial_points["means"][before:] / scale, dataset.scene_extent / scale)
+    (seeds_1, extent), (seeds_s, _) = seeds[1.0], seeds[1000.0]
+    assert len(seeds_s) == pytest.approx(len(seeds_1), rel=0.01)
+    assert np.abs(np.median(seeds_s, axis=0) - np.median(seeds_1, axis=0)).max() < 0.01 * extent
 
 
 def test_near_lengths_follow_the_scene_extent() -> None:

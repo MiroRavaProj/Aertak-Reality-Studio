@@ -14,6 +14,13 @@ Each release's section here is the top of its release page on GitHub.
 **Fixed**
 - A COLMAP model in binary form with OPENCV or fisheye cameras was read wrong from the first such camera on. Scenes with SIMPLE_RADIAL, RADIAL, OPENCV and FULL_OPENCV cameras now load, text or binary, and train through their lens (#54).
 
+## 0.5.14
+
+This version is for Windows. The Mac app stays at 0.5.2 for now.
+
+**Fixed**
+- The extra starting points from stereo now come out the same whatever the model's size. Cameras spaced exactly evenly made two neighbours equally good stereo partners, and rounding chose between them, so the same photos could start from a different set of points at another size. Now the first of the two is always taken. On the benchmark scenes the points are the same as before (#114).
+
 ## 0.5.13
 
 This version is for Windows. The Mac app stays at 0.5.2 for now.
