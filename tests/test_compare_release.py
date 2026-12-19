@@ -50,6 +50,9 @@ def test_repeats_report_any_difference_but_time() -> None:
     assert cr.repeats(same) == ["- charlie, seed 0, afterafte: identical"]
     differ = [_run("after", 0), _run("after", 0, psnr=23.83)]
     assert "DIFFERENT: psnr 23.82 vs 23.83" in cr.repeats(differ)[0]
+    # A commit in the checkout during the benchmark does not hide the repeat.
+    assert cr.repeats([_run("after", 0), _run("after", 0, commit="later0000")]) == [
+        "- charlie, seed 0, later0000: identical"]
 
 
 def test_repeats_compare_the_trained_models(tmp_path) -> None:

@@ -557,12 +557,16 @@ def verdict(before: list[dict], after: list[dict]) -> list[str]:
 
 
 def repeats(records: list[dict]) -> list[str]:
-    """Differences between runs of the same commit, dataset and seed, other than times."""
+    """Differences between runs of the same side, dataset and seed, other than times.
+
+    By side, not by commit: a commit made during the benchmark (a checkout folder) must not hide a repeat.
+    """
     groups: dict[tuple, list[dict]] = {}
     for r in records:
-        groups.setdefault((r["commit"], r["dataset"], r["seed"]), []).append(r)
+        groups.setdefault((r["side"], r["dataset"], r["seed"]), []).append(r)
     found = []
-    for (commit, dataset, seed), runs in sorted(groups.items()):
+    for (_, dataset, seed), runs in sorted(groups.items()):
+        commit = runs[-1]["commit"]
         for other in runs[1:]:
             differ = [f"{k} {_short(runs[0].get(k))} vs {_short(other.get(k))}"
                       for k in REPEATED if runs[0].get(k) != other.get(k)]
@@ -633,7 +637,7 @@ def write_results(out: Path, records: list[dict], sides: dict[str, str], version
         lines.append("")
     shared = [r for r in records if r["shared"]]
     lines += ["## Repeatability", "",
-              "The same commit and seed run again; everything but the times should be identical.", ""]
+              "The same side and seed run again; everything but the times should be identical.", ""]
     lines += repeats(records) or ["(no repeated runs)"]
     lines.append("")
     complete = bool(datasets) and all(d in failures for d in datasets)
