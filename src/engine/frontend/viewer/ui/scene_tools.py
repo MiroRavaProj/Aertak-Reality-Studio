@@ -1284,6 +1284,13 @@ class SceneToolsUI:
             lo, hi = float(np.percentile(vals, 5)), float(np.percentile(vals, 95))
             imgui.text_disabled(f"{n_q} photos: median {np.median(vals):.1f} dB "
                                 f"(range {vals.min():.1f}-{vals.max():.1f}). Weakest:")
+            cc = ws.photo_quality_cc
+            if cc:
+                imgui.text_disabled(f"With each photo's colour taken out: median "
+                                    f"{np.median(list(cc.values())):.1f} dB")
+                if imgui.is_item_hovered():
+                    imgui.set_tooltip("The render's colours fitted to each photo before scoring, so a photo "
+                                      "taken darker or warmer than the others does not count as error.")
             names = {h_.name: h_ for h_ in self._all_photo_hits()}
             for name, db in sorted(ws.photo_quality.items(), key=lambda kv: kv[1])[:8]:
                 p, line_h = imgui.get_cursor_screen_pos(), imgui.get_text_line_height()
@@ -1291,7 +1298,8 @@ class SceneToolsUI:
                     imgui.ImVec2(p.x + 5 * st.scale, p.y + line_h * 0.5), 4 * st.scale,
                     self._u32(*quality_color(db, lo, hi), 1.0))
                 imgui.set_cursor_pos_x(imgui.get_cursor_pos_x() + 14 * st.scale)
-                if imgui.selectable(f"{db:5.1f} dB  {name}##q{name}", False)[0] and name in names:
+                both = f"{db:5.1f} / {cc[name]:5.1f} dB" if name in cc else f"{db:5.1f} dB"
+                if imgui.selectable(f"{both}  {name}##q{name}", False)[0] and name in names:
                     ws.show_photo(names[name])
             imgui.text_disabled("Cameras on the minimap are coloured by score.")
 

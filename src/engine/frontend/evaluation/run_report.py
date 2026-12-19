@@ -14,7 +14,8 @@ import numpy as np
 from PIL import Image
 
 from engine.backend.memory.budget import allocated_bytes
-from engine.common.metrics import detail_kept, gmsd, psnr as psnr_image, ssim as ssim_image
+from engine.common.metrics import (colour_corrected, detail_kept, gmsd, isp_corrected_halves,
+                                   psnr as psnr_image, ssim as ssim_image)
 from engine.frontend.run_control import Checkpoint, uninterrupted
 
 if TYPE_CHECKING:
@@ -22,7 +23,7 @@ if TYPE_CHECKING:
 
     from engine.backend.render.pipeline import TrainingPipeline
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 # Render-timing samples: enough to average out a hitch, negligible on a 3k-iteration run.
 DEFAULT_FPS_FRAMES = 60
@@ -189,7 +190,10 @@ def evaluate_test_views(
         pipeline.render(entry.camera)
         image = pipeline.read_output_image()
         rendered = np.clip(image[..., :3], 0.0, 1.0)
-        target = targets_srgb[cam_i][..., :3]
+        full = targets_srgb[cam_i]
+        target = full[..., :3]
+        # Sky and ignored pixels (alpha below 1) carry no colour of the model.
+        mask = full[..., 3] > 0.75 if full.shape[-1] == 4 else None
 
         record = {
             "cam_idx": int(cam_i),
@@ -205,6 +209,7 @@ def evaluate_test_views(
         # Same float render as PSNR/SSIM, so all three metrics describe one image.
         record["lpips"] = (perceptual.lpips(rendered, target)
                                 if lpips_ready else None)
+        record.update(_corrected_scores(rendered, target, mask, lpips_ready))
         if render_dir is not None:
             name = f"cam_{cam_i:04d}.png"
             Image.fromarray((rendered * 255.0 + 0.5).astype(np.uint8),
@@ -233,6 +238,10 @@ def evaluate_test_views(
         "psnr_srgb_std_views": _std("psnr_srgb"),
         "ssim_srgb_std_views": _std("ssim_srgb"),
         "lpips_std_views": _std("lpips"),
+        # The same scores with each photo's own colour taken out (#73): raw stays the reference.
+        **{key: _mean(key) for key in CORRECTED_KEYS},
+        "psnr_cc_std_views": _std("psnr_cc"),
+        "n_cc_identity_channels": int(sum(r.get("cc_identity_channels", 0) for r in per_view)),
         "overdraw": {key: _mean(key) for key in
                      ("walk_mean", "walk_p99", "tile_pairs", "early_out_fraction")},
         "n_test_views": len(per_view),
@@ -244,6 +253,38 @@ def evaluate_test_views(
         from engine.common import perceptual
         summary["lpips_backend"] = perceptual.availability()
     return per_view, summary
+
+
+CORRECTED_KEYS = ("psnr_cc", "ssim_cc", "gmsd_cc", "detail_kept_cc", "lpips_cc",
+                  "psnr_isp", "ssim_isp", "gmsd_isp", "detail_kept_isp")
+
+
+def _corrected_scores(rendered: np.ndarray, target: np.ndarray, mask: np.ndarray | None,
+                      with_lpips: bool) -> dict:
+    """Held-out scores that measure the model, not the photo's exposure and white balance (#73).
+
+    ``cc``: each channel replaced by the quadratic of the render's three channels that best fits the photo
+    (Mip-NeRF 360). ``isp``: Aertak's own per-photo ISP fitted on the left half, scored on the right half
+    (NeRF in the Wild), so the fit cannot explain the pixels it scores."""
+    corrected, identity = colour_corrected(rendered, target, mask)
+    right, photo_right, params = isp_corrected_halves(rendered, target)
+    out = {
+        "psnr_cc": psnr_image(corrected, target),
+        "ssim_cc": ssim_image(corrected, target),
+        "gmsd_cc": gmsd(corrected, target),
+        "detail_kept_cc": detail_kept(corrected, target),
+        "cc_identity_channels": identity,
+        "psnr_isp": psnr_image(right, photo_right),
+        "ssim_isp": ssim_image(right, photo_right),
+        "gmsd_isp": gmsd(right, photo_right),
+        "detail_kept_isp": detail_kept(right, photo_right),
+        "isp_exposure_stops": float(params[0]),
+        "lpips_cc": None,
+    }
+    if with_lpips:
+        from engine.common import perceptual
+        out["lpips_cc"] = perceptual.lpips(corrected, target)
+    return out
 
 
 def measure_render_fps(pipeline: "TrainingPipeline", scene,

@@ -931,12 +931,14 @@ class TrainingApplication:
             if quality.get("detail_kept") is not None:
                 print(f"[quality] held-out PSNR {psnr:.2f} dB, SSIM {quality['ssim_srgb']:.4f}, "
                       f"detail kept {100 * quality['detail_kept']:.0f}%, GMSD {quality['gmsd']:.4f} "
-                      f"(lower = edges closer to the photos)", flush=True)
+                      f"(lower = edges closer to the photos); with each photo's colour taken out "
+                      f"{quality['psnr_cc']:.2f} dB, SSIM {quality['ssim_cc']:.4f} (cc), "
+                      f"{quality['psnr_isp']:.2f} dB (isp, other half)", flush=True)
         else:
             psnr, count = eval_test_psnr_srgb(
                 self._pipeline, sceneContext.colmapScene,
                 sceneContext.test_indices, self._targets.srgb,
-                checkpoint=self._training_runtime.viewer.checkpoint)
+                checkpoint=self._training_runtime.viewer.checkpoint, corrected=quality)
 
         self._training_runtime.viewer.checkpoint()
         active_s = max(0.0, result.wall_time_seconds - result.observation_seconds)
@@ -946,6 +948,9 @@ class TrainingApplication:
         if self.args.final_test_psnr:
             (self.paths.root / "test_psnr.json").write_text(json.dumps({
                 "psnr_srgb": psnr,
+                # The same renders with each photo's colour taken out (#73).
+                "cc": {"psnr": quality.get("psnr_cc"), "ssim": quality.get("ssim_cc"),
+                       "psnr_isp": quality.get("psnr_isp"), "ssim_isp": quality.get("ssim_isp")},
                 "detail_kept": quality.get("detail_kept"),
                 "gmsd": quality.get("gmsd"),
                 "n_gaussians": count,
@@ -995,6 +1000,7 @@ class TrainingApplication:
             fps = render.get("fps")
             print(f"[run-report] {len(per_view)} held-out views  "
                   f"psnr={psnr:.3f} dB  ssim={quality.get('ssim_srgb') or 0.0:.4f}  "
+                  f"cc={quality.get('psnr_cc') or 0.0:.3f} dB  "
                   f"active={active_s:.1f}s (wall {result.wall_time_seconds:.1f}s, "
                   f"observation {result.observation_seconds:.1f}s)  "
                   f"n_g={count}"

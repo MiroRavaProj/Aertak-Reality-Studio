@@ -141,6 +141,8 @@ class Workspace:
         self.overlay_split = 0.5
         self.overlay_mode = "swipe"
         self.photo_quality: dict[str, float] = {}
+        # The same score with each photo's own colour taken out: what exposure cannot move.
+        self.photo_quality_cc: dict[str, float] = {}
         # Where each photo was taken, drawn in the 3D view: their places on screen, (N, 3) x, y, reach.
         self.show_photos = True
         self.photo_spots: np.ndarray | None = None
@@ -536,6 +538,7 @@ class Workspace:
         self.hover = None
         self.inspect_point, self.inspect_hits, self.overlay = None, [], None
         self.photo_quality = {}
+        self.photo_quality_cc = {}
         self.model_path = ""
         self._points = None
         self._points_dirty = True

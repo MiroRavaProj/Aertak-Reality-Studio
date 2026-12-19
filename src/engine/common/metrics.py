@@ -98,3 +98,134 @@ def gmsd(rendered: np.ndarray, target: np.ndarray, c: float = 0.0026) -> float:
     gr, gt = _luma_gradient(rendered) / 4.0, _luma_gradient(target) / 4.0
     similarity = (2 * gr * gt + c) / (gr * gr + gt * gt + c)
     return float(similarity.std())
+
+
+# ---------------------------------------------------------------- held-out scores corrected for appearance (#73)
+
+_LIVE = 1.0 / 255.0
+_LEAST_LIVE = 1000
+
+
+def _quadratic(x: np.ndarray) -> np.ndarray:
+    u, v, w = x.T
+    return np.stack([u * u, u * v, u * w, v * v, v * w, w * w, u, v, w, np.ones_like(u)], 1)
+
+
+def colour_corrected(rendered: np.ndarray, target: np.ndarray, mask: np.ndarray | None = None,
+                     chunk: int = 1 << 20) -> tuple[np.ndarray, int]:
+    """The render with each channel replaced by the quadratic of all three channels that best matches the
+    photo: the colour-corrected metrics of Mip-NeRF 360 (Barron et al. 2022, arXiv 2111.12077). Clipped
+    pixels (within 1/255 of 0 or 1 in the photo or the render) and pixels outside ``mask`` do not take part.
+
+    Returns the corrected render and how many channels kept the raw render (too few live pixels, or a
+    singular fit). The sums are float64 over chunks, so a large photo never builds its whole basis."""
+    x = rendered.reshape(-1, 3)
+    y = target.reshape(-1, 3)
+    keep = None if mask is None else mask.reshape(-1).astype(bool)
+    gram = np.zeros((3, 10, 10))
+    rhs = np.zeros((3, 10))
+    count = np.zeros(3, np.int64)
+    for start in range(0, len(x), chunk):
+        xs = x[start:start + chunk].astype(np.float64)
+        ys = y[start:start + chunk].astype(np.float64)
+        basis = _quadratic(xs - 0.5)
+        for c in range(3):
+            live = (ys[:, c] > _LIVE) & (ys[:, c] < 1 - _LIVE) & (xs[:, c] > _LIVE) & (xs[:, c] < 1 - _LIVE)
+            if keep is not None:
+                live &= keep[start:start + chunk]
+            b = basis[live]
+            gram[c] += b.T @ b
+            rhs[c] += b.T @ ys[live, c]
+            count[c] += int(live.sum())
+    coef: list[np.ndarray | None] = []
+    for c in range(3):
+        if count[c] < _LEAST_LIVE:
+            coef.append(None)
+            continue
+        try:
+            solved = np.linalg.solve(gram[c] + 1e-9 * np.eye(10), rhs[c])
+        except np.linalg.LinAlgError:
+            solved = None
+        coef.append(solved if solved is not None and np.all(np.isfinite(solved)) else None)
+    out = np.empty(x.shape, np.float32)
+    for start in range(0, len(x), chunk):
+        xs = x[start:start + chunk].astype(np.float64)
+        basis = _quadratic(xs - 0.5)
+        for c in range(3):
+            out[start:start + chunk, c] = xs[:, c] if coef[c] is None else basis @ coef[c]
+    identity = sum(1 for k in coef if k is None)
+    return np.clip(out, 0.0, 1.0).reshape(rendered.shape), identity
+
+
+def _box_down(image: np.ndarray, factor: int) -> np.ndarray:
+    h, w = (image.shape[0] // factor) * factor, (image.shape[1] // factor) * factor
+    if factor <= 1 or h == 0 or w == 0:
+        return np.asarray(image, np.float64)
+    view = np.asarray(image[:h, :w], np.float64).reshape(h // factor, factor, w // factor, factor, -1)
+    return view.mean(axis=(1, 3))
+
+
+def isp_fit(rendered: np.ndarray, target: np.ndarray, *, model: str = "chroma", factor: int = 4,
+            iterations: int = 20, most_pixels: int = 20_000, prior: float = 1e-6) -> np.ndarray:
+    """The per-photo ISP parameters (``engine.common.isp``) that best map the render onto the photo:
+    damped Gauss-Newton on the parameters with numerical Jacobians, on a box-downsampled copy. It can
+    change exposure, colour and tone, never content. A weak pull to zero (``prior`` per parameter, against
+    the mean squared pixel error) keeps parameters the picture cannot tell apart, as the chroma of a grey
+    photo, from wandering."""
+    from engine.common import isp
+
+    x = _box_down(rendered[..., :3], factor).reshape(-1, 3)
+    y = _box_down(target[..., :3], factor).reshape(-1, 3)
+    live = np.all((y > _LIVE) & (y < 1 - _LIVE), axis=1)
+    x, y = x[live], y[live]
+    if len(x) > most_pixels:
+        pick = np.linspace(0, len(x) - 1, most_pixels).astype(np.int64)
+        x, y = x[pick], y[pick]
+    params = np.zeros(isp.PARAMS)
+    free = np.arange(isp.PARAMS) if model == isp.CHROMA_MODEL else np.array([0, 1, 2, 9, 10, 11])
+    if len(x) < 100:
+        return params
+
+    weight = np.sqrt(prior * x.size)
+
+    def residual(p: np.ndarray) -> np.ndarray:
+        return np.concatenate(((isp.apply_isp(x, p, model) - y).ravel(), weight * p[free]))
+
+    r = residual(params)
+    cost = float(r @ r)
+    damping = 1e-3
+    step = 1e-6
+    for _ in range(iterations):
+        jac = np.empty((len(r), len(free)))
+        for k, i in enumerate(free):
+            d = np.zeros(isp.PARAMS)
+            d[i] = step
+            jac[:, k] = (residual(params + d) - r) / step
+        jtj, jtr = jac.T @ jac, jac.T @ r
+        while True:
+            delta = np.linalg.solve(jtj + damping * (np.diag(np.diag(jtj)) + 1e-9 * np.eye(len(free))), -jtr)
+            trial = params.copy()
+            trial[free] += delta
+            tr = residual(trial)
+            trial_cost = float(tr @ tr)
+            if np.isfinite(trial_cost) and trial_cost < cost:
+                params, r, cost = trial, tr, trial_cost
+                damping = max(damping / 3, 1e-7)
+                break
+            damping *= 4
+            if damping > 1e6:
+                return params
+    return params
+
+
+def isp_corrected_halves(rendered: np.ndarray, target: np.ndarray, *, model: str = "chroma"
+                         ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """The NeRF-in-the-Wild protocol (Martin-Brualla et al. 2021, arXiv 2008.02268) with Aertak's own ISP:
+    fitted on the left half of the photo, applied to the right half. Returns the corrected right half of
+    the render, the right half of the photo and the parameters."""
+    from engine.common import isp
+
+    half = rendered.shape[1] // 2
+    params = isp_fit(rendered[:, :half], target[:, :half], model=model)
+    right = np.clip(isp.apply_isp(rendered[:, half:, :3], params, model), 0.0, 1.0).astype(np.float32)
+    return right, np.asarray(target[:, half:, :3], np.float32), params

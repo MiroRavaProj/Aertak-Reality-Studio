@@ -12,7 +12,7 @@ import numpy as np
 from PIL import Image
 
 from engine.common.color import srgb_to_linear
-from engine.common.metrics import psnr as psnr_image, ssim as ssim_image
+from engine.common.metrics import colour_corrected, psnr as psnr_image, ssim as ssim_image
 from engine.frontend.run_control import Checkpoint, uninterrupted
 
 if TYPE_CHECKING:
@@ -38,17 +38,27 @@ def render_all_cameras(pipeline: "TrainingPipeline", scene, iter_idx: int,
 def eval_test_psnr_srgb(pipeline: "TrainingPipeline", scene,
                         test_indices: Sequence[int],
                         targets_srgb: Sequence[np.ndarray], *,
-                        checkpoint: Checkpoint = uninterrupted) -> tuple[float, int]:
+                        checkpoint: Checkpoint = uninterrupted,
+                        corrected: dict | None = None) -> tuple[float, int]:
+    """Mean held-out PSNR and the splat count. With ``corrected``, also fills it with the mean colour-corrected
+    PSNR (``psnr_cc``) of the same renders (#73)."""
     checkpoint()
     pipeline.runtime.wait_for_idle()
     n_g = pipeline.primitives.count()
     frames = []
+    cc_frames = []
     for cam_i in test_indices:
         checkpoint()
         pipeline.render(scene.images[cam_i].camera)
         r = np.clip(pipeline.read_output_image()[..., :3], 0.0, 1.0)
-        frames.append(psnr_image(r, targets_srgb[cam_i][..., :3]))
+        target = targets_srgb[cam_i]
+        frames.append(psnr_image(r, target[..., :3]))
+        if corrected is not None:
+            mask = target[..., 3] > 0.75 if target.shape[-1] == 4 else None
+            cc_frames.append(psnr_image(colour_corrected(r, target[..., :3], mask)[0], target[..., :3]))
     checkpoint()
+    if corrected is not None:
+        corrected["psnr_cc"] = float(np.mean(cc_frames)) if cc_frames else None
     return (float(np.mean(frames)) if frames else 0.0), n_g
 
 
