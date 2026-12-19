@@ -116,6 +116,13 @@ EXPECTED_DEFAULTS = {
     "colour_range": False,
     "colour_range_weight": 4e-3,
     "colour_grad_stats": "",
+    # The view-relative size limit (#71) is off until a benchmark chooses its defaults.
+    "max_view_size": 0.0,
+    "view_size_penalty": 1.0,
+    "view_size_clip": 1.5,
+    "view_size_hinge": "decoupled",
+    "view_size_clip_opacity": False,
+    "view_size_stats": False,
     "ppisp": True,
     "sample_mode": "sadgs",
     "run_name": None,

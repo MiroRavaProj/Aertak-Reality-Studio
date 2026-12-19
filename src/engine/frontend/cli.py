@@ -17,6 +17,8 @@ from engine.config.config import (
     RegularizationConfig,
     StbnConfig,
     StructureConfig,
+    ViewSizeConfig,
+    VIEW_SIZE_HINGES,
 )
 from engine.frontend.settings import PRESET, SETTINGS_MAP, preset_values
 
@@ -143,6 +145,22 @@ def build_parser() -> argparse.ArgumentParser:
     _shared(parser, "anisotropy_reg")
     _shared(parser, "export_cleanup")
     _shared(parser, "max_anisotropy")
+    _shared(parser, "max_view_size")
+    _shared(parser, "view_size_penalty")
+    _shared(parser, "view_size_clip")
+    parser.add_argument("--view-size-hinge", default=ViewSizeConfig.hinge, choices=list(VIEW_SIZE_HINGES),
+                        help="how the --max-view-size hinge acts: 'decoupled' on the log-scales after the "
+                             "Adam update (the moments keep the photo loss alone), 'coupled' added to the "
+                             "gradient, scaled by Adam's denominator.")
+    parser.add_argument("--view-size-clip-opacity", default=ViewSizeConfig.clip_opacity,
+                        action=argparse.BooleanOptionalAction,
+                        help="a splat the view-size clip shrinks by f also gets 3 ln f more logit opacity, "
+                             "up to max(logit, 5), so it can still be split.")
+    parser.add_argument("--view-size-stats", default=ViewSizeConfig.stats,
+                        action=argparse.BooleanOptionalAction,
+                        help="debug: on every densify tick print the share of splats whose view size is over "
+                             "0.1 / 0.2 / 0.3, by count and by opacity-weighted size, also with "
+                             "--max-view-size 0. Costs a GPU wait and a model read each tick.")
     parser.add_argument("--w-alpha", type=float, default=LossConfig.alpha_weight,
                     help="alpha loss weight; set > 0 for RGBA targets (e.g. 1.0)")
     parser.add_argument("--w-solid", type=float, default=0.1,

@@ -39,6 +39,7 @@ class Densifier(ComputePass):
         "scatter_compact_features": (_COMPACT, "scatterCompactFeatures"),
         "scatter_compact_adam_rest": (_COMPACT, "scatterCompactAdamRestPlanes"),
         "scatter_compact_eta_only": (_COMPACT, "scatterCompactEtaOnly"),
+        "clip_view_size": ("densify/view_size.slang", "clipViewSize"),
     }
 
     def __init__(
@@ -68,7 +69,28 @@ class Densifier(ComputePass):
         self._width = width
         self._height = height
         self._capacity = capacity
+        self._view_clip: tuple[float, float, bool] | None = None
         self.focus_on()
+
+    def view_size_clip(self, config) -> None:
+        """Clip splats over the view-size limit on every tick (a :class:`ViewSizeConfig`; off: no clip)."""
+        factor = config.clip_factor
+        self._view_clip = (float(config.limit), factor, bool(config.clip_opacity)) if factor > 1.0 else None
+
+    def _clip_view_size(self) -> None:
+        """The view-size limit's hard clip, before the split decision (#71)."""
+        if self._view_clip is None:
+            return
+        limit, factor, raise_opacity = self._view_clip
+        self._dispatch(self._k.clip_view_size, "clip_view_size",
+            thread_count=[self._capacity, 1, 1],
+            gaussians=self._primitive.values.storage,
+            num_gaussians_counter=self._primitive.active_count.storage,
+            view_distance_window=self._resources.view_distance_window.storage,
+            limit=limit,
+            max_factor=factor,
+            raise_opacity=int(raise_opacity),
+            max_splats=self._capacity)
 
     def focus_on(self, center=(0.0, 0.0, 0.0), half=(EVERYWHERE,) * 3, yaw_deg: float = 0.0) -> None:
         """Only let splats in this box, turned about z, split or clone. The others still train."""

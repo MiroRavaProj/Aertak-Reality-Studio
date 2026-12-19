@@ -16,6 +16,7 @@ from engine.config.config import (
     ScheduleConfig,
     ShaderSpecialization,
     StbnConfig,
+    ViewSizeConfig,
 )
 from engine.config.config_types import DensificationMode, LearningRateRecipe, SplatKernel
 
@@ -527,6 +528,25 @@ SETTINGS: tuple[Setting, ...] = (
                   "pulls it back.",
             help="axis ratio (longest / shortest scale) allowed before --anisotropy-reg applies.",
             minimum=1.5, maximum=100.0, speed=0.1, fmt="%.1f"),
+    Setting("max_view_size", "max view size", "densify", float, default=ViewSizeConfig.limit,
+            about="Keeps splats from looking huge to the cameras that see them: no more blobs hanging "
+                  "in front of low or oblique photos. 0.3 = a third of a typical frame; 0 = off.",
+            help="largest tan(theta/2) a splat's 1/255 sphere may span from the nearest camera that "
+                 "renders it (0.3 ~ 33 degrees, 0.1 ~ 11 degrees). Over it, a soft hinge shrinks the "
+                 "log-scales every step (--view-size-penalty) and a densify tick clips them "
+                 "(--view-size-clip). No image size or field of view in it. 0 = off.",
+            minimum=0.0, maximum=1.0, speed=0.005, fmt="%.3f", note="0 = off"),
+    Setting("view_size_penalty", "view size penalty", "densify", float,
+            default=ViewSizeConfig.penalty,
+            about="How hard the max view size pulls oversize splats back each step.",
+            help="the view-size hinge in scale learning-rate steps per octave over --max-view-size: "
+                 "l_a -= lr_scale * P * log2(r / limit) * exp(2 (l_a - l_max)). 0 = no hinge.",
+            minimum=0.0, maximum=20.0, speed=0.05, fmt="%.2f", note="0 = no hinge"),
+    Setting("view_size_clip", "view size clip", "densify", float, default=ViewSizeConfig.clip,
+            about="The most a densify step shrinks a splat that is still over the max view size.",
+            help="on densify ticks a splat over --max-view-size shrinks by f = min(r / limit, this) on "
+                 "every axis, before the split decision. 1 = no clip.",
+            minimum=1.0, maximum=4.0, speed=0.01, fmt="%.2f", note="1 = no clip"),
     Setting("prune_blend_from", "blend-weight prune from iter", "perf", int,
             about="Iteration where that pruning starts; 0 = one pass at the last densify "
                   "step (12% faster, same quality). From 1000: 27% faster, -0.04 dB.",

@@ -615,13 +615,14 @@ class TrainingApplication:
         streamed_bytes = (len(scene.train_indices) * scene.width * scene.height * 4
                           if self.device.info.type == spy.DeviceType.metal else 0)
         ppisp_view_count = len(scene.train_indices) if self._config.ppisp else 0
+        view_size = self._config.view_size.tracked
 
         def cost(capacity: int) -> int:
             shape = {"max_splats": capacity, "width": scene.width,
                      "height": scene.height, "sh_degree": args.sh_degree}
             total = estimate_pipeline_bytes(
                 module, structure_aware=structure, max_sort_pairs=args.max_sort_pairs,
-                ppisp_view_count=ppisp_view_count, **shape)
+                ppisp_view_count=ppisp_view_count, view_size=view_size, **shape)
             if not args.no_viewer:
                 total += estimate_pipeline_bytes(module, viewer_only=True, **shape)
             return total + (streamed_bytes if self._stream_targets else resident_bytes)
@@ -631,7 +632,7 @@ class TrainingApplication:
                      "height": scene.height, "sh_degree": args.sh_degree}
             found = estimate_pipeline_largest_buffer(
                 module, structure_aware=structure, max_sort_pairs=args.max_sort_pairs,
-                ppisp_view_count=ppisp_view_count, **shape)
+                ppisp_view_count=ppisp_view_count, view_size=view_size, **shape)
             if not args.no_viewer:
                 found = max(found, estimate_pipeline_largest_buffer(module, viewer_only=True, **shape),
                             key=lambda item: item[1])

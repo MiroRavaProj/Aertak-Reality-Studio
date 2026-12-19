@@ -44,6 +44,7 @@ from engine.config.config import (
     RasterConfig,
     RegularizationConfig,
     StbnConfig,
+    ViewSizeConfig,
 )
 from engine.config.config_types import DensificationMode
 from engine.data.dataset import Camera
@@ -66,33 +67,35 @@ def default_sort_pairs(max_splats: int, viewer_only: bool = False) -> int:
 
 
 def _pipeline_sizes(max_splats: int, width: int, height: int, sh_degree: int, structure_aware: bool,
-                    viewer_only: bool, max_sort_pairs: int | None, ppisp_view_count: int) -> dict:
+                    viewer_only: bool, max_sort_pairs: int | None, ppisp_view_count: int,
+                    view_size: bool = False) -> dict:
     sizes = {"max_splats": max_splats, "width": width, "height": height,
              "max_sort_pairs": max_sort_pairs or default_sort_pairs(max_splats, viewer_only),
              "sh_rest_floats": sh_rest_coeffs(sh_degree) * 3}
     if not viewer_only:
         sizes["structure_aware"] = structure_aware
         sizes["ppisp_view_count"] = ppisp_view_count
+        sizes["view_size"] = view_size
     return sizes
 
 
 def estimate_pipeline_bytes(module: spy.Module, *, max_splats: int, width: int,
                             height: int, sh_degree: int, structure_aware: bool = False,
                             viewer_only: bool = False, max_sort_pairs: int | None = None,
-                            ppisp_view_count: int = 0) -> int:
+                            ppisp_view_count: int = 0, view_size: bool = False) -> int:
     """Base GPU bytes a pipeline of this shape allocates (no GPU work)."""
     sizes = _pipeline_sizes(max_splats, width, height, sh_degree, structure_aware, viewer_only,
-                            max_sort_pairs, ppisp_view_count)
+                            max_sort_pairs, ppisp_view_count, view_size)
     return buffers.estimate_allocation_bytes(module, viewer_only=viewer_only, **sizes)
 
 
 def estimate_pipeline_largest_buffer(module: spy.Module, *, max_splats: int, width: int,
                                      height: int, sh_degree: int, structure_aware: bool = False,
                                      viewer_only: bool = False, max_sort_pairs: int | None = None,
-                                     ppisp_view_count: int = 0) -> tuple[str, int]:
+                                     ppisp_view_count: int = 0, view_size: bool = False) -> tuple[str, int]:
     """The label and bytes of the largest single buffer a pipeline of this shape allocates."""
     sizes = _pipeline_sizes(max_splats, width, height, sh_degree, structure_aware, viewer_only,
-                            max_sort_pairs, ppisp_view_count)
+                            max_sort_pairs, ppisp_view_count, view_size)
     return buffers.estimate_largest_buffer(module, viewer_only=viewer_only, **sizes)
 
 
@@ -123,6 +126,7 @@ class TrainingPipeline:
         densify_mode: DensificationMode = DensificationMode.SIMPLE,
         slang_session: spy.SlangSession | None = None,
         ppisp_views: Sequence[int] = (),
+        view_size_config: ViewSizeConfig | None = None,
     ) -> None:
         self.device = device
         self.slang_session = device.slang_session if slang_session is None else slang_session
@@ -145,6 +149,8 @@ class TrainingPipeline:
         self.raster_config = raster_config
         self.loss_config = loss_config or LossConfig()
         self.regularization_config = regularization_config or RegularizationConfig()
+        # The view-relative size limit (#71); the viewer renders and never tracks it.
+        self.view_size_config = ViewSizeConfig() if viewer_only else (view_size_config or ViewSizeConfig())
         # Debug (--colour-grad-stats): Adam steps whose colour gradients are read back first.
         self.colour_grad_stats_at: frozenset[int] = frozenset()
         self.colour_grad_stats: tuple[int, dict] | None = None
@@ -184,6 +190,7 @@ class TrainingPipeline:
         if not self.viewer_only:
             sizes["structure_aware"] = self._structure_aware
             sizes["ppisp_view_count"] = len(self._ppisp_views)
+            sizes["view_size"] = self.view_size_config.tracked
         return sizes
 
     def _allocate(self) -> buffers.GaussianBuffers:
@@ -229,18 +236,21 @@ class TrainingPipeline:
             image_gradient=b.loss.image_gradient, tracking=b.densification, sh=b.sh,
             scan=self.scan, capacity=capacity, max_sort_pairs=self.max_sort_pairs,
             per_splat=self.use_persplat_backward, per_bucket=self.use_flat_bucket_backward,
-            stbn_compacted=self.stbn_config.backward_compacted)
+            stbn_compacted=self.stbn_config.backward_compacted,
+            track_view_distance=self.view_size_config.tracked)
         self.regularizer = Regularizer(
             commands, kernels, primitive=b.primitive, gradients=b.gradients,
             cluster_visible=visible, config=self.regularization_config, capacity=capacity)
         self.optimizer = AdamOptimizer(
             commands, kernels, primitive=b.primitive, adam=b.adam, gradients=b.gradients,
             sh=b.sh, cluster_visible=visible, capacity=capacity,
-            width=self.width, height=self.height, regularization=self.regularization_config)
+            width=self.width, height=self.height, regularization=self.regularization_config,
+            view_size=self.view_size_config, tracking=b.densification)
         self.densify_stats = DensifyStatistics(
             commands, kernels, primitive=b.primitive, resources=b.densification,
             gradients=b.gradients, cluster_visible=visible, capacity=capacity,
-            width=self.width, height=self.height)
+            width=self.width, height=self.height, track_view_distance=self.view_size_config.tracked)
+        self.densify_stats.reset_view_distances()
         self.mip_filter = MipFilter(self.device, commands, kernels, primitive=b.primitive,
                                     resources=b.mip, capacity=capacity)
         self.opacity_reset = OpacityReset(commands, kernels, primitive=b.primitive,
@@ -257,6 +267,9 @@ class TrainingPipeline:
                 gradients=b.gradients, raster=b.raster, sh=b.sh, scan=self.scan,
                 arena=arena, opacity=self.opacity_reset, width=self.width,
                 height=self.height, capacity=capacity)
+        for densifier in (self.simple_densifier, self.structure_densifier):
+            if densifier is not None:
+                densifier.view_size_clip(self.view_size_config)
         self.morton = MortonReorder(
             commands, kernels, primitive=b.primitive, adam=b.adam, eta=b.eta, sh=b.sh,
             sort=self.sort, scan=self.scan, arena=arena, capacity=capacity)

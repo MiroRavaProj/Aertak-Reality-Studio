@@ -169,6 +169,7 @@ def _dispatch_adam(p, cfg_extra: dict, lr_color: float = 1e-2) -> None:
         num_gaussians_counter=p.buffers.primitive.active_count.storage,
         **p.buffers.gradients.param_kwargs(),
         cluster_visible=p.buffers.raster.cluster_visible.storage,
+        **p.optimizer.view_size_kwargs(),
         cfg=cfg, pixels_per_step=float(p.width * p.height))
     p.runtime.wait_for_idle()
 

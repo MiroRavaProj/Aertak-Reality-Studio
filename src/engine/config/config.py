@@ -96,6 +96,54 @@ class RegularizationConfig:
         return self.colour_range_weight, COLOUR_RANGE_LOW_FACTOR * self.colour_range_weight
 
 
+VIEW_SIZE_HINGES = ("decoupled", "coupled")
+
+
+@dataclass(frozen=True)
+class ViewSizeConfig:
+    """View-relative size limit per splat (#71): how large a splat's 1/255 sphere may look, as tan(theta / 2),
+    from the nearest camera that renders it. A ratio with no length, image size or field of view in it.
+
+    A soft hinge on the log-scales in every Adam step, and a hard clip on densify ticks. ``limit`` 0 = off, and
+    every value at off leaves training bit-identical.
+    """
+    # The largest view size allowed: 0.3 is a sphere spanning about 33 degrees. 0 = off.
+    limit: float = 0.0
+    # Hinge shrink in scale learning-rate steps per octave over the limit. 0 = no hinge.
+    penalty: float = 1.0
+    # The most one densify tick shrinks an oversize splat by (a factor). 1 or less = no clip.
+    clip: float = 1.5
+    # "decoupled": the hinge acts on the log-scales after the Adam update, so the moments describe the photo
+    # loss alone. "coupled": added to the gradient, scaled by Adam's denominator.
+    hinge: str = "decoupled"
+    # A clipped splat's logit opacity rises by 3 ln f, up to max(logit, 5), so it can still be split.
+    clip_opacity: bool = False
+    # Debug: on every densify tick, log the share of splats over 0.1 / 0.2 / 0.3 (with the limit off too).
+    stats: bool = False
+
+    def __post_init__(self) -> None:
+        if self.hinge not in VIEW_SIZE_HINGES:
+            raise ValueError(f"view-size hinge must be one of {VIEW_SIZE_HINGES}, not {self.hinge!r}")
+
+    @property
+    def enabled(self) -> bool:
+        return self.limit > 0.0
+
+    @property
+    def tracked(self) -> bool:
+        """Whether the training keeps each splat's nearest camera distance (one more 8 B per splat)."""
+        return self.enabled or self.stats
+
+    @property
+    def hinge_penalty(self) -> float:
+        return float(self.penalty) if self.enabled and self.penalty > 0.0 else 0.0
+
+    @property
+    def clip_factor(self) -> float:
+        """The clip's largest shrink factor; 1 = no clip."""
+        return float(self.clip) if self.enabled and self.clip > 1.0 else 1.0
+
+
 @dataclass(frozen=True)
 class StbnConfig:
     """Spatiotemporal-blue-noise pixel subsampling policy (off at 1.0).

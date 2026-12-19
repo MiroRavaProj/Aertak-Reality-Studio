@@ -7,6 +7,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from engine.backend.densify.view_size import format_view_size_statistics, pipeline_view_size_statistics
 from engine.config.config_types import DensificationMode
 
 if TYPE_CHECKING:
@@ -79,6 +80,11 @@ class DensificationController:
         extinction_hardness_schedule.notify_first_densification(it)
 
         stats = {}
+        if pipeline.view_size_config.stats:
+            # Debug (--view-size-stats): the window that ends here, before the clip changes it.
+            pipeline.runtime.wait_for_idle()
+            view_stats = pipeline_view_size_statistics(pipeline)
+            print(format_view_size_statistics(it, view_stats), flush=True)
 
         sad_carry_eta = (mode == DensificationMode.STRUCTURE_AWARE
                          and not do_structure_step)

@@ -104,6 +104,7 @@ class StructureDensifier(Densifier):
         selected_count = self._scan.resources.total
 
         with self._marker_group("densify_structure"):
+            self._clip_view_size()
             self._dispatch(k.clear_uint, "clear_children_sum",
                 thread_count=[1, 1, 1], buffer=split.children_sum.storage, count=1)
             self._dispatch(k.clear_uint, "clear_selected_count",

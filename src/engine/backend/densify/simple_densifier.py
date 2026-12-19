@@ -41,6 +41,7 @@ class SimpleDensifier(Densifier):
         k, capacity = self._k, self._capacity
 
         with self._marker_group("densify_simple"):
+            self._clip_view_size()
             self._dispatch(k.decide_actions, "decide_actions_simple",
                 thread_count=[capacity, 1, 1],
                 gaussians=primitive.values.storage,

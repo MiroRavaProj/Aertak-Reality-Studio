@@ -58,9 +58,12 @@ class RasterBackward(ComputePass):
                  tracking: DensificationResources,
                  sh: SphericalHarmonicsResources | None, scan: PrefixScan,
                  capacity: int, max_sort_pairs: int, per_splat: bool = True,
-                 per_bucket: bool = True, stbn_compacted: bool = False) -> None:
+                 per_bucket: bool = True, stbn_compacted: bool = False,
+                 track_view_distance: bool = False) -> None:
         assert per_splat or not per_bucket, \
             "use_flat_bucket_backward=True requires use_persplat_backward=True"
+        if track_view_distance and not per_splat:
+            raise RuntimeError("the view-size limit needs the per-splat backward, which writes the view distance")
         if rasterizer.config.mip_enabled and not per_splat:
             raise RuntimeError(
                 "mip_enabled requires the per-splat backward: the per-pixel "
@@ -85,6 +88,8 @@ class RasterBackward(ComputePass):
         self.per_splat = per_splat
         self.per_bucket = per_bucket
         self._stbn_compacted = stbn_compacted
+        # The view-relative size limit (#71): each rendered splat's nearest camera distance.
+        self._track_view_distance = bool(track_view_distance)
         self._pixel_phase = 0   # rotates the visited pixel subset (BACKWARD_PIXEL_STRIDE > 1)
         # The unit the mean's gradient is stored in: the scene extent while training, so that its fixed-point
         # resolution and Adam's epsilon mean the same at any scale of the scene (#105). 1 is world units.
@@ -214,6 +219,9 @@ class RasterBackward(ComputePass):
             kernel_size=config.kernel_size,
             position_unit=float(self.position_unit),
             cluster_visible=self._raster.cluster_visible.storage,
+            view_distance=self._tracking.view_distance.storage,
+            tile_count_per_gaussian=self._raster.tile_count_per_gaussian.storage,
+            track_view_distance=int(self._track_view_distance),
             max_splats=self._capacity)
 
     def _record_per_pixel(self) -> None:

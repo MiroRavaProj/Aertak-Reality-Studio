@@ -19,6 +19,7 @@ from engine.config.config import (
     ShaderSpecialization,
     StbnConfig,
     StructureConfig,
+    ViewSizeConfig,
 )
 from engine.config.config_types import DensificationMode, LearningRateRecipe, SplatKernel
 
@@ -66,6 +67,7 @@ class RunConfig:
     # Scale and rotation LR multipliers at the first and the last step.
     scale_rotation_lr_decay: tuple[float, float]
     ppisp: bool = False
+    view_size: ViewSizeConfig = ViewSizeConfig()
 
     @classmethod
     def from_args(cls, args: argparse.Namespace, scene_extent: float) -> RunConfig:
@@ -122,7 +124,21 @@ class RunConfig:
                                    else args.position_lr_max_steps),
             scale_rotation_lr_decay=scale_rotation_lr_decay,
             ppisp=args.ppisp,
+            view_size=_view_size(args),
         )
+
+
+def _view_size(args: argparse.Namespace) -> ViewSizeConfig:
+    """The view-relative size limit (#71); arguments a caller does not have read as off."""
+    defaults = ViewSizeConfig()
+    return ViewSizeConfig(
+        limit=max(float(getattr(args, "max_view_size", defaults.limit)), 0.0),
+        penalty=max(float(getattr(args, "view_size_penalty", defaults.penalty)), 0.0),
+        clip=float(getattr(args, "view_size_clip", defaults.clip)),
+        hinge=getattr(args, "view_size_hinge", defaults.hinge),
+        clip_opacity=bool(getattr(args, "view_size_clip_opacity", defaults.clip_opacity)),
+        stats=bool(getattr(args, "view_size_stats", defaults.stats)),
+    )
 
 
 def end_of_run_cadence(every: int | None, iters: int) -> int:

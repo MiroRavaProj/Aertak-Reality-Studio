@@ -24,12 +24,13 @@ class DensifyStatistics(ComputePass):
     KERNELS = {
         "clear": ("densify/clear_tracking.slang", "clearTracking"),
         "accumulate": ("densify/accumulate_iter.slang", "accumulateIter"),
+        "reset_view_distance": ("densify/view_size.slang", "resetViewDistance"),
     }
 
     def __init__(self, commands: CommandRecorder, kernels: KernelLibrary, *,
                  primitive: PrimitiveStorage, resources: DensificationResources,
                  gradients: GradientResources, cluster_visible: spy.Tensor,
-                 capacity: int, width: int, height: int) -> None:
+                 capacity: int, width: int, height: int, track_view_distance: bool = False) -> None:
         super().__init__(commands, kernels)
         self._fixed_point = fixed_point_format(kernels.session)
         self._primitive = primitive
@@ -38,6 +39,7 @@ class DensifyStatistics(ComputePass):
         self._cluster_visible = cluster_visible
         self._capacity = capacity
         self._frame = spy.float2(width, height)
+        self._track_view_distance = bool(track_view_distance)
 
     def clear(self) -> None:
         """Start a new window (also required after any slot permutation)."""
@@ -50,6 +52,20 @@ class DensifyStatistics(ComputePass):
             grad_2d_y_iter=self._gradients.screen_y.storage,
             blend_weight_accum=r.blend_weight.storage,
             max_splats=self._capacity)
+        if self._track_view_distance:
+            self._reset_view_distance(r.view_distance_window)
+
+    def reset_view_distances(self) -> None:
+        """Set both view distances of every slot to "no camera yet" (a new buffer; Adam keeps the step's)."""
+        if self._track_view_distance:
+            self._reset_view_distance(self.resources.view_distance)
+            self._reset_view_distance(self.resources.view_distance_window)
+
+    def _reset_view_distance(self, buffer: spy.Tensor) -> None:
+        self._dispatch(self._k.reset_view_distance, "reset_view_distance",
+            thread_count=[self._capacity, 1, 1],
+            view_distance=buffer.storage,
+            count=self._capacity)
 
     def accumulate(self) -> None:
         """Fold this step's screen gradient into the window and reset it."""

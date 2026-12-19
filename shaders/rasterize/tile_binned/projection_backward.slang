@@ -44,6 +44,11 @@ void projectionBackward(
     uniform float position_unit,
     // Cluster-cull mask: seeded all-ones when disabled.
     StructuredBuffer<uint> cluster_visible,
+    // View-relative size limit (#71): the nearest camera distance of the step, as float bits; Adam resets it.
+    // tile_count_per_gaussian (bin_count's, this view) tells which splats the view rendered.
+    RWStructuredBuffer<uint> view_distance,
+    StructuredBuffer<uint> tile_count_per_gaussian,
+    uniform uint track_view_distance,
     uniform uint max_splats)
 {
     uint gid = dtid.x;
@@ -52,6 +57,14 @@ void projectionBackward(
     if (gid >= num_gaussians_counter[0]) return;
     // Culled clusters have zero 2D seeds; their 3D grads stay zero (Adam's freeze-state contract).
     if (cluster_visible[gid / CLUSTER_SIZE] == 0u) return;
+
+    // Every splat this view rendered, with a gradient or not. d >= 0, so its bits order like the float; an
+    // atomic for steps that render several views.
+    if (track_view_distance != 0u && tile_count_per_gaussian[gid] != 0u)
+    {
+        float3 mean_vs = mul(camera[0].view_matrix, float4(gaussians[gid].mean, 1.0)).xyz;
+        InterlockedMin(view_distance[gid], asuint(length(mean_vs)));
+    }
 
     fixed_t seed_mean_x = grad_mean2d_x[gid], seed_mean_y = grad_mean2d_y[gid];
     fixed_t seed_conic_a = grad_conic_a[gid], seed_conic_b = grad_conic_b[gid];
