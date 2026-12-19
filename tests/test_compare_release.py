@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import sys
 from pathlib import Path
 
@@ -13,6 +14,12 @@ _PATH = Path(__file__).resolve().parents[1] / "scripts" / "compare_release.py"
 _spec = importlib.util.spec_from_file_location("compare_release", _PATH)
 cr = sys.modules.setdefault("compare_release", importlib.util.module_from_spec(_spec))
 _spec.loader.exec_module(cr)
+
+
+@pytest.fixture(autouse=True)
+def _no_real_cache(monkeypatch, tmp_path) -> None:
+    """No test reads or writes the real cache of measured runs."""
+    monkeypatch.setattr(cr, "CACHE", tmp_path / "default-cache")
 
 
 def _run(side: str, seed: int, dataset: str = "charlie", **values) -> dict:
@@ -89,3 +96,144 @@ def test_progress_shows_each_tenth_of_the_training(tmp_path, capsys) -> None:
     assert len(lines) == 12 and lines[-1].endswith("step 3000/3000 (100%)")
     cr.Progress().read("iter 10: train step done.\n")         # no label: says nothing
     assert capsys.readouterr().out == ""
+
+
+# ---------------------------------------------------------------- the cache of measured runs
+
+GPU = {"name": "NVIDIA GeForce RTX 4090", "driver": "581.57"}
+
+
+def _measured(side: str, seed: int, dataset: str = "charlie", **values) -> dict:
+    return _run(side, seed, dataset, model_sha256="a" * 64, **values)
+
+
+def _key(**changes) -> dict:
+    values = {"commit": "c" * 40, "dataset": "charlie", "seed": 0, "api": "vulkan", "gpu": GPU,
+              "fingerprint": "f" * 64}
+    values.update(changes)
+    return cr.cache_key(**values)
+
+
+def test_the_cache_key_covers_what_decides_the_numbers() -> None:
+    key = _key()
+    assert key == _key()
+    for change in ({"commit": "d" * 40}, {"seed": 1}, {"dataset": "papi"}, {"api": "d3d12"},
+                   {"gpu": {**GPU, "driver": "582.00"}}, {"gpu": {**GPU, "name": "RTX 4060"}},
+                   {"fingerprint": "e" * 64}):
+        assert _key(**change) != key, change
+    assert key["cache_version"] == cr.CACHE_VERSION and key["train_args"] == list(cr.TRAIN_ARGS)
+
+
+def test_a_cached_run_is_reused_only_with_the_same_key(tmp_path) -> None:
+    record = _measured("before", 0)
+    assert cr.cache_store(record, _key(), tmp_path, measured="2026-12-19")
+    hit = cr.cache_load(_key(), tmp_path)
+    assert hit["psnr"] == record["psnr"] and hit["cached"] == "2026-12-19"
+    assert cr.cache_load(_key(gpu={**GPU, "driver": "582.00"}), tmp_path) is None     # another driver
+    assert cr.cache_load(_key(seed=1), tmp_path) is None                              # nothing stored
+    # The settings or the cache's version changed since: the stored key no longer matches.
+    stored = cr.cache_path(_key(), tmp_path)
+    entry = json.loads(stored.read_text(encoding="utf-8"))
+    entry["key"]["train_args"] = ["--preset", "fast"]
+    stored.write_text(json.dumps(entry), encoding="utf-8")
+    assert cr.cache_load(_key(), tmp_path) is None
+
+
+def test_a_run_that_shared_the_card_or_lacks_a_field_is_not_cached(tmp_path) -> None:
+    assert not cr.cache_store(_measured("before", 0, shared=True), _key(), tmp_path)
+    assert not cr.cache_store(_run("before", 0), _key(), tmp_path)                    # no model digest
+    assert not cr.cache_store(_measured("before", 0), _key(gpu={}), tmp_path)         # card unknown
+    assert not any(tmp_path.rglob("*.json"))
+    # Nor reused, if one was written by hand.
+    path = cr.cache_path(_key(), tmp_path)
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({"key": _key(), "record": _measured("before", 0, shared=True)}), encoding="utf-8")
+    assert cr.cache_load(_key(), tmp_path) is None
+
+
+def test_drift_is_more_than_three_percent_either_way() -> None:
+    cached = _measured("before", 0)
+    assert cr.drift(_measured("before", 0, train_wall_s=17.5), cached) == []          # +2.9%
+    assert cr.drift(_measured("before", 0, align_wall_s=20.0 * 0.96), cached) == [
+        "alignment 19.2 s against 20.0 s cached"]
+    assert len(cr.drift(_measured("before", 0, train_wall_s=18.0), cached)) == 1
+
+
+class _Fake:
+    """run() with no graphics card: each run gives a fixed record and is counted."""
+
+    def __init__(self, monkeypatch, tmp_path, times: dict | None = None, shared: bool = False) -> None:
+        self.calls: list[tuple] = []
+        self.data = tmp_path / "data"
+        for name in ("charlie", "papi"):
+            (self.data / name / "photos").mkdir(parents=True, exist_ok=True)
+            (self.data / name / "photos" / "a.jpg").write_bytes(b"x" * 10)
+        monkeypatch.setattr(cr, "CACHE", tmp_path / "cache")
+        monkeypatch.setattr(cr, "prepare", lambda data, frana=False: {n: self.data / n for n in ("charlie", "papi")})
+        monkeypatch.setattr(cr, "checkout", lambda side, spec, out, python: cr.Checkout(
+            side, tmp_path, Path(sys.executable), ("b" if side == "before" else "a") * 40, f"{spec} x"))
+        monkeypatch.setattr(cr, "GpuCounters", lambda: type("C", (), {"ok": True})())
+        monkeypatch.setattr(cr, "gpu_identity", lambda: dict(GPU))
+        times = times or {}
+
+        def one_run(c, dataset, folder, seed, where, api, counters, wait_s, progress=None):
+            self.calls.append((c.side, dataset, seed))
+            return _measured(c.side, seed, dataset, commit=c.commit, label=c.label, api=api,
+                             shared=shared and c.side == "before", **times.get(c.side, {}))
+        monkeypatch.setattr(cr, "one_run", one_run)
+
+    def args(self, out: Path, **changes):
+        values = dict(before="v1", after="v2", out=out, data=self.data, datasets=["charlie", "papi"], seeds=[0, 1],
+                      api="vulkan", before_python="", after_python="", wait_minutes=0.0, repeat=False,
+                      frana=False, version="", fresh_before=False)
+        values.update(changes)
+        return type("A", (), values)()
+
+
+def test_the_second_benchmark_runs_one_before_run_and_reuses_the_rest(monkeypatch, tmp_path) -> None:
+    fake = _Fake(monkeypatch, tmp_path)
+    cr.run(fake.args(tmp_path / "first"))
+    assert sum(side == "before" for side, _, _ in fake.calls) == 4
+    assert len(list((tmp_path / "cache").rglob("*.json"))) == 4
+    fake.calls.clear()
+    cr.run(fake.args(tmp_path / "second"))
+    assert [c for c in fake.calls if c[0] == "before"] == [("before", "charlie", 0)]     # the speed check
+    assert sum(side == "after" for side, _, _ in fake.calls) == 4
+    text = (tmp_path / "second" / "results.md").read_text(encoding="utf-8")
+    assert text.count("(cached, ") == 3 and "within 3%" in text and "**PASS**" in text
+    assert "Repeatability" not in text                                                  # repeats are off
+
+
+def test_a_drifted_card_runs_the_before_side_again(monkeypatch, tmp_path) -> None:
+    cr.run(_Fake(monkeypatch, tmp_path).args(tmp_path / "first"))
+    slower = _Fake(monkeypatch, tmp_path, times={"before": {"train_wall_s": 18.0}})
+    cr.run(slower.args(tmp_path / "second"))
+    assert sum(side == "before" for side, _, _ in slower.calls) == 4
+    assert "(cached, " not in (tmp_path / "second" / "results.md").read_text(encoding="utf-8")
+    entry = json.loads(next((tmp_path / "cache").rglob("papi-seed1.json")).read_text(encoding="utf-8"))
+    assert entry["record"]["train_wall_s"] == 18.0                                     # refreshed
+
+
+def test_fresh_before_and_shared_runs_skip_the_cache(monkeypatch, tmp_path) -> None:
+    shared = _Fake(monkeypatch, tmp_path, shared=True)
+    cr.run(shared.args(tmp_path / "shared"))
+    assert not (tmp_path / "cache").exists()                                          # nothing kept
+    cr.run(_Fake(monkeypatch, tmp_path).args(tmp_path / "first"))
+    again = _Fake(monkeypatch, tmp_path)
+    cr.run(again.args(tmp_path / "fresh", fresh_before=True))
+    assert sum(side == "before" for side, _, _ in again.calls) == 4
+
+
+def test_seed_keeps_a_release_commit_as_the_measured_one(monkeypatch, tmp_path) -> None:
+    monkeypatch.setattr(cr, "gpu_identity", lambda: dict(GPU))
+    monkeypatch.setattr(cr, "same_code", lambda commit, other, repo: commit == "a" * 40)
+    monkeypatch.setattr(cr, "_git", lambda folder, *args: "r" * 40)
+    data = tmp_path / "data"
+    (data / "papi-45" / "photos").mkdir(parents=True)
+    done = tmp_path / "bench"
+    done.mkdir()
+    runs = [_measured("after", 0, "papi", commit="a" * 40), _measured("before", 0, "papi", commit="b" * 40),
+            _measured("after", 1, "papi", commit="a" * 40, shared=True)]
+    (done / "runs.json").write_text(json.dumps(runs), encoding="utf-8")
+    assert cr.seed([done], data, as_ref="v9", root=tmp_path / "cache") == 1
+    assert (tmp_path / "cache" / ("r" * 40) / "papi-seed0.json").is_file()
