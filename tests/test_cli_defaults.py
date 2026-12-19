@@ -111,6 +111,11 @@ EXPECTED_DEFAULTS = {
     "mip_kernel_size": 0.1,
     "sh_degree": 2,
     "sh_band_interval": 0,
+    # Both colour terms of the Adam step are off until a benchmark chooses their defaults.
+    "sh_smoothness": 0.0,
+    "colour_range": False,
+    "colour_range_weight": 4e-3,
+    "colour_grad_stats": "",
     "ppisp": True,
     "sample_mode": "sadgs",
     "run_name": None,

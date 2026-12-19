@@ -2,6 +2,7 @@
 
 // Adam optimizer step
 #include "../common/types.slang"
+#include "../common/math.slang"   // SH_C0, shDC
 
 #include "common/execution.slang"
 
@@ -19,6 +20,10 @@ struct AdamConfig
     float bias_correction1;
     float bias_correction2;
     uint step;  // seeds bf16 stochastic rounding
+    // Squared-hinge range of the base colour 0.5 + SH_C0 * sh0, per channel: weight above 1 and below 0.
+    // Both 0 turns it off. Mirrored by engine.backend.optimize.adam.
+    float colour_range_hi;
+    float colour_range_lo;
 };
 
 float adam_scalar(
@@ -53,6 +58,14 @@ float4 adam_vec4(float4 p, float4 g, inout float4 m, inout float4 v,
         adam_scalar(p.z, g.z, m.z, v.z, lr, bc1, bc2),
         adam_scalar(p.w, g.w, m.w, v.w, lr, bc1, bc2)
     );
+}
+
+// d/dsh0 of w_hi * max(c - 1, 0)^2 + w_lo * min(c, 0)^2 with c = 0.5 + SH_C0 * sh0, per channel:
+// 2 * SH_C0 * (w_hi * max(c - 1, 0) + w_lo * min(c, 0)). Zero for a colour inside [0, 1].
+float3 colourRangeGradient(float3 sh0, float w_hi, float w_lo)
+{
+    float3 c = shDC(sh0);
+    return (2.0 * SH_C0) * (w_hi * max(c - 1.0, 0.0) + w_lo * min(c, 0.0));
 }
 
 [shader("compute")]
@@ -127,6 +140,10 @@ void adamStep(
     Gaussian3D g = gaussians[idx];
     AdamMoments s = loadAdamMoments(adam_state[idx]);
 
+    // The range term is added after the per-pixel scaling, so its weight does not depend on the frame size.
+    if (cfg.colour_range_hi > 0.0 || cfg.colour_range_lo > 0.0)
+        g_color += colourRangeGradient(g.sh0, cfg.colour_range_hi, cfg.colour_range_lo);
+
     g.mean = adam_vec3(g.mean, g_mean, s.mean_m, s.mean_v,
                        cfg.lr_mean, cfg.bias_correction1, cfg.bias_correction2);
 
@@ -176,7 +193,9 @@ void adamStepRest(
     uniform uint rest_floats,
     uniform uint active_rest_floats,
     uniform uint max_splats,
-    uniform uint step)
+    uniform uint step,
+    // Decoupled decay per step of band 1, times shBandRoughness for the higher bands; 0 turns it off.
+    uniform float sh_decay)
 {
     uint idx = dtid.x;
     if (idx >= num_gaussians_counter[0]) return;
@@ -203,7 +222,10 @@ void adamStepRest(
             float2 mv = loadRestMoments(adam_rest, s, idx, max_splats);
             float m = mv.x;
             float v = mv.y;
-            p_out[lane] = adam_scalar((lane == 0u) ? p_pair.x : p_pair.y, g, m, v, lr_rest, bias_correction1, bias_correction2);
+            float p = (lane == 0u) ? p_pair.x : p_pair.y;
+            p_out[lane] = adam_scalar(p, g, m, v, lr_rest, bias_correction1, bias_correction2);
+            if (sh_decay > 0.0)
+                p_out[lane] -= lr_rest * sh_decay * shBandRoughness(s) * p;
             storeRestMoments(adam_rest, s, idx, max_splats, float2(m, max(v, SH_V_FLOOR)), rng);
         }
         features_rest[pbase + u] = packHalf2x(p_out[0], p_out[1]);

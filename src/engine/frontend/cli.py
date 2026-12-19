@@ -310,6 +310,16 @@ def build_parser() -> argparse.ArgumentParser:
                          "with --mip-splatting; vanilla uses 0.3 with no compensation.")
     _shared(parser, "sh_degree")
     _shared(parser, "sh_band_interval")
+    _shared(parser, "sh_smoothness")
+    _shared(parser, "colour_range")
+    parser.add_argument("--colour-range-weight", type=float,
+                        default=RegularizationConfig.colour_range_weight,
+                        help="weight of --colour-range above 1 (below 0 it is four times this): the "
+                             "gradient on sh0 is 2 * SH_C0 * w * (how far the colour is out of range).")
+    parser.add_argument("--colour-grad-stats", default="", metavar="STEPS",
+                        help="debug: at these comma-separated steps (e.g. 500,1500,3000) print the "
+                             "50th/90th/99th percentile of the colour gradients Adam sees, per SH band, "
+                             "and the share of base colours outside [0, 1]. Costs a GPU wait each.")
     _shared(parser, "ppisp")
     parser.add_argument("--sample-mode", type=str, default="sadgs", choices=["ours", "sadgs"],
                     help="per-iteration train-camera draw. 'ours': "

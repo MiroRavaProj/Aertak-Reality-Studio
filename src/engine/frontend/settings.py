@@ -12,6 +12,7 @@ from typing import Any
 from engine.config.config import (
     QUALITY_STEPS,
     CompositorConfig,
+    RegularizationConfig,
     ScheduleConfig,
     ShaderSpecialization,
     StbnConfig,
@@ -397,6 +398,20 @@ SETTINGS: tuple[Setting, ...] = (
                  "constant 1000 assumes a 30k-iter run and starves the top bands "
                  "on short runs. Pass a positive value to override.",
             minimum=0, maximum=20_000, speed=10, note="0 = auto from iterations"),
+    Setting("sh_smoothness", "smooth view-dependent colour", "appearance", float,
+            default=RegularizationConfig.sh_smoothness,
+            about="Keeps view-dependent colour for what really changes with the view (sheen, "
+                  "reflections), not one photo's exposure. Higher = smoother; 0 = off.",
+            help="decoupled decay per step of the SH rest coefficients: each step a coefficient "
+                 "loses lr * w * l(l+1)/2 of itself (band 1 x1, band 2 x3, band 3 x6). One that "
+                 "the photos keep asking for holds; one that follows single photos fades. 0 = off.",
+            minimum=0.0, maximum=10.0, speed=0.05, fmt="%.2f", note="0 = off"),
+    Setting("colour_range", "keep base colour in range", "appearance", bool,
+            default=RegularizationConfig.colour_range,
+            about="Pulls splat base colours back into what a display can show, so dark "
+                  "'negative' splats cannot cancel bright ones.",
+            help="squared hinge on the base colour 0.5 + SH_C0 * sh0 outside [0, 1], per channel, "
+                 "four times stronger below 0; its weight is --colour-range-weight."),
     Setting("mip_splatting", "Mip-Splatting", "appearance", bool, default=True,
             about="Anti-aliasing: avoids artifacts when the model is viewed closer or "
                   "farther away than the training photos.",

@@ -25,6 +25,7 @@ from engine.backend.memory import buffers
 from engine.backend.memory.arena import ArenaCommitter
 from engine.backend.memory.primitive_io import PrimitiveIO, gaussian_records
 from engine.backend.optimize.adam import AdamOptimizer
+from engine.backend.optimize.colour_stats import colour_gradient_statistics
 from engine.backend.optimize.regularization import Regularizer
 from engine.backend.render.backward import RasterBackward
 from engine.backend.render.losses import ImageLoss
@@ -144,6 +145,9 @@ class TrainingPipeline:
         self.raster_config = raster_config
         self.loss_config = loss_config or LossConfig()
         self.regularization_config = regularization_config or RegularizationConfig()
+        # Debug (--colour-grad-stats): Adam steps whose colour gradients are read back first.
+        self.colour_grad_stats_at: frozenset[int] = frozenset()
+        self.colour_grad_stats: tuple[int, dict] | None = None
         rest = (initial_state or {}).get("features_rest")
         if appearance_config is None and rest is not None and "active_sh_degree" in initial_state:
             appearance_config = AppearanceConfig(sh_degree=sh_degree_from_rest_floats(rest.shape[1]))
@@ -232,7 +236,7 @@ class TrainingPipeline:
         self.optimizer = AdamOptimizer(
             commands, kernels, primitive=b.primitive, adam=b.adam, gradients=b.gradients,
             sh=b.sh, cluster_visible=visible, capacity=capacity,
-            width=self.width, height=self.height)
+            width=self.width, height=self.height, regularization=self.regularization_config)
         self.densify_stats = DensifyStatistics(
             commands, kernels, primitive=b.primitive, resources=b.densification,
             gradients=b.gradients, cluster_visible=visible, capacity=capacity,
@@ -392,6 +396,7 @@ class TrainingPipeline:
         output = self.buffers.raster.output_image
         gradient = self.buffers.loss.image_gradient
         group = self.commands.marker_group
+        read_stats = step + 1 in self.colour_grad_stats_at
         with self.commands.recording("train_step"):
             with group("forward"):
                 self.record_forward(camera, contextual)
@@ -404,10 +409,20 @@ class TrainingPipeline:
                 self.record_backward(contextual)
             with group("regularization"):
                 self.regularizer.record()
-            with group("adam"):
-                self.optimizer.record(lrs, contextual.sh_degree)
-                if slot is not None:
-                    ppisp.record_step(slot, step, update=lrs.color != 0.0)
+            if not read_stats:
+                self._record_adam(lrs, contextual.sh_degree, slot, step)
+        if read_stats:
+            # Debug: read the gradients before Adam consumes them, then step.
+            self.runtime.wait_for_idle()
+            self.colour_grad_stats = (step + 1, colour_gradient_statistics(self, contextual.sh_degree))
+            with self.commands.recording("train_step_adam"):
+                self._record_adam(lrs, contextual.sh_degree, slot, step)
+
+    def _record_adam(self, lrs: AdamLRs, sh_degree: int, slot, step: int) -> None:
+        with self.commands.marker_group("adam"):
+            self.optimizer.record(lrs, sh_degree)
+            if slot is not None:
+                self.ppisp.record_step(slot, step, update=lrs.color != 0.0)
 
     def rasterize(self, camera: Camera,
                   contextual: IterationContextualVariables | None = None) -> None:

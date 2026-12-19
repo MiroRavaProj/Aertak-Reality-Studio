@@ -61,13 +61,33 @@ class LossConfig:
     solid_weight: float = 0.0
 
 
+# The base-colour range pulls a colour below 0 back this many times harder than one above 1.
+COLOUR_RANGE_LOW_FACTOR = 4.0
+
+
 @dataclass(frozen=True)
 class RegularizationConfig:
-    """Per-primitive opacity/scale regularization weights."""
+    """Per-primitive regularization weights: opacity, scale and elongation as gradient terms, and the
+    colour terms that the Adam step applies itself."""
     opacity_weight: float = 0.0
     scale_weight: float = 0.0
     anisotropy_weight: float = 0.0
     max_anisotropy: float = 10.0
+    # Decoupled decay per step of the SH rest coefficients at band 1; band l decays l(l+1)/2 times
+    # faster, so the bands that can tell one photo's direction from its neighbours cost most. 0 = off.
+    sh_smoothness: float = 0.0
+    # Squared hinge that pulls the base colour 0.5 + SH_C0 * sh0 into [0, 1], per channel.
+    colour_range: bool = False
+    # The hinge's weight above 1; below 0 it is COLOUR_RANGE_LOW_FACTOR times this (a negative colour
+    # is never a real surface). Provisional: to be set from the colour-gradient statistics.
+    colour_range_weight: float = 4e-3
+
+    @property
+    def colour_range_weights(self) -> tuple[float, float]:
+        """(above 1, below 0) weights of the base-colour hinge; both 0 when it is off."""
+        if not self.colour_range or self.colour_range_weight <= 0.0:
+            return 0.0, 0.0
+        return self.colour_range_weight, COLOUR_RANGE_LOW_FACTOR * self.colour_range_weight
 
 
 @dataclass(frozen=True)
