@@ -104,57 +104,84 @@ def gmsd(rendered: np.ndarray, target: np.ndarray, c: float = 0.0026) -> float:
 
 _LIVE = 1.0 / 255.0
 _LEAST_LIVE = 1000
+# Mip-NeRF 360's colour correction: five rounds, pixels within half a code value of 0 or 1 left out.
+_CC_ROUNDS = 5
+_CC_EPS = 0.5 / 255.0
 
 
-def _quadratic(x: np.ndarray) -> np.ndarray:
-    u, v, w = x.T
-    return np.stack([u * u, u * v, u * w, v * v, v * w, w * w, u, v, w, np.ones_like(u)], 1)
+def _quadratic_rows(x: np.ndarray) -> np.ndarray:
+    """The quadratic basis of channel-first colours (3, n), centred on grey, as contiguous rows (10, n)."""
+    u, v, w = x - 0.5
+    rows = np.empty((10, x.shape[1]))
+    rows[0], rows[1], rows[2], rows[3], rows[4] = u * u, u * v, u * w, v * v, v * w
+    rows[5], rows[6], rows[7], rows[8], rows[9] = w * w, u, v, w, 1.0
+    return rows
 
 
 def colour_corrected(rendered: np.ndarray, target: np.ndarray, mask: np.ndarray | None = None,
                      chunk: int = 1 << 20) -> tuple[np.ndarray, int]:
     """The render with each channel replaced by the quadratic of all three channels that best matches the
-    photo: the colour-corrected metrics of Mip-NeRF 360 (Barron et al. 2022, arXiv 2111.12077). Clipped
-    pixels (within 1/255 of 0 or 1 in the photo or the render) and pixels outside ``mask`` do not take part.
+    photo: the colour-corrected metrics of Mip-NeRF 360 (Barron et al. 2022, arXiv 2111.12077), as its code
+    defines them. The fit is made ``_CC_ROUNDS`` times, each on the render the last one corrected (clipped
+    to [0, 1]); a channel's pixel takes part when it is at least ``_CC_EPS`` from 0 and 1 in the photo, the
+    render and the corrected render, and lies inside ``mask``.
 
-    Returns the corrected render and how many channels kept the raw render (too few live pixels, or a
-    singular fit). The sums are float64 over chunks, so a large photo never builds its whole basis."""
-    x = rendered.reshape(-1, 3)
-    y = target.reshape(-1, 3)
+    Returns the corrected render and how many channels kept their values in some round (too few live
+    pixels, or a singular fit). The sums are float64 over chunks, so a large photo never builds its whole
+    basis at once."""
+    x = np.ascontiguousarray(rendered.reshape(-1, 3).T, np.float64)              # channel first: (3, pixels)
+    y = np.ascontiguousarray(target.reshape(-1, 3).T, np.float64)
     keep = None if mask is None else mask.reshape(-1).astype(bool)
-    gram = np.zeros((3, 10, 10))
-    rhs = np.zeros((3, 10))
-    count = np.zeros(3, np.int64)
-    for start in range(0, len(x), chunk):
-        xs = x[start:start + chunk].astype(np.float64)
-        ys = y[start:start + chunk].astype(np.float64)
-        basis = _quadratic(xs - 0.5)
+    current = x.copy()
+    unfitted: set[int] = set()
+
+    def unclipped(v: np.ndarray) -> np.ndarray:
+        return (v >= _CC_EPS) & (v <= 1 - _CC_EPS)
+
+    fixed = unclipped(x) & unclipped(y)                    # the render's and the photo's, for every round
+    if keep is not None:
+        fixed &= keep
+    for _ in range(_CC_ROUNDS):
+        gram = np.zeros((3, 10, 10))
+        rhs = np.zeros((3, 10))
+        count = np.zeros(3, np.int64)
+        for start in range(0, x.shape[1], chunk):
+            cs = current[:, start:start + chunk]
+            rows = _quadratic_rows(cs)
+            live = fixed[:, start:start + chunk] & unclipped(cs)
+            target = y[:, start:start + chunk]
+            # Pixels live in every channel share one product; the few live in some channels are added apart.
+            every = live.all(axis=0)
+            weighted = rows * every
+            shared, shared_rhs = weighted @ rows.T, weighted @ target.T
+            partly = np.flatnonzero(live.any(axis=0) & ~every)
+            for c in range(3):
+                gram[c] += shared
+                rhs[c] += shared_rhs[:, c]
+                some = partly[live[c, partly]]
+                if len(some):
+                    sub = rows[:, some]
+                    gram[c] += sub @ sub.T
+                    rhs[c] += sub @ target[c, some]
+                count[c] += int(live[c].sum())
+        coef: list[np.ndarray | None] = []
         for c in range(3):
-            live = (ys[:, c] > _LIVE) & (ys[:, c] < 1 - _LIVE) & (xs[:, c] > _LIVE) & (xs[:, c] < 1 - _LIVE)
-            if keep is not None:
-                live &= keep[start:start + chunk]
-            b = basis[live]
-            gram[c] += b.T @ b
-            rhs[c] += b.T @ ys[live, c]
-            count[c] += int(live.sum())
-    coef: list[np.ndarray | None] = []
-    for c in range(3):
-        if count[c] < _LEAST_LIVE:
-            coef.append(None)
-            continue
-        try:
-            solved = np.linalg.solve(gram[c] + 1e-9 * np.eye(10), rhs[c])
-        except np.linalg.LinAlgError:
             solved = None
-        coef.append(solved if solved is not None and np.all(np.isfinite(solved)) else None)
-    out = np.empty(x.shape, np.float32)
-    for start in range(0, len(x), chunk):
-        xs = x[start:start + chunk].astype(np.float64)
-        basis = _quadratic(xs - 0.5)
-        for c in range(3):
-            out[start:start + chunk, c] = xs[:, c] if coef[c] is None else basis @ coef[c]
-    identity = sum(1 for k in coef if k is None)
-    return np.clip(out, 0.0, 1.0).reshape(rendered.shape), identity
+            if count[c] >= _LEAST_LIVE:
+                try:
+                    solved = np.linalg.solve(gram[c] + 1e-9 * np.eye(10), rhs[c])
+                except np.linalg.LinAlgError:
+                    solved = None
+            if solved is None or not np.all(np.isfinite(solved)):
+                unfitted.add(c)
+                solved = None
+            coef.append(solved)
+        for start in range(0, x.shape[1], chunk):
+            rows = _quadratic_rows(current[:, start:start + chunk])
+            for c in range(3):
+                if coef[c] is not None:
+                    current[c, start:start + chunk] = np.clip(coef[c] @ rows, 0.0, 1.0)
+    return np.clip(current.T, 0.0, 1.0).astype(np.float32).reshape(rendered.shape), len(unfitted)
 
 
 def _box_down(image: np.ndarray, factor: int) -> np.ndarray:

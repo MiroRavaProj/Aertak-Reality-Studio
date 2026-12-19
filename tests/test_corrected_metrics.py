@@ -27,6 +27,41 @@ def test_a_photo_that_is_a_quadratic_of_the_render_scores_99() -> None:
     assert psnr(render, photo) < 25.0
 
 
+def _mip_nerf_360(img: np.ndarray, ref: np.ndarray, num_iters: int = 5, eps: float = 0.5 / 255) -> np.ndarray:
+    """Mip-NeRF 360's ``color_correct`` (Barron et al. 2022), written out from its published definition."""
+    im0, ref0 = img.reshape(-1, 3).astype(np.float64), ref.reshape(-1, 3).astype(np.float64)
+
+    def is_unclipped(z):
+        return (z >= eps) & (z <= 1 - eps)
+
+    mask0 = is_unclipped(im0)
+    im = im0
+    for _ in range(num_iters):
+        a_mat = np.concatenate([im[:, c:c + 1] * im[:, c:] for c in range(3)] + [im, np.ones_like(im[:, :1])], -1)
+        warp = []
+        for c in range(3):
+            mask = mask0[:, c] & is_unclipped(im[:, c]) & is_unclipped(ref0[:, c])
+            warp.append(np.linalg.lstsq(np.where(mask[:, None], a_mat, 0), np.where(mask, ref0[:, c], 0),
+                                        rcond=-1)[0])
+        im = np.clip(a_mat @ np.stack(warp, -1), 0.0, 1.0)
+    return im.reshape(img.shape)
+
+
+def test_the_colour_fit_is_mip_nerf_360s() -> None:
+    """Five rounds, each on the last one's result, half a code value from the ends left out: a cubic tone
+    change with blown-out pixels gives what the published definition gives."""
+    render = _smooth()
+    u, v, w = np.moveaxis(render.astype(np.float64), -1, 0)
+    photo = np.stack([1.3 * u ** 3 + 0.1, 0.9 * v - 0.4 * (v - 0.5) ** 3 + 0.08 * u, 0.7 * w + 0.4 * w ** 3], -1)
+    photo = np.clip(photo, 0.0, 1.0).astype(np.float32)
+    corrected, identity = colour_corrected(render, photo)
+    expected = _mip_nerf_360(render, photo)
+    assert identity == 0 and (photo == 1.0).any()
+    np.testing.assert_allclose(corrected, expected, atol=2e-5)
+    once = _mip_nerf_360(render, photo, num_iters=1)
+    assert psnr(corrected, photo) > psnr(once, photo) + 0.5           # the rounds matter here
+
+
 def test_a_constant_offset_is_removed() -> None:
     render = _smooth()
     photo = np.clip(render + 0.1, 0.0, 1.0)
