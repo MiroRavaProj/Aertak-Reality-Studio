@@ -134,9 +134,10 @@ def render_orthophoto(render: Callable[[Camera, int, int], np.ndarray | None], f
 
 def render_surface(render_depth: Callable[[Camera, int, int, float], np.ndarray | None], frame: PlanFrame,
                    extent, cell: float, *, keep: Callable[[np.ndarray, np.ndarray], np.ndarray] | None = None,
-                   progress: Progress = _noop, cancelled: Callable[[], bool] = lambda: False) -> np.ndarray:
-    """Float32 surface heights from the rendered model (#51): the top-down camera of each tile, one
-    pixel per cell, and the median depth there, the depth at which the model has hidden half the light
+                   progress: Progress = _noop, cancelled: Callable[[], bool] = lambda: False,
+                   samples: int = 1, top: float = 50.0) -> np.ndarray:
+    """Float32 surface heights from the rendered model (#51): the top-down camera of each tile,
+    ``samples`` x ``samples`` pixels per cell, and the median depth there, the depth at which the model has hidden half the light
     from above. NODATA where it never does (water, glass, gaps) and where ``keep(x, y)`` (plan
     coordinates of the cell centres) is false. Rows run north to south like the orthophoto.
 
@@ -146,18 +147,28 @@ def render_surface(render_depth: Callable[[Camera, int, int, float], np.ndarray 
     W = max(1, int(math.ceil((x1 - x0) / cell)))
     H = max(1, int(math.ceil((y1 - y0) / cell)))
     dem = np.full((H, W), NODATA, dtype=np.float32)
-    tiles = [(tx, ty) for ty in range(0, H, TILE_PX) for tx in range(0, W, TILE_PX)]
+    s = max(1, int(samples))
+    step = max(1, TILE_PX // s)  # cells per tile side
+    tiles = [(tx, ty) for ty in range(0, H, step) for tx in range(0, W, step)]
     for k, (tx, ty) in enumerate(tiles):
         if cancelled():
             break
-        tw, th = min(TILE_PX, W - tx), min(TILE_PX, H - ty)
+        tw, th = min(step, W - tx), min(step, H - ty)
         cx = x0 + (tx + tw * 0.5) * cell
         cy = y1 - (ty + th * 0.5) * cell
-        cam = topdown_camera(frame, cx, cy, zmax, zmin, tw * cell, th * cell, tw, th)
+        cam = topdown_camera(frame, cx, cy, zmax, zmin, tw * cell, th * cell, tw * s, th * s)
         dist = topdown_distance(zmax, zmin, tw * cell, th * cell)
-        median = render_depth(cam, tw, th, dist)
+        median = render_depth(cam, tw * s, th * s, dist)
         if median is not None:
             height = zmax + dist - np.asarray(median, np.float64)
+            if s > 1:
+                # The cell's pixels pooled: the ``top`` percentile of those with a surface, or none
+                # where fewer than half of them have one.
+                block = height.reshape(th, s, tw, s).transpose(0, 2, 1, 3).reshape(th, tw, s * s)
+                found = np.isfinite(block).sum(axis=2)
+                with np.errstate(all="ignore"):
+                    height = np.nanpercentile(np.where(found[..., None] > 0, block, 0.0), top, axis=2)
+                height[found * 2 < s * s] = np.nan
             ok = np.isfinite(height)
             if keep is not None:
                 x = x0 + (tx + np.arange(tw) + 0.5) * cell

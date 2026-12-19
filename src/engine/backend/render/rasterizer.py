@@ -69,6 +69,7 @@ class Rasterizer(ComputePass):
         # kernel runs as before and nothing is allocated.
         self.depth = False
         self.depth_origin = 0.0
+        self.depth_level = 0.5   # the transmittance at which the "median" depth is taken
         self.depth_image: spy.Texture | None = None
         self._depth_kernels = None
         self._primitive = primitive
@@ -337,7 +338,7 @@ class Rasterizer(ComputePass):
                 gaussian_count_per_pixel=r.gaussian_count_per_pixel,
                 depth_image=self.depth_image,
                 extinction_hardness=contextual.hardness_value,
-                depth_origin=float(self.depth_origin))
+                depth_origin=float(self.depth_origin), depth_level=float(self.depth_level))
 
     def read_depth(self, alpha: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         """(expected, median) view depth of the last depth frame, float64, NaN where nothing was drawn

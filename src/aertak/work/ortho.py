@@ -16,6 +16,10 @@ FULL_PX = 100_000
 PREVIEW_PX = 2048
 DSM_CELLS = 4
 SOURCES = {"rendered": "rendered", "centres": "centres", "splat centres": "centres"}
+# Rendered heights: 3 x 3 pixels per cell and the highest of them, the visible top. On Charlie against
+# Metashape's tie points as close as the splat centres (median 0.394 against 0.396 m) with more cells
+# filled (#51), at about five times the time: an option, the centres stay the default.
+RENDER_SAMPLES = 3
 LOCAL_NOTE = ("Not georeferenced: the photos have no usable GPS. Level, but its place, its size and its north are "
               "arbitrary; lengths and heights are in the model's own units, not metres.")
 
@@ -207,9 +211,9 @@ def surface(job: Job) -> None:
     limit = (FULL_PX if given or scene.settings.get("detail") == "full" else STANDARD_PX) // DSM_CELLS
     folder = job.folder("model") / "ortho"
     folder.mkdir(parents=True, exist_ok=True)
-    # #51: heights where the model hides half the light from above, rendered as the orthophoto is; or,
-    # as before, the 90th percentile of the splat centres in each cell.
-    source = SOURCES.get(scene.settings.get("source", "rendered"), "rendered")
+    # The 90th percentile of the splat centres in each cell; or (#51) the top the model shows from above,
+    # rendered as the orthophoto is.
+    source = SOURCES.get(scene.settings.get("source", "centres"), "centres")
     render = _renderer(scene.data, depth=True) if source == "rendered" else None
     keep = None
     if scene.region is not None:
@@ -222,7 +226,8 @@ def surface(job: Job) -> None:
         x0, x1, y0, y1 = extent[:4]
         size = max(cell, max(x1 - x0, y1 - y0) / limit)
         if render is not None:
-            dem = X.render_surface(render, scene.plan, extent, size, keep=keep, cancelled=job.stop.is_set)
+            dem = X.render_surface(render, scene.plan, extent, size, keep=keep, cancelled=job.stop.is_set,
+                                   samples=RENDER_SAMPLES, top=100.0)
             job.check()
         else:
             dem = X.elevation_model(scene.means[here], scene.plan, extent, size)

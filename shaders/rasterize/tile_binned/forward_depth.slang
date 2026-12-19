@@ -28,6 +28,7 @@ void blendForwardDepth<S : IPrimitiveSource, let N : int>(
     S src,
     StructuredBuffer<Projected2DGaussian> projected_2d,
     float depth_origin,
+    float depth_level,
     uint t_start,
     uint primitive_count,
     no_diff float2 pixel_center[N],
@@ -84,7 +85,7 @@ void blendForwardDepth<S : IPrimitiveSource, let N : int>(
                 expected_depth[j] += depth * w;
                 float before = transmittance[j];
                 transmittance[j] *= compositor.transmittance(alpha);
-                if (before >= 0.5 && transmittance[j] < 0.5)
+                if (before >= depth_level && transmittance[j] < depth_level)
                     median_depth[j] = depth;
                 processed[j] = local_index + 1u;
                 active[j] = transmittance[j] >= BLEND_T_EARLY_BREAK;
@@ -114,7 +115,8 @@ void forwardRasterizeDepth(
     RWTexture2D<uint> gaussian_count_per_pixel,
     RWTexture2D<float2> depth_image,       // (sum w_i d_i, median depth or NO_SURFACE)
     uniform float extinction_hardness,
-    uniform float depth_origin)
+    uniform float depth_origin,
+    uniform float depth_level)          // the transmittance at which the surface is taken: 0.5, the median
 {
     uint2 frame_dim_px = uint2(camera[0].image_size);
     uint2 tile_dim = uint2(TILE_WIDTH, TILE_HEIGHT);
@@ -151,7 +153,7 @@ void forwardRasterizeDepth(
     float M[DEPTH_PIXELS_PER_THREAD];
     uint processed[DEPTH_PIXELS_PER_THREAD];
     blendForwardDepth<GaussianSource, DEPTH_PIXELS_PER_THREAD>(
-        src, projected_2d, depth_origin, t_start, tile_count, pixel_center, valid_pixel,
+        src, projected_2d, depth_origin, depth_level, t_start, tile_count, pixel_center, valid_pixel,
         pixel_in_tile, tile_bucket_base, sorted_gaussian_ids,
         raster_checkpoints, extinction_hardness, C, T, D, M, processed);
 

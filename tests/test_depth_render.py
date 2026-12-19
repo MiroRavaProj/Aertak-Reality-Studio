@@ -108,8 +108,8 @@ def _ground_with_a_block(haze: bool) -> dict:
     return _splats(means, np.array(scales), np.array(opacities))
 
 
-@pytest.mark.parametrize("haze", [False, True])
-def test_the_surface_model_is_the_rendered_top(gpu_device, haze) -> None:
+@pytest.mark.parametrize("haze, samples", [(False, 1), (True, 1), (True, 3)])
+def test_the_surface_model_is_the_rendered_top(gpu_device, haze, samples) -> None:
     viewer = Viewer(gpu_device, width=256, height=256, max_splats=8192)
     viewer.show_model(_ground_with_a_block(haze))
     frame = X.PlanFrame.of((0.0, 0.0, 1.0), True)
@@ -119,7 +119,8 @@ def test_the_surface_model_is_the_rendered_top(gpu_device, haze) -> None:
         out = viewer.render_depth(cam, w, h, origin)
         return None if out is None else out[2]
 
-    dem = X.render_surface(depth, frame, extent, cell)
+    top = 100.0 if samples > 1 else 50.0  # several pixels per cell: the highest, as the DSM job takes it
+    dem = X.render_surface(depth, frame, extent, cell, samples=samples, top=top)
     assert dem.shape == (64, 64) and (dem != X.NODATA).all()
     x = -8 + (np.arange(64) + 0.5) * cell
     gx, gy = np.meshgrid(x, -x)  # rows north to south
@@ -129,7 +130,7 @@ def test_the_surface_model_is_the_rendered_top(gpu_device, haze) -> None:
     assert np.abs(dem[ground]).max() < 0.02
     edge = ~block & ~ground  # one cell each side of the walls: roof or ground, never between
     assert (np.minimum(np.abs(dem[edge]), np.abs(dem[edge] - 2.0)) < 0.02).all()
-    kept = X.render_surface(depth, frame, extent, cell, keep=lambda x, y: x < 0)
+    kept = X.render_surface(depth, frame, extent, cell, keep=lambda x, y: x < 0, samples=samples, top=top)
     assert (kept[:, 32:] == X.NODATA).all() and np.array_equal(kept[:, :32], dem[:, :32])
 
 

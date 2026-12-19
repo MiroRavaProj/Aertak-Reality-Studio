@@ -29,11 +29,11 @@ TOOLS = [
          licence="BSD-3-Clause (Electronic Arts)", gpu_gb=lambda facts: 8.0,
          settings=(
              Setting("detail", "Detail", "standard", *DETAIL),
-             Setting("source", "Heights from", "rendered", choices=("rendered", "centres"), advanced=True,
-                     names=("The rendered model", "Splat centres (as before)"),
-                     about="The rendered model: the height at which the model hides half the light from "
-                           "above, as the orthophoto shows it; no height where nothing does (water, glass, "
-                           "gaps). Splat centres: the highest tenth of the splat centres in each cell."),
+             Setting("source", "Heights from", "centres", choices=("centres", "rendered"), advanced=True,
+                     names=("Splat centres", "The rendered model"),
+                     about="Splat centres: the highest tenth of the splat centres in each cell. The rendered "
+                           "model: the top the model shows from above, as the orthophoto does; fewer cells "
+                           "without a height, haze does not raise it, about five times slower."),
              Setting("cell_cm", "Cell size (cm)", 0.0, minimum=0.0, maximum=1000.0, advanced=True,
                      about="0 follows the detail, as do photos without GPS."),
          )),

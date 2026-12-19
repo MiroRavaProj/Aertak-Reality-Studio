@@ -96,7 +96,7 @@ def _flat_at(height: float, hole=None):
 
 def test_with_gps_the_products_are_in_utm(tmp_path, painted):
     points, centres, _ = _scene()
-    job = _job(tmp_path, UTM, points, centres, cell_cm=50.0, source="centres")
+    job = _job(tmp_path, UTM, points, centres, cell_cm=50.0)
     O.surface(job)
     job.settings = {"pixel_cm": 10.0}
     O.ortho(job)
@@ -119,7 +119,7 @@ def test_without_gps_the_products_are_level_and_in_no_place(tmp_path, painted, c
     points, centres, rotations = 0.3 * points @ tip.T + 4, 0.3 * centres @ tip.T + 4, rotations @ tip.T
     fit = A.level(centres, rotations, ground=points)
     points, centres = fit.apply(points), fit.apply(centres)
-    job = _job(tmp_path, SiteFrame.unplaced(), points, centres, cell_cm=5.0, source="centres")
+    job = _job(tmp_path, SiteFrame.unplaced(), points, centres, cell_cm=5.0)
     O.surface(job)
     job.settings = {"pixel_cm": 5.0}
     O.ortho(job)
@@ -175,12 +175,20 @@ def test_a_scale_bar_without_gps_is_not_in_metres():
     assert nice_length(130.0, True) == (100.0, "100 units")
 
 
-def test_the_surface_model_is_rendered_by_default(tmp_path, monkeypatch, capsys):
-    """#51: the DSM job takes its heights from the rendered depth: here a flat top 7.5 above the frame's
-    origin, with a hole where nothing hides the ground (NODATA there, not a guess)."""
+def test_the_surface_model_is_from_the_splat_centres_by_default(tmp_path, painted, capsys):
+    """#51: rendered heights were no closer to Metashape's on Charlie, so the centres stay the default."""
+    points, centres, _ = _scene()
+    O.surface(_job(tmp_path, UTM, points, centres, cell_cm=50.0))
+    out = capsys.readouterr().out
+    assert '"dsm_source": "centres"' in out and "from the splat centres" in out
+
+
+def test_the_surface_model_can_be_rendered(tmp_path, monkeypatch, capsys):
+    """#51: asked to, the DSM job takes its heights from the rendered depth: here a flat top 7.5 above the
+    frame's origin, with a hole where nothing hides the ground (NODATA there, not a guess)."""
     points, centres, _ = _scene()
     monkeypatch.setattr(O, "_renderer", _flat_at(7.5, hole=lambda x, y: (x > 6) & (x < 8)))
-    job = _job(tmp_path, UTM, points, centres, cell_cm=50.0)
+    job = _job(tmp_path, UTM, points, centres, cell_cm=50.0, source="rendered")
     O.surface(job)
     dsm = Raster(tmp_path / "model" / "ortho" / "orthophoto_dsm.tif")
     cells = dsm.window(0, 0, dsm.width, dsm.height)
