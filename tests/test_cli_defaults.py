@@ -65,6 +65,9 @@ EXPECTED_DEFAULTS = {
     "dead_splat_stats": False,
     "reset_every": 1200,
     "opacity_reg": 0.0,
+    # The opacity regularizer (#70) and its decay; resets stay the default until a benchmark decides.
+    "opacity_reg_decay": 1.0,
+    "opacity_control": "reset",
     "scale_reg": 0.0,
     "anisotropy_reg": 0.0,
     "max_anisotropy": 10.0,

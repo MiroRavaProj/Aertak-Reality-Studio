@@ -169,7 +169,7 @@ class TrainingPipeline:
         self._structure_aware = densify_mode == DensificationMode.STRUCTURE_AWARE
         self._ppisp_views = () if viewer_only else tuple(ppisp_views)
         self.dead_splats = dead_splats or DeadSplatConfig()
-        self._tracking = tracking_buffers(self.dead_splats)
+        self._tracking = tracking_buffers(self.dead_splats, self.regularization_config.opacity_weight)
         self._peak_half_life = peak_half_life
 
         self.stbn = (StbnMask.disabled(device) if viewer_only
@@ -251,7 +251,8 @@ class TrainingPipeline:
         self.optimizer = AdamOptimizer(
             commands, kernels, primitive=b.primitive, adam=b.adam, gradients=b.gradients,
             sh=b.sh, cluster_visible=visible, capacity=capacity,
-            width=self.width, height=self.height, regularization=self.regularization_config)
+            width=self.width, height=self.height, regularization=self.regularization_config,
+            last_rendered=b.densification.last_rendered)
         self.densify_stats = DensifyStatistics(
             commands, kernels, primitive=b.primitive, resources=b.densification,
             gradients=b.gradients, cluster_visible=visible, capacity=capacity,
@@ -391,11 +392,13 @@ class TrainingPipeline:
         """``step`` is the training step being taken (the Adam step that follows); the dead-splat tracking
         (#68) stamps it on the splats it renders."""
         variables = contextual.densification_variables
+        track_peak = variables is not None and variables.track_peak
+        # The opacity regularizer (#70) pulls only the splats rendered this step.
+        track_rendered = (variables is not None and variables.track_rendered) or contextual.opacity_reg > 0.0
         peak = None
-        if variables is not None and (variables.track_peak or variables.track_rendered):
+        if track_peak or track_rendered:
             peak = self.peak.begin_step(self.iteration + 1 if step is None else step,
-                                        track_peak=variables.track_peak,
-                                        track_rendered=variables.track_rendered)
+                                        track_peak=track_peak, track_rendered=track_rendered)
         self.backward.record(contextual, self._stbn_kwargs(contextual), peak)
         if variables is not None and variables.structure_tensor_texture is not None:
             structure = variables.structure_tensor_texture
@@ -438,17 +441,17 @@ class TrainingPipeline:
             with group("regularization"):
                 self.regularizer.record()
             if not read_stats:
-                self._record_adam(lrs, contextual.sh_degree, slot, step)
+                self._record_adam(lrs, contextual.sh_degree, slot, step, contextual.opacity_reg)
         if read_stats:
             # Debug: read the gradients before Adam consumes them, then step.
             self.runtime.wait_for_idle()
             self.colour_grad_stats = (step + 1, colour_gradient_statistics(self, contextual.sh_degree))
             with self.commands.recording("train_step_adam"):
-                self._record_adam(lrs, contextual.sh_degree, slot, step)
+                self._record_adam(lrs, contextual.sh_degree, slot, step, contextual.opacity_reg)
 
-    def _record_adam(self, lrs: AdamLRs, sh_degree: int, slot, step: int) -> None:
+    def _record_adam(self, lrs: AdamLRs, sh_degree: int, slot, step: int, opacity_reg: float = 0.0) -> None:
         with self.commands.marker_group("adam"):
-            self.optimizer.record(lrs, sh_degree)
+            self.optimizer.record(lrs, sh_degree, opacity_reg)
             if slot is not None:
                 self.ppisp.record_step(slot, step, update=lrs.color != 0.0)
 

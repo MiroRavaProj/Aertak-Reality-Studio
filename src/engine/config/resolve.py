@@ -94,7 +94,8 @@ class RunConfig:
                                                 max_anisotropy=args.max_anisotropy,
                                                 sh_smoothness=args.sh_smoothness,
                                                 colour_range=args.colour_range,
-                                                colour_range_weight=args.colour_range_weight),
+                                                colour_range_weight=args.colour_range_weight,
+                                                opacity_decay=float(getattr(args, "opacity_reg_decay", 1.0))),
             appearance=AppearanceConfig(sh_degree=args.sh_degree,
                                         band_interval=_sh_band_interval(args, schedule.optimization_steps)),
             stbn=_stbn(args),
@@ -157,6 +158,7 @@ def _schedule(args: argparse.Namespace, mode: DensificationMode) -> ScheduleConf
         prune_blend_from=int(args.prune_blend_from),
         render_all_on_preview=bool(args.evaluation),
         until_convergence=args.preset == "quality+",
+        opacity_control=str(getattr(args, "opacity_control", "reset")),
     )
 
 

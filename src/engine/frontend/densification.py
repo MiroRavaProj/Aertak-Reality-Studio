@@ -97,10 +97,14 @@ class DensificationController:
         min_blend_weight = (args.prune_blend_weight * self._image_width * self._image_height / 1e6
                             if ev.blend_prune else 0.0)
 
+        # The big-scale prune waits for the first reset, so the initial blobs split first. Without resets
+        # (--opacity-control reg) it waits as long after the window opens.
+        scale_prune_after = (args.densify_from + args.reset_every
+                             if getattr(args, "opacity_control", "reset") == "reg" else args.reset_every)
         if do_structure_step:
             stats = pipeline.structure_densifier.densify(structure_cfg, min_blend_weight)
         elif mode == DensificationMode.STRUCTURE_AWARE:
-            allow_scale_prune = it > args.reset_every
+            allow_scale_prune = it > scale_prune_after
             stats = pipeline.simple_densifier.run(
                 densify_cfg,
                 grad_thresh=args.grad_thresh,
@@ -113,7 +117,7 @@ class DensificationController:
                 min_blend_weight=min_blend_weight,
             )
         elif mode == DensificationMode.SIMPLE:
-            allow_scale_prune = it > args.reset_every
+            allow_scale_prune = it > scale_prune_after
             stats = pipeline.simple_densifier.run(
                 densify_cfg,
                 grad_thresh=args.grad_thresh,

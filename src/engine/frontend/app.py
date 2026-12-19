@@ -616,8 +616,10 @@ class TrainingApplication:
         streamed_bytes = (len(scene.train_indices) * scene.width * scene.height * 4
                           if self.device.info.type == spy.DeviceType.metal else 0)
         ppisp_view_count = len(scene.train_indices) if self._config.ppisp else 0
-        # The dead-splat tracking buffers (#68), counted only when the run uses them.
-        tracking = tracking_buffers(self._config.dead_splats)
+        # The dead-splat and rendered-step buffers (#68, #70), counted only when the run uses them.
+        regularization = getattr(self._config, "regularization", None)
+        tracking = tracking_buffers(getattr(self._config, "dead_splats", None),
+                                    regularization.opacity_weight if regularization is not None else 0.0)
 
         def cost(capacity: int) -> int:
             shape = {"max_splats": capacity, "width": scene.width,
@@ -1067,6 +1069,7 @@ class TrainingLoop:
         self.densify_mode = config.densify_mode
         self.densify_config = config.densify
         self.dead_splats = config.dead_splats
+        self.regularization = config.regularization
         self.ppisp_enabled = config.ppisp
         self.target_textures = target_textures
         self.structure_textures = structure_textures
@@ -1247,6 +1250,7 @@ class TrainingLoop:
                 ),
                 contextual_stbn=self._stbn_variables(camera_index),
                 ppisp_view_index=camera_index if self.ppisp_enabled else None,
+                opacity_reg=self._opacity_reg(self.training_step),
             ),
         )
 
@@ -1386,6 +1390,12 @@ class TrainingLoop:
 
     def _tracks_rendered(self, training_step: int) -> bool:
         return self.dead_splats.enabled and self._in_densify_window(training_step)
+
+    def _opacity_reg(self, training_step: int) -> float:
+        """lambda(t) of the opacity regularizer (#70); with --opacity-control both, only after its reset."""
+        start = self.schedule.first_reset() if self.schedule.config.opacity_control == "both" else 0
+        return self.regularization.opacity_weight_at(
+            training_step, self.schedule.config.optimization_steps, start)
 
     def _tracks_screen_grad(self, training_step: int) -> bool:
         """No densify tick reads the screen gradient after the last one."""

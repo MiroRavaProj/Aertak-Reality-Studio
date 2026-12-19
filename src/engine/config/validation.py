@@ -61,6 +61,15 @@ def validate_training_config(args: argparse.Namespace, *, n_cams: int, n_train: 
         value = float(getattr(args, flag, 0.0))
         if value < 0.0:
             raise ConfigError(f"--{flag.replace('_', '-')} must be >= 0 (0 = off), got {value}.")
+    opacity_reg = float(getattr(args, "opacity_reg", 0.0))
+    if opacity_reg < 0.0:
+        raise ConfigError(f"--opacity-reg must be >= 0 (0 = off), got {opacity_reg}.")
+    if float(getattr(args, "opacity_reg_decay", 1.0)) < 0.0:
+        raise ConfigError(f"--opacity-reg-decay must be >= 0, got {args.opacity_reg_decay}.")
+    control = getattr(args, "opacity_control", "reset")
+    if control != "reset" and opacity_reg <= 0.0:
+        raise ConfigError(f"--opacity-control {control} replaces resets with the opacity regularizer: "
+                          f"it needs --opacity-reg > 0.")
     dead_fraction = float(getattr(args, "max_dead_fraction", 0.02))
     if not 0.0 < dead_fraction <= 1.0:
         raise ConfigError(f"--max-dead-fraction must be in (0, 1], got {dead_fraction}.")

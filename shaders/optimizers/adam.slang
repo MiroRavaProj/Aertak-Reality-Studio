@@ -24,6 +24,8 @@ struct AdamConfig
     // Both 0 turns it off. Mirrored by engine.backend.optimize.adam.
     float colour_range_hi;
     float colour_range_lo;
+    // lambda(t) of the opacity regularizer on the splats rendered at `step` (#70); 0 turns it off.
+    float opacity_reg;
 };
 
 float adam_scalar(
@@ -68,6 +70,14 @@ float3 colourRangeGradient(float3 sh0, float w_hi, float w_lo)
     return (2.0 * SH_C0) * (w_hi * max(c - 1.0, 0.0) + w_lo * min(c, 0.0));
 }
 
+// d/dx of the L1 opacity pull lambda * sigmoid(x), with the tangent at 0 for x >= 0: an opaque splat keeps a
+// steady pull of 0.25 lambda instead of one that vanishes as sigmoid -> 1; a faint one is left to the dead test.
+float opacityRegGradient(float x, float weight)
+{
+    float s = sigmoid(x);
+    return weight * (x >= 0.0 ? 0.25 : s * (1.0 - s));
+}
+
 [shader("compute")]
 [numthreads(256, 1, 1)]
 void adamStep(
@@ -91,6 +101,8 @@ void adamStep(
     RWStructuredBuffer<fixed_t> grad_color_b,
     // Cluster-cull mask; all ones when culling is disabled.
     StructuredBuffer<uint> cluster_visible,
+    // The step the backward last rendered each splat (#68); read only when cfg.opacity_reg > 0.
+    StructuredBuffer<uint> last_rendered,
     uniform AdamConfig cfg,
     uniform float pixels_per_step)
 {
@@ -143,6 +155,9 @@ void adamStep(
     // The range term is added after the per-pixel scaling, so its weight does not depend on the frame size.
     if (cfg.colour_range_hi > 0.0 || cfg.colour_range_lo > 0.0)
         g_color += colourRangeGradient(g.sh0, cfg.colour_range_hi, cfg.colour_range_lo);
+    // The opacity regularizer, in float after the per-pixel scaling: never quantized by the fixed point.
+    if (cfg.opacity_reg > 0.0 && last_rendered[idx] == cfg.step)
+        g_op += opacityRegGradient(g.opacity, cfg.opacity_reg);
 
     g.mean = adam_vec3(g.mean, g_mean, s.mean_m, s.mean_v,
                        cfg.lr_mean, cfg.bias_correction1, cfg.bias_correction2);

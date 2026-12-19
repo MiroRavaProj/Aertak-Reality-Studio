@@ -11,6 +11,7 @@ from collections.abc import Sequence
 from engine.backend.compute.device import default_backend
 from engine.common.lens import parse_strength
 from engine.config.config import (
+    OPACITY_CONTROLS,
     DeadSplatConfig,
     DensifyConfig,
     LossConfig,
@@ -154,8 +155,22 @@ def build_parser() -> argparse.ArgumentParser:
                            "would remove, the peak's p10/p50/p90 and the share of large faint splats. "
                            "Reads the splats back on every tick.")
     _shared(parser, "reset_every")
-    parser.add_argument("--opacity-reg", type=float,
-                        default=RegularizationConfig.opacity_weight)
+    opacity = parser.add_argument_group(
+        "opacity regularizer (#70): keep opacity honest without, or with fewer, opacity resets")
+    opacity.add_argument("--opacity-reg", type=float, default=RegularizationConfig.opacity_weight,
+                         help="lambda0 of an L1 pull on the opacity of the splats rendered this step, "
+                              "applied in the Adam step in float: it adds lambda(t) * (logit >= 0 ? 0.25 : "
+                              "sigmoid(1 - sigmoid)) to the logit's gradient, in units of the per-pixel-mean "
+                              "loss gradient, with lambda(t) = lambda0 (p + 1) (1 - t / T)^p. Try 0.002 to "
+                              "0.02. 0 = off (default). Before #70 this was a weaker pull divided by the "
+                              "splat count, on every splat of a visible cluster.")
+    opacity.add_argument("--opacity-reg-decay", type=float, default=RegularizationConfig.opacity_decay,
+                         help="the power p of the regularizer's decay to 0 at the end of the run "
+                              "(default 1: linear; 2 front-loads it); 0 = a constant weight lambda0.")
+    opacity.add_argument("--opacity-control", choices=OPACITY_CONTROLS, default="reset",
+                         help="reset (default): the periodic opacity resets of --reset-every, as before; "
+                              "reg: no resets, the regularizer alone (needs --opacity-reg); both: one reset "
+                              "at --reset-every and the regularizer after it.")
     parser.add_argument("--scale-reg", type=float, default=RegularizationConfig.scale_weight)
     _shared(parser, "anisotropy_reg")
     _shared(parser, "export_cleanup")
