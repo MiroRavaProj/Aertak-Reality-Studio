@@ -23,6 +23,7 @@ from engine.backend.densify.morton import morton_bounds
 from engine.backend.densify.structure_tensor import StructureTensor
 from engine.backend.memory.budget import (
     GIB, allocated_bytes, available_bytes, fit_capacity, host_memory_bytes, in_use, max_buffer_bytes)
+from engine.backend.optimize.colour_stats import format_colour_gradient_statistics, parse_step_list
 from engine.backend.platform import query_video_memory
 from engine.backend.render.pipeline import (
     TrainingPipeline,
@@ -591,6 +592,7 @@ class TrainingApplication:
         self._pipeline.rasterizer.natural_vignetting = self.args.natural_vignetting if strength is None else strength
         self._pipeline.mip_filter.set_cameras(
             [scene.colmapScene.images[i].camera for i in scene.train_indices])
+        self._pipeline.colour_grad_stats_at = parse_step_list(getattr(self.args, "colour_grad_stats", ""))
 
     def _grows_only_inside(self, points: dict) -> bool:
         """Whether splats around the region stay as they are: detail in them would be left out in the end.
@@ -1253,6 +1255,9 @@ class TrainingLoop:
         with self.instrumentation.step(context, pipeline, self.runtime.queue_limiter):
             pipeline.train_step(context.camera_entry.camera, lrs=context.learning_rates,
                                 contextual=context.iteration_contextual_variables)
+        if pipeline.colour_grad_stats is not None:
+            print(format_colour_gradient_statistics(*pipeline.colour_grad_stats), flush=True)
+            pipeline.colour_grad_stats = None
         self.runtime.queue_limiter.record(pipeline.last_submit_id)
         if context.step_number % self.args.stream_every == 0:
             self.runtime.viewer.push_snapshot(pipeline)

@@ -20,7 +20,7 @@ from engine.common.sh import sh_rest_coeffs
 if TYPE_CHECKING:
     import slangpy as spy
 
-    from engine.config.config import AdamLRs
+    from engine.config.config import AdamLRs, RegularizationConfig
 
 # Must match optimizers/adam.slang.
 _BETA1 = 0.9
@@ -43,7 +43,8 @@ class AdamOptimizer(ComputePass):
                  primitive: PrimitiveStorage, adam: AdamResources,
                  gradients: GradientResources, sh: SphericalHarmonicsResources | None,
                  cluster_visible: spy.Tensor, capacity: int,
-                 width: int, height: int) -> None:
+                 width: int, height: int,
+                 regularization: RegularizationConfig | None = None) -> None:
         super().__init__(commands, kernels)
         self._primitive = primitive
         self._adam = adam
@@ -52,6 +53,12 @@ class AdamOptimizer(ComputePass):
         self._cluster_visible = cluster_visible
         self._capacity = capacity
         self._pixels = float(width * height)
+        # The colour terms Adam applies itself (both 0 = today's step, bit for bit).
+        if regularization is None:
+            self._colour_range, self._sh_decay = (0.0, 0.0), 0.0
+        else:
+            self._colour_range = regularization.colour_range_weights
+            self._sh_decay = max(float(regularization.sh_smoothness), 0.0)
         self.step_count = 0
 
     def reset(self) -> None:
@@ -85,6 +92,8 @@ class AdamOptimizer(ComputePass):
                     "bias_correction1": bc1,
                     "bias_correction2": bc2,
                     "step": self.step_count,
+                    "colour_range_hi": self._colour_range[0],
+                    "colour_range_lo": self._colour_range[1],
                 },
                 pixels_per_step=self._pixels)
 
@@ -106,7 +115,8 @@ class AdamOptimizer(ComputePass):
                 rest_floats=rest_floats,
                 active_rest_floats=active_rest,
                 max_splats=self._capacity,
-                step=self.step_count)
+                step=self.step_count,
+                sh_decay=self._sh_decay)
 
     def clear_state(self) -> None:
         """Zero every moment (after a wholesale parameter replacement)."""
