@@ -2,6 +2,27 @@
 
 Each release's section here is the top of its release page on GitHub.
 
+## 0.5.7
+
+This version is for Windows. The Mac app stays at 0.5.2 for now.
+
+**Fixed**
+- The alignment no longer stops with "index ... is out of bounds" when some photos give no features, such as the dark or blurred frames of a video without GPS. Those photos are now left out, and the others align as before. A project that failed this way aligns again without clearing anything (#111).
+- When an alignment stops on an error, the log now shows where it stopped, so a report tells us what went wrong.
+
+## 0.5.6
+
+This version is for Windows. The Mac app stays at 0.5.2 for now.
+
+**New**
+- **Pairs of photos without GPS** is a new advanced setting of the alignment step. **By what they show** (the default) compares a sample of each photo's features with every other photo's and matches each photo with the 24 that share the most. **Look-alike** pairs them as before, and stays for one release (#79).
+
+**Better**
+- Photos without GPS are matched with the photos that really overlap them, so there are 35–76 % fewer pairs to match. The sets we test align as well as before or better, and most of them faster: Charlie without GPS in 9.2 s instead of 11.9 s on an RTX 4090 (#79).
+- Frames of a video without GPS are matched along the video, and where the video comes back to a place it saw before. This works when the frames' names keep their order (#80).
+- Photos the first placement leaves out are now placed from the points they see, when enough of them agree. A phone video now places 98 of its 127 frames instead of 88, and all 648 frames of Frana are placed instead of 640. These two take a little longer, 25 s instead of 21 s and 192 s instead of 179 s, because there are more photos to adjust (#85).
+- A pair of photos whose turn does not fit with the pairs around it no longer bends the placement of the others. Pairs of photos taken from the same spot are used only for how the camera turned (#86).
+
 ## 0.5.5
 
 This version is for Windows. The Mac app stays at 0.5.2 for now.
