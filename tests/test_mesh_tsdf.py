@@ -147,3 +147,20 @@ def test_bricks_finished_apart_join_closed_and_within_tolerance(gpu_device) -> N
     report = check(seamless)
     assert report.ok() and report.boundary_edges == 0 and report.parts == 1, str(report)
     assert np.abs(np.linalg.norm(seamless.vertices, axis=1) - 1.0).max() < voxel
+
+
+@pytest.mark.parametrize("offset", [1e-6, 1e-4, 1e-3])
+def test_a_surface_a_hair_off_the_grid_makes_no_triangle_of_no_area(gpu_device, offset) -> None:
+    # A plane just off a level of grid points, far from the origin (as a site of a few hundred metres is): the
+    # cuts of the edges meeting at those points fall where a float cannot tell them from the points, and their
+    # triangles would have no area (nor a direction to wind by).
+    voxel, far = 0.05, np.array([500.0, 500.0, 0.0])
+    grid = Grid.covering(far + [-1.5, -1.5, -0.5], far + [1.5, 1.5, 1.0], voxel)
+    height = float(grid.origin[2]) + 16 * voxel + offset * voxel
+    eyes = [far + [x, y, 6.0] for x in (-1.0, 1.0) for y in (-1.0, 1.0)]
+    views = [_view(e, target=(e[0], e[1], 0.0), up=(0.0, 1.0, 0.0), depth_of=_plane_depth(height)) for e in eyes]
+    mesh, _ = join(fuse_volume(_fusion(gpu_device), grid, views, brick_blocks=64))
+    assert mesh.face_count > 100
+    report = check(mesh)
+    assert report.ok(), str(report)
+    assert (mesh.face_normals()[:, 2] > 0.99).all()

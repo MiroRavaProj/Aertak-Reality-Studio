@@ -341,7 +341,9 @@ void cutEdge(Cube c, uint a, uint b, float3 grid_origin, float voxel, uint3 key_
     key = ((l.z * key_dims.y + l.y) * key_dims.x + l.x) * 8u + dir;
     float s0 = c.s[lo];
     float s1 = c.s[hi];
-    float t = s0 / (s0 - s1);
+    // Never on a grid point: two edges meeting there would cut at the same place and make a triangle of no
+    // area (and no direction to wind it by). Clamped per edge, so both bricks of a shared edge agree.
+    float t = clamp(s0 / (s0 - s1), 0.01, 0.99);
     float3 p0 = grid_origin + float3(c.g + int3(lo_off)) * voxel;
     float3 p1 = grid_origin + float3(c.g + int3(lo_off + step)) * voxel;
     p = p0 + (p1 - p0) * t;
