@@ -110,6 +110,10 @@ class Survey:
             if a in at and b in at:
                 m = np.frombuffer(blob, np.uint32).reshape(r, 2).astype(np.int64)
                 i, j = at[a], at[b]
+                # Matches past a photo's keypoints: a pair with a photo without features, verified
+                # by an earlier version and kept in the database (#111). They are not matches.
+                if (m[:, 0] >= len(self.kp[i])).any() or (m[:, 1] >= len(self.kp[j])).any():
+                    continue
                 self.pairs.append((i, j, m) if i < j else (j, i, m[:, ::-1]))
         db.close()
         self.faces: list[np.ndarray | None] = [None] * n
