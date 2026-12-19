@@ -95,13 +95,21 @@ class Aligner:
                              "their matches do not join enough of them")
         return [name for name, k in zip(sv.names, ok) if k], rot[ok], pos[ok]
 
-    def refine(self, names: list[str], rotations, centres, looks, sparse: Path, gps: bool = True) -> None:
+    def refine(self, names: list[str], rotations, centres, looks, sparse: Path, gps: bool = True,
+               rest: list[str] = ()) -> None:
         """Adjust the photos from these poses; one COLMAP model per separate site in ``sparse``,
-        the biggest first. Without ``gps``, focal lengths are held softly to their EXIF values."""
+        the biggest first. Without ``gps``, focal lengths are held softly to their EXIF values.
+        ``rest``: photos without a pose, placed against the adjusted points where they can be (#85)."""
         self._stop.clear()
         out = self.work / "adjust"
         shutil.rmtree(out, ignore_errors=True)
         out.mkdir(parents=True)
+        if rest:
+            k = len(rest)
+            names = list(names) + list(rest)
+            rotations = np.concatenate([rotations, np.full((k, 3, 3), np.nan)])
+            centres = np.concatenate([centres, np.full((k, 3), np.nan)])
+            looks = np.concatenate([looks, np.zeros((k, 2))])
         np.savez(out / "start.npz", names=np.array(names), rotations=rotations, centres=centres,
                  looks=looks)
         job = {"start": str(out / "start.npz"), "database": str(self.database),

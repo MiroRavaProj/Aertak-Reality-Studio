@@ -491,7 +491,8 @@ class SurveyEngine(threading.Thread):
         centres = fit.apply(centres)
         rots = rots @ fit.rotation.T
         looks = centres[:, :2]
-        self._step("refining", lambda: self.adjuster.refine(got, rots, centres, looks, sparse, gps=False))
+        rest = [n for n in names if n not in set(got)]
+        self._step("refining", lambda: self.adjuster.refine(got, rots, centres, looks, sparse, gps=False, rest=rest))
         return self._step("placing", lambda: self._place(sparse))
 
     def _views(self, names: list[str], rotations: np.ndarray) -> np.ndarray:
