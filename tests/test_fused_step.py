@@ -57,7 +57,7 @@ M_IDX = [0, 1, 2, 6, 7, 8, 12, 13, 14, 15, 20, 22, 23, 24]
 BETA1 = 0.9
 
 
-def _first_moments(p, sh_degree: int) -> tuple[np.ndarray, np.ndarray | None]:
+def _first_moments(p, sh_degree: int, opacity_reg: float = 0.0) -> tuple[np.ndarray, np.ndarray | None]:
     """One step with every learning rate 0: Adam's first moment is (1 - beta1) times the gradient it was
     given, per pixel, and nothing moves."""
     from engine.config.config import AdamLRs
@@ -65,7 +65,7 @@ def _first_moments(p, sh_degree: int) -> tuple[np.ndarray, np.ndarray | None]:
 
     cam = simple_camera(40, 32, eye=(-0.3, -0.2, 0.0), target=(0.0, 0.0, 4.0), fovy_degrees=55.0)
     p.train_step(cam, lrs=AdamLRs(mean=0.0, scale=0.0, rot=0.0, opacity=0.0, color=0.0, sh_rest=0.0),
-                 active_sh_degree=sh_degree)
+                 active_sh_degree=sh_degree, opacity_reg=opacity_reg)
     p.device.wait_for_idle()
     n = p.primitives.count()
     state = np.frombuffer(p.buffers.adam.state.storage.to_numpy().tobytes(), np.float32)
@@ -112,6 +112,31 @@ def test_the_fused_step_gives_adam_the_split_chains_gradients(gpu_device, sh_deg
         # The rest gradient comes from the same colour gradient and clamp mask on both paths (#88).
         np.testing.assert_allclose(fused_rest, split_rest, rtol=1e-5, atol=1e-12)
         assert np.abs(split_rest).max() > 0.0
+
+
+def test_the_fused_step_matches_the_split_chain_under_the_default_opacity_method(gpu_device) -> None:
+    """The opacity regularizer and the dead-splat test's peak weights, the default since #110: both paths add
+    the same pull to the opacity gradient, to the splats rendered this step only, and stamp the same peaks."""
+    from engine.backend.compute.fixed_point import fixed_point_format
+    from engine.config.config import DeadSplatConfig
+
+    def run(fused: bool):
+        p = _pipeline(gpu_device, fused, 2, dead_splats=DeadSplatConfig(weight=0.02))
+        m, rest = _first_moments(p, 2, opacity_reg=0.01)
+        n = p.primitives.count()
+        peak = p.buffers.densification.peak_weight.storage.to_numpy().view(np.uint32)[:n].copy()
+        return p, m, rest, peak
+
+    split_p, split, split_rest, split_peak = run(False)
+    _, fused, fused_rest, fused_peak = run(True)
+    fmt = fixed_point_format(split_p.slang_session)
+    quantum = (1.0 / fmt.scale) / (40 * 32) if np.dtype(fmt.dtype).kind == "i" else 0.0
+    bound = 4.0 * quantum + 1e-5 * np.abs(split) + 1e-12
+    worst = np.abs(fused - split) / bound
+    assert worst.max() <= 1.0, (np.unravel_index(worst.argmax(), worst.shape), worst.max())
+    np.testing.assert_allclose(fused_rest, split_rest, rtol=1e-5, atol=1e-12)
+    assert split_peak.any()
+    np.testing.assert_array_equal(fused_peak, split_peak)
 
 
 def test_the_fused_step_repeats_bit_for_bit(gpu_device) -> None:
