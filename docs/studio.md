@@ -210,6 +210,36 @@ new model, as nothing was trained out there.
 Photos also show what is behind the region. Training and refining model that roughly too, and leave it out of the
 result: without it, splats in the region would imitate the walls behind a person, for example.
 
+## Photo colours
+
+Photos of one place seldom agree on brightness and colour: the camera picks its exposure and white balance
+for every shot, and the light changes during a flight. Training learns, for every photo, how its camera made
+that picture of the scene (exposure, colour, tone curve), and keeps the model itself free of it, with the
+colours of the average photo. In **Settings**, under appearance:
+
+- **Photo colour model**: `chroma` (default) lets each photo move hue and saturation, never brightness;
+  `white_balance` only red and blue gains.
+- **Keep the model as bright as**: `gain` (default) the average photo in linear light; `stops` the average
+  exposure in stops, which leaves the model darker when the exposures differ.
+
+The training command line also has `--ppisp-optimizer` (`adagrad`, default, or `adam`), `--no-ppisp-response`,
+and `--appearance-start`: where each photo begins, `anchor` (default), `solve`, `exif` or `off`.
+
+What each photo's camera did is kept beside the model, `model.appearance.json`, and the viewer can show the
+model as any one photo saw it.
+
+**Large surveys.** The alignment solves every photo's exposure and white balance from the points the photos
+share ([alignment](alignment.md#appearance)), and each tile starts from it and keeps its average, so the tiles
+share one brightness. When the photos disagree too much for that (median residual above 0.25 stops), tiles
+start from neutral. After training, the photos two tiles both trained on show how far their models differ:
+the `[seams]` line of the log. Above 1% in brightness or 0.002 in chromaticity, every tile's colours are
+mapped to those of the tile with the most photos before the join.
+
+**Scores.** Besides PSNR and SSIM on held-out photos, the run report gives `psnr_cc` and `ssim_cc`, after the
+best quadratic colour fit of each render to its photo, and `psnr_isp`, after the photo's own ISP fitted on its
+left half, scored on the right half. A held-out photo's exposure cannot be learned, so these show the model's
+quality apart from how well it guesses that.
+
 ## Command line
 
 ```

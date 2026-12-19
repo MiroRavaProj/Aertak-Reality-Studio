@@ -46,6 +46,7 @@ class Photo:
     camera: str = ""
     panorama: bool = False
     partial: bool = False  # A panorama that shows too little of the sphere, or does not say what part: not usable.
+    exposure: float | None = None  # log2(t ISO / N^2) from EXIF (:func:`exposure_of`); None when not recorded.
 
     @property
     def located(self) -> bool:
@@ -149,7 +150,28 @@ def read_photo(path: Path, root: Path | None = None, label: str = "", need_gps: 
     return Photo(path=path, name=name, lat=lat, lon=lon, alt=alt, width=width, height=height,
                  stream=stream, order=order, rel_alt=xmp["rel_alt"], pitch=xmp["pitch"],
                  yaw=xmp["yaw"], roll=xmp["roll"], camera=camera,
-                 panorama=kind in ("whole", "part"), partial=kind == "unusable")
+                 panorama=kind in ("whole", "part"), partial=kind == "unusable", exposure=exposure_of(exif, sub))
+
+
+EXPOSURE_TIME, F_NUMBER, ISO = 0x829A, 0x829D, 0x8827
+
+
+def exposure_of(exif, sub) -> float | None:
+    """How much light the camera let in, in stops: log2(t ISO / N^2) from the exposure time t (s), the
+    f-number N and the ISO of the EXIF sub-IFD ``sub`` (or of ``exif`` itself, where some cameras put them);
+    None when one is missing or not a positive number."""
+    def number(tag: int) -> float:
+        value = sub.get(tag, exif.get(tag))
+        if isinstance(value, (tuple, list)):  # ISO as a list of values: the first.
+            value = value[0] if value else None
+        try:
+            return float(value)
+        except (TypeError, ValueError, ZeroDivisionError):
+            return math.nan
+    t, n, iso = number(EXPOSURE_TIME), number(F_NUMBER), number(ISO)
+    if not all(math.isfinite(v) and v > 0.0 for v in (t, n, iso)):
+        return None
+    return math.log2(t * iso / (n * n))
 
 
 def _camera(rel: Path, exif, sub, width: int, height: int) -> str:

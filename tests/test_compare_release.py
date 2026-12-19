@@ -80,7 +80,21 @@ def test_results_table(tmp_path, after_psnr, word) -> None:
     text = cr.write_results(tmp_path, runs, {"before": "v0.5.2 1f31a65", "after": "campaign/g0"}, "0.5.3")
     assert (tmp_path / "results.md").read_text(encoding="utf-8") == text
     assert "# Release benchmark 0.5.3" in text and "| **difference** |" in text and word in text
-    assert "| before 0 | 20.0 | 88 | 17.0 | 2,540,000 | 23.820 | 0.7190 | 4,096 |  |" in text
+    assert "| before 0 | 20.0 | 88 | 17.0 | 2,540,000 | 23.820 | 0.7190 |  |  |  | 4,096 |  |" in text
+
+
+def test_colour_corrected_scores_are_shown_and_never_judged(tmp_path) -> None:
+    """#73: the corrected scores sit beside the raw ones; a release before them has none, and they do not
+    enter the verdict."""
+    runs = [_run("before", 0), _run("before", 1),
+            *(_run("after", s, psnr_cc=26.5 + s, ssim_cc=0.75, psnr_isp=25.0) for s in (0, 1))]
+    text = cr.write_results(tmp_path, runs, {"before": "v0.5.9", "after": "campaign/g4"}, "0.5.10")
+    assert "PSNR cc dB" in text and "| after 0 | 20.0 | 88 | 17.0 | 2,540,000 | 23.820 | 0.7190 | 26.500 | 0.7500 | 25.000 |" in text
+    assert "| **after, mean** | 20.0 | 88 | 17.0 | 2,540,000 | 23.820 | 0.7190 | 27.000 | 0.7500 | 25.000 |" in text
+    assert "| **difference** | +0.0 (+0.0%) | +0 | +0.0 (+0.0%) | +0 | +0.000 | +0.0000 |  |  |  |" in text
+    assert "**PASS**" in text
+    worse = [_run("before", 0, psnr_cc=30.0), _run("after", 0, psnr_cc=20.0)]
+    assert cr.verdict(worse[:1], worse[1:]) == []
 
 
 def test_progress_shows_each_tenth_of_the_training(tmp_path, capsys) -> None:

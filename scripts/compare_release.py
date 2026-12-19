@@ -555,6 +555,9 @@ def one_run(c: Checkout, dataset: str, folder: Path, seed: int, where: Path, api
     record.update(train_wall_s=float(report["timing"]["train_wall_s"]), train_process_s=wall,
                   splats=int(report["model"]["n_gaussians"]), psnr=float(report["quality"]["psnr_srgb"]),
                   ssim=float(report["quality"]["ssim_srgb"]), test_views=int(report["quality"]["n_test_views"]),
+                  # Each photo's colour taken out (#73); not in runs of versions before it.
+                  psnr_cc=report["quality"].get("psnr_cc"), ssim_cc=report["quality"].get("ssim_cc"),
+                  psnr_isp=report["quality"].get("psnr_isp"),
                   allocated_mb=float(report["memory"]["total_mb"]), train_vram_bytes=watch.peak_bytes)
     record["shared"] |= watch.shared
     record["peak_vram_bytes"] = max(record["align_vram_bytes"], record["train_vram_bytes"])
@@ -660,6 +663,9 @@ METRICS = (  # key, title, format, which way is better
     ("splats", "Splats", "{:,}", None),
     ("psnr", "PSNR dB", "{:.3f}", "higher"),
     ("ssim", "SSIM", "{:.4f}", "higher"),
+    ("psnr_cc", "PSNR cc dB", "{:.3f}", "higher"),
+    ("ssim_cc", "SSIM cc", "{:.4f}", "higher"),
+    ("psnr_isp", "PSNR isp dB", "{:.3f}", "higher"),
     ("peak_vram_bytes", "Peak VRAM MB", "{:,.0f}", "lower"),
 )
 REPEATED = ("registered", "points", "splats", "psnr", "ssim", "allocated_mb", "model_sha256")
@@ -667,6 +673,11 @@ REPEATED = ("registered", "points", "splats", "psnr", "ssim", "allocated_mb", "m
 
 def mean(records: list[dict], key: str) -> float:
     return sum(float(r[key]) for r in records) / len(records)
+
+
+def shown_mean(records: list[dict], key: str) -> float | None:
+    """The mean for the table; None when a run has no value (a version before the score existed)."""
+    return None if any(r.get(key) is None for r in records) else mean(records, key)
 
 
 def verdict(before: list[dict], after: list[dict]) -> list[str]:
@@ -720,7 +731,9 @@ def _show(key: str, fmt: str, value: float | None) -> str:
     return fmt.format(value)
 
 
-def _difference(key: str, fmt: str, before: float, after: float) -> str:
+def _difference(key: str, fmt: str, before: float | None, after: float | None) -> str:
+    if before is None or after is None:
+        return ""
     delta = after - before
     if key == "peak_vram_bytes":
         return f"{delta / 2**20:+,.0f} ({100 * delta / before:+.1f}%)" if before else ""
@@ -760,9 +773,10 @@ def write_results(out: Path, records: list[dict], sides: dict[str, str], version
                 lines.append(f"| {name} | " + " | ".join(cells) + f" | {'yes' if r['shared'] else ''} |")
         if rows["before"] and rows["after"]:
             for name, picked in (("before", rows["before"]), ("after", rows["after"])):
-                cells = [_show(k, f, mean(picked, k)) for k, _, f, _ in METRICS]
+                cells = [_show(k, f, shown_mean(picked, k)) for k, _, f, _ in METRICS]
                 lines.append(f"| **{name}, mean** | " + " | ".join(cells) + " | |")
-            cells = [_difference(k, f, mean(rows["before"], k), mean(rows["after"], k)) for k, _, f, _ in METRICS]
+            cells = [_difference(k, f, shown_mean(rows["before"], k), shown_mean(rows["after"], k))
+                     for k, _, f, _ in METRICS]
             lines.append("| **difference** | " + " | ".join(cells) + " | |")
             failures[dataset] = verdict(rows["before"], rows["after"])
             lines += ["", "PASS" if not failures[dataset] else "FAIL: " + ", ".join(failures[dataset])]
@@ -782,7 +796,11 @@ def write_results(out: Path, records: list[dict], sides: dict[str, str], version
               "", f"Limits, on the mean over seeds of each dataset: held-out PSNR at most "
               f"{LIMITS['psnr_db']} dB lower, SSIM at most {LIMITS['ssim']} lower, alignment and training at most "
               f"{100 * LIMITS['time_fraction']:.0f}% slower, no fewer registered photos, peak VRAM at most "
-              f"{100 * LIMITS['vram_fraction']:.0f}% higher.", ""]
+              f"{100 * LIMITS['vram_fraction']:.0f}% higher.",
+              "", "PSNR cc and SSIM cc score each held-out render after the quadratic colour fit to its photo "
+              "(Mip-NeRF 360); PSNR isp after Aertak's own ISP fitted on the photo's left half, on the right half "
+              "(#73). They are shown beside the raw scores and do not enter the verdict; a run of a version "
+              "before them has none.", ""]
     text = "\n".join(lines)
     (out / "results.md").write_text(text, encoding="utf-8")
     return text

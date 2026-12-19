@@ -14,6 +14,7 @@ from engine.config.config import (
     QUALITY_STEPS,
     CompositorConfig,
     DeadSplatConfig,
+    IspConfig,
     RegularizationConfig,
     ScheduleConfig,
     ShaderSpecialization,
@@ -433,6 +434,19 @@ SETTINGS: tuple[Setting, ...] = (
             about="Fit exposure, white balance and tone response for each training view.",
             help="Fit per-view exposure, white balance and camera response during training "
                  "(Deutsch et al., arXiv:2601.18336). Evaluation and export use canonical appearance."),
+    Setting("ppisp_colour", "photo colour model", "appearance", str, default=IspConfig.colour,
+            choices=IspConfig.COLOURS,
+            about="How each photo's colour may differ from the model's: 'chroma' moves hue and saturation "
+                  "and never brightness; 'white_balance' only red and blue gains.",
+            help="per-photo colour model of the ISP: 'chroma' = a homography of chromaticity that keeps "
+                 "R+G+B (8 parameters, PPISP); 'white_balance' = red and blue gains of unit geometric mean."),
+    Setting("ppisp_gauge", "keep the model as bright as", "appearance", str, default=IspConfig.gauge,
+            choices=IspConfig.GAUGES,
+            about="'gain': the average photo in linear light. 'stops': the average exposure in stops, "
+                  "which leaves the model darker when the photos' exposures differ.",
+            help="what the per-photo ISP keeps fixed over all photos: 'gain' = the mean gain 2^e is 1, so the "
+                 "canonical model is as bright as the average photo; 'stops' = the mean exposure in stops is "
+                 "0 (the geometric mean gain), which darkens it by the spread of the exposures."),
     Setting("sh_degree", "SH degree", "appearance", int, default=2,
             about="View-dependent colour (spherical harmonics) for shine and "
                   "reflections. SH3: about +0.3 dB, but ~40% slower and more memory.",
