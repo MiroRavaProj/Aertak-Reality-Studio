@@ -17,6 +17,19 @@ Each release's section here is the top of its release page on GitHub.
 **Fixed**
 - A COLMAP model in binary form with OPENCV or fisheye cameras was read wrong from the first such camera on. Scenes with SIMPLE_RADIAL, RADIAL, OPENCV and FULL_OPENCV cameras now load, text or binary, and train through their lens (#54).
 
+## 0.5.16
+
+This version is for Windows. The Mac app stays at 0.5.2 for now.
+
+**New**
+- The viewer can show the model's depth: tick **Depth** in the viewport settings. Near and far are coloured on a scale around the point you orbit, and shaded by the surface's slope, so you can see shapes, gaps and floaters that the colours hide (#50).
+- The surface model has a new advanced setting, **Heights from**: *Splat centres*, as before and still the default, or *The rendered model*. Rendered heights come from the model as the orthophoto sees it, the highest of 3 × 3 pixels per cell; where the model hides less than half of the ground (water, glass, gaps) the cell has no height. On Charlie they fill more cells than the centres (48% against 46%; 74% against 55% inside Campogalliano's region) and are as close to Metashape's tie points (median 0.39 m both), at about five times the job time (#51).
+- `scripts/dsm_check.py` checks a surface model against reference points, such as an alignment's 3D points: how many cells have a height, the shift between the two, and the height error that remains (#51).
+
+**Changed**
+- The surface model from splat centres no longer reserves the graphics card in the queue; only rendered heights do, as much as the orthophoto.
+- No change to alignment, training or the held-out scores: the benchmark against 0.5.15 is within noise on Charlie, Papi and Paestum.
+
 ## 0.5.15
 
 This version is for Windows. The Mac app stays at 0.5.2 for now.

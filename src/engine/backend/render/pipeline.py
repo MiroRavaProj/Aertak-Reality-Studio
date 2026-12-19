@@ -539,6 +539,13 @@ class TrainingPipeline:
         with self.gpu_lock:
             return self.buffers.raster.output_image.to_numpy()[:height, :width]
 
+    def read_depth_image(self) -> tuple[np.ndarray, np.ndarray]:
+        """(expected, median) view depth of the last frame rendered with ``rasterizer.depth`` on, in scene
+        units, NaN where nothing was drawn or, for the median, nothing hid half the light (#50)."""
+        with self.gpu_lock:
+            alpha = self.buffers.raster.output_image.to_numpy()[..., 3]
+            return self.rasterizer.read_depth(alpha)
+
     def read_bin_debug(self) -> tuple[np.ndarray, np.ndarray, int, int]:
         r = self.buffers.raster
         with self.gpu_lock:
