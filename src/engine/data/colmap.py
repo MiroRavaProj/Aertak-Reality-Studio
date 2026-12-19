@@ -359,7 +359,7 @@ def load_colmap(
             first_face.setdefault(rec["name"], (view, proj))
 
     if face_sets > 1:
-        image_entries += _turned_faces(first_face, img_dir, face_sets, (width, height),
+        image_entries += _turned_faces(first_face, img_dir, face_sets, (width, height), len(image_entries),
                                        1 + max((e.image_id for e in image_entries), default=0))
 
     pts3d = (pts3d - origin).astype(np.float32)
@@ -399,10 +399,17 @@ def load_colmap(
     )
 
 
+# Of the RAM free when a scene loads, the share its training pictures may take with the turned faces; past it they
+# are left out. Training keeps every picture decoded (3 bytes a pixel), whether a file or cut.
+TURNED_RAM_SHARE = 0.5
+
+
 def _turned_faces(views: dict[str, tuple[np.ndarray, np.ndarray]], image_dir: Path, sets: int,
-                  size: tuple[int, int], next_id: int) -> list[ColmapImageEntry]:
+                  size: tuple[int, int], others: int, next_id: int) -> list[ColmapImageEntry]:
     """The faces of sets 1 and on of the panoramas among ``views`` (each picture's float64 view and its
-    projection) whose faces are cut from their files: the same camera, turned (:func:`engine.sfm.cube.turns`)."""
+    projection) whose faces are cut from their files: the same camera, turned (:func:`engine.sfm.cube.turns`).
+    None when, with the ``others`` pictures of the scene, they would not fit in the RAM free."""
+    from engine.common import ram
     from engine.data.panoramas import cutter, shown_in
     from engine.sfm import cube
     from engine.sfm.undistort import LEAST_FACE
@@ -428,6 +435,12 @@ def _turned_faces(views: dict[str, tuple[np.ndarray, np.ndarray]], image_dir: Pa
                                         camera=Camera(view_matrix=turned.astype(np.float32),
                                                       proj_matrix=proj.astype(np.float32), image_size=size)))
             next_id += 1
+    free = ram.free_ram_bytes()
+    need = (others + len(out)) * size[0] * size[1] * 3
+    if out and free is not None and need > TURNED_RAM_SHARE * free:
+        print(f"[colmap] 360 panoramas train on one set of faces, not {sets}: with the turned ones the pictures "
+              f"would take {need / 2**30:.1f} GB of the {free / 2**30:.1f} GB of RAM free", flush=True)
+        return []
     if out:
         print(f"[colmap] {len(seen)} panoramas also train on {sets - 1} turned set of faces "
               f"({len(out)} pictures)", flush=True)

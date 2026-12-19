@@ -4,10 +4,14 @@
 from __future__ import annotations
 
 import os
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 
 import cv2
 import numpy as np
 
+from engine.common import ram
 from engine.data import panoramas as P
 from engine.data.colmap import ColmapImageEntry, load_colmap, read_colmap_image
 from engine.frontend.scene import holdout_split
@@ -97,6 +101,64 @@ def test_the_turned_set_is_added_after_every_other_picture(tmp_path):
         np.testing.assert_allclose(centre(view), centre(ref), atol=1e-5)
         np.testing.assert_array_equal(e.camera.proj_matrix, front.camera.proj_matrix)
     assert one.scene_extent == two.scene_extent
+
+
+def test_the_turned_set_is_left_out_when_the_pictures_would_not_fit_in_memory(tmp_path, monkeypatch, capsys):
+    root = scene(tmp_path)
+    pictures = 25 * SIZE * SIZE * 3  # 13 pictures, with the turned ones 25.
+    monkeypatch.setattr(ram, "free_ram_bytes", lambda: int(2.1 * pictures))
+    assert len(load_colmap(root, downsample=1, face_sets=2).images) == 25
+    monkeypatch.setattr(ram, "free_ram_bytes", lambda: int(1.9 * pictures))
+    assert len(load_colmap(root, downsample=1, face_sets=2).images) == 13
+    assert "train on one set of faces, not 2" in capsys.readouterr().out
+    monkeypatch.setattr(ram, "free_ram_bytes", lambda: None)  # Not known: as asked.
+    assert len(load_colmap(root, downsample=1, face_sets=2).images) == 25
+
+
+def cuts_at_once(tmp_path, monkeypatch, free):
+    """How many panoramas are cut at the same time by eight threads, with ``free`` bytes of RAM free."""
+    folder = scene(tmp_path, tuple("abcdef")) / "images"
+    monkeypatch.setattr(P, "_cutting", None)
+    monkeypatch.setattr(ram, "free_ram_bytes", lambda: free)
+    busy, most, lock, cut = [0], [0], threading.Lock(), cube.cut
+
+    def slow(*a, **k):
+        with lock:
+            busy[0] += 1
+            most[0] = max(most[0], busy[0])
+        time.sleep(0.05)
+        try:
+            return cut(*a, **k)
+        finally:
+            with lock:
+                busy[0] -= 1
+    monkeypatch.setattr(cube, "cut", slow)
+    names = [cube.face_name(f"{p}.360.png", 0) for p in "abcdef"]
+    with ThreadPoolExecutor(8) as pool:
+        assert all(f is not None for f in pool.map(lambda n: P.face(folder, n), names))
+    return most[0]
+
+
+def test_two_panoramas_are_cut_at_a_time(tmp_path, monkeypatch):
+    assert cuts_at_once(tmp_path, monkeypatch, 1 << 40) == P.MOST_CUTTING == 2
+
+
+def test_one_panorama_is_cut_at_a_time_when_memory_is_short(tmp_path, monkeypatch):
+    sphere_pixels = 768 * 384
+    assert cuts_at_once(tmp_path, monkeypatch, 4 * P.CUT_BYTES_PER_PIXEL * sphere_pixels) == 1
+
+
+def test_panoramas_asked_for_one_face_are_not_all_kept(tmp_path, monkeypatch):
+    folder = scene(tmp_path, tuple("abcdef")) / "images"
+    cutter = P.cutter(folder)
+    cuts, cut = [], cube.cut
+    monkeypatch.setattr(cube, "cut", lambda *a, **k: cuts.append(1) or cut(*a, **k))
+    for p in "abcdef":
+        P.face(folder, cube.face_name(f"{p}.360.png", 0))
+    assert list(cutter._cuts) == [f"{p}.360.png" for p in "cdef"]
+    P.face(folder, cube.face_name("f.360.png", 1))  # Still kept: not cut again.
+    P.face(folder, cube.face_name("a.360.png", 1))  # Dropped: cut again.
+    assert len(cuts) == 7
 
 
 def test_scenes_with_face_files_train_on_one_set(tmp_path):

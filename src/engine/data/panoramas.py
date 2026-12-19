@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import threading
+from collections import OrderedDict
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -93,6 +94,32 @@ def write(image_dir: Path, hide_below: float | None = None, add: dict[str, Sourc
         path.write_text(json.dumps(data, indent=1), encoding="utf-8")
 
 
+# Host memory of one cut beyond the faces it gives, per pixel of the whole sphere: measured 30-36 bytes on Big Sur's
+# 7680 x 3840 panoramas (about 1 GB), with one face set and with two.
+CUT_BYTES_PER_PIXEL = 40
+# Cuts at the same time: OpenCV already spreads one over the cores, and two cut as fast as sixteen (Big Sur: 0.67 s a
+# panorama against 0.74 s), so more only cost memory. One when the RAM free is short of four cuts.
+MOST_CUTTING = 2
+# Panoramas cut and not yet all handed out: training asks for a panorama's faces one after the other, the viewer for
+# one face at a time; the oldest beyond these are dropped, and cut again if asked for.
+MOST_KEPT = 4
+
+_cutting: threading.Semaphore | None = None
+_cutting_lock = threading.Lock()
+
+
+def _cut_slot(sphere_pixels: int) -> threading.Semaphore:
+    """Who may cut now: :data:`MOST_CUTTING` at a time, one when memory is short (decided at the first cut)."""
+    global _cutting
+    with _cutting_lock:
+        if _cutting is None:
+            from engine.common import ram
+            free = ram.free_ram_bytes()
+            short = free is not None and free < 4 * MOST_CUTTING * CUT_BYTES_PER_PIXEL * sphere_pixels
+            _cutting = threading.Semaphore(1 if short else MOST_CUTTING)
+        return _cutting
+
+
 class _Cut:
     """One panorama's faces while some of them have not been handed out."""
 
@@ -110,7 +137,7 @@ class FaceCutter:
         self.found = sources(image_dir)
         self.sets = sets
         self._lock = threading.Lock()
-        self._cuts: dict[str, _Cut] = {}
+        self._cuts: OrderedDict[str, _Cut] = OrderedDict()
         self._maps: dict = {}
 
     def face(self, name: str) -> np.ndarray | None:
@@ -126,9 +153,14 @@ class FaceCutter:
                 self._cuts.clear()
             sets = self.sets
             cut = self._cuts.setdefault(photo, _Cut())
+            while len(self._cuts) > MOST_KEPT:
+                self._cuts.popitem(last=False)
         with cut.lock:
             if cut.faces is None:
-                cut.faces = cube.cut(cube.read_sphere(source.path), source.size, source.size / 2, self._maps, sets)
+                where = cube.place(source.path)
+                with _cut_slot(where.wide * where.high):
+                    cut.faces = cube.cut(cube.read_sphere(source.path), source.size, source.size / 2, self._maps,
+                                         sets)
             out = cut.faces[face]
             cut.taken.add(face)
             if len(cut.taken) == len(cut.faces):
@@ -145,8 +177,6 @@ class FaceCutter:
 
 _cutters: dict[str, FaceCutter] = {}
 _cutters_lock = threading.Lock()
-
-
 
 
 def cutter(image_dir: Path, sets: int = 1) -> FaceCutter:

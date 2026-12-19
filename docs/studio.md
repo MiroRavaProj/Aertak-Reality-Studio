@@ -170,7 +170,8 @@ drone that hardly moved, the model and the orthophoto have a hole.
 Training cuts the faces it learns from straight from each panorama's file, with nothing written in between; turn
 on **Write 360° faces as pictures** to have them in the project's folder for another program. **360° face sets**
 in the training step's advanced settings trains on a second, turned cube of faces as well (on by default), so
-that no part of the view always falls at the edge of a face.
+that no part of the view always falls at the edge of a face. It doubles the memory the panoramas' pictures take;
+when that would be more than half the RAM free, training uses one cube and says so.
 
 ## Photos without GPS
 

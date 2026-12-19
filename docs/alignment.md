@@ -147,7 +147,13 @@ survey mixes panoramas with ordinary photos.
 - Training also uses a second cube, turned 45° about the vertical and 35.26° about the horizontal, so that its
   corners fall on the middles of the first cube's faces: every direction is within 47° of a face's middle in
   one of the two, against 55° in one cube (**360° face sets**, 2 by default; `--face-sets`). Held-out scores use
-  the first cube only, as before.
+  the first cube only, as before; `--eval-face-set 1` scores them on the turned one, whose directions no face of a
+  trained panorama starts from.
+- Memory: training keeps every picture decoded, files or not, so the turned cube doubles a panorama's share
+  (Big Sur at full size: 10.7 GB of pictures with one cube, 21.5 GB with two). When the pictures with the turned
+  cube would take more than half the RAM free, training leaves it out and says so. A cut needs about 1 GB beyond its
+  faces for a 7680 × 3840 panorama; two are cut at a time (OpenCV already uses every core for one), one when the
+  RAM free is short.
 - A panorama is held out of training whole, and counts as two photos when a survey is split into tiles.
 - The feature sheet is cut on the GPU, on Windows always over Direct3D 12 (reading back over Vulkan is many times
   slower there). Where the GPU cannot do a step, all processor cores do it, in processes.

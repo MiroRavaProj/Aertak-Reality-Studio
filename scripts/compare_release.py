@@ -58,7 +58,7 @@ SOURCES = {
     "bigsur": Path(r"D:\Datasets\BigSur-360\images"),
 }
 DATASETS = ("charlie", "papi", "paestum")
-# Only when named in --datasets: 100 real 360 panoramas of 7680 x 3840 (CC BY 4.0), for the 360 groups.
+# Only when asked (--bigsur), for the 360 groups: 100 real 360 panoramas of 7680 x 3840 (CC BY 4.0).
 OPTIONAL_DATASETS = ("bigsur",)
 # Run only when asked (--frana), seed 0 only: a video of a large scene, about 6 million splats.
 EXTRA_DATASETS = ("frana",)
@@ -793,6 +793,8 @@ def write_results(out: Path, records: list[dict], sides: dict[str, str], version
 def run(a: argparse.Namespace) -> None:
     out = a.out
     out.mkdir(parents=True, exist_ok=True)
+    if getattr(a, "bigsur", False) and "bigsur" not in a.datasets:
+        a.datasets = [*a.datasets, "bigsur"]
     data = prepare(a.data, optional=tuple(d for d in a.datasets if d in OPTIONAL_DATASETS))
     sides = {"before": checkout("before", a.before, out, a.before_python),
              "after": checkout("after", a.after, out, a.after_python)}
@@ -956,8 +958,7 @@ def main() -> None:
     c.add_argument("--out", type=Path, required=True, help=r"e.g. D:\Aertak Research\bench\runs\0.5.3")
     c.add_argument("--data", type=Path, default=BENCH / "data")
     c.add_argument("--datasets", type=lambda s: [d for d in s.split(",") if d], default=list(DATASETS),
-                   help="comma-separated; empty (\"\") with --frana for Frana alone; bigsur (100 360 panoramas) "
-                        "only when named")
+                   help="comma-separated; empty (\"\") with --frana for Frana alone")
     c.add_argument("--seeds", type=lambda s: [int(x) for x in s.split(",")], default=[0, 1])
     c.add_argument("--api", default="vulkan", choices=("vulkan", "d3d12", "metal"))
     c.add_argument("--before-python", default="", help="default: the checkout's runtime, else this Python")
@@ -971,6 +972,9 @@ def main() -> None:
                    help="run the before side even when it is cached, and refresh the cache")
     c.add_argument("--frana", action="store_true",
                    help="also Frana (a video, about 6M splats), seed 0 only: for the releases the plan names")
+    c.add_argument("--bigsur", action="store_true",
+                   help="also Big Sur (100 real 360 panoramas, 7680 x 3840), with the seeds of the others: for the "
+                        "360 groups")
     c.add_argument("--version", default="", help="for the title of results.md")
     c = sub.add_parser("report")
     c.add_argument("out", type=Path)
@@ -983,7 +987,7 @@ def main() -> None:
     if a.do == "prepare":
         prepare(a.data, frana=a.frana)
     elif a.do == "run":
-        unknown = set(a.datasets) - set(DATASETS) - set(OPTIONAL_DATASETS)
+        unknown = set(a.datasets) - set(DATASETS)
         if unknown:
             raise SystemExit(f"unknown datasets: {', '.join(sorted(unknown))}")
         run(a)
