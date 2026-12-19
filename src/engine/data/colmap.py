@@ -403,8 +403,9 @@ def _turned_faces(views: dict[str, tuple[np.ndarray, np.ndarray]], image_dir: Pa
                   size: tuple[int, int], next_id: int) -> list[ColmapImageEntry]:
     """The faces of sets 1 and on of the panoramas among ``views`` (each picture's float64 view and its
     projection) whose faces are cut from their files: the same camera, turned (:func:`engine.sfm.cube.turns`)."""
-    from engine.data.panoramas import cutter
+    from engine.data.panoramas import cutter, shown_in
     from engine.sfm import cube
+    from engine.sfm.undistort import LEAST_FACE
     cut = cutter(image_dir, sets)
     turns = cube.turns(sets)
     out: list[ColmapImageEntry] = []
@@ -417,6 +418,9 @@ def _turned_faces(views: dict[str, tuple[np.ndarray, np.ndarray]], image_dir: Pa
         view, proj = views[name]
         rotation = cube.ROTATIONS[face].T @ view[:3, :3]  # The panorama's own.
         for k in range(6, 6 * sets):
+            shown = shown_in(image_dir, photo, 64, k)  # A part-sphere panorama's: as its first set's are chosen.
+            if shown is not None and shown.mean() < LEAST_FACE:
+                continue
             turned = np.eye(4)
             turned[:3, :3] = turns[k] @ rotation
             turned[:3, 3] = turned[:3, :3] @ view[:3, :3].T @ view[:3, 3]

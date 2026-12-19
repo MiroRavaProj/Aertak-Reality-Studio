@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import math
 import re
+from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 
@@ -181,10 +182,98 @@ def looking_down(rotations: np.ndarray) -> np.ndarray:
     return np.stack([r[..., 0, :], -r[..., 2, :], r[..., 1, :]], axis=-2)
 
 
-def width_of(path: Path) -> int:
+_GPANO = {key: re.compile(rb"GPano:" + key.encode() + rb"""\s*(?:=\s*["']|>)\s*([^"'<]+)""") for key in (
+    "ProjectionType", "FullPanoWidthPixels", "FullPanoHeightPixels", "CroppedAreaImageWidthPixels",
+    "CroppedAreaImageHeightPixels", "CroppedAreaLeftPixels", "CroppedAreaTopPixels")}
+BLACK = 6  # A row of a panorama no brighter than this, at its top or bottom, is no picture (#57).
+LEAST_COVER = 0.25  # Of the sphere's height: a part-sphere panorama that shows less is left out.
+
+
+@dataclass(frozen=True)
+class Place:
+    """Where a panorama's picture lies on the whole sphere, in its own pixels: the sphere is ``wide`` x ``high``
+    (twice as wide as high) and the picture shows ``box`` (left, top, right, bottom) of it. A panorama that
+    shows the whole sphere has the box (0, 0, wide, high)."""
+    wide: int
+    high: int
+    box: tuple[int, int, int, int]
+
+    @property
+    def whole(self) -> bool:
+        return self.box == (0, 0, self.wide, self.high)
+
+    @property
+    def share(self) -> float:
+        """The share of the sphere's height that the picture shows."""
+        return (self.box[3] - self.box[1]) / self.high
+
+
+def gpano(head: bytes) -> dict[str, str]:
+    """The GPano numbers of a file's first bytes."""
+    return {k: m[1].strip().decode("ascii", "replace") for k, rx in _GPANO.items() if (m := rx.search(head))}
+
+
+def place_of(head: bytes, width: int, height: int) -> Place | None:
+    """Where a picture of ``width`` x ``height`` lies on the sphere, by its GPano block; None when it has none,
+    or says nothing that can be used."""
+    found = gpano(head)
+    if found.get("ProjectionType", "").lower() != "equirectangular":
+        return None
+    try:
+        full_w, full_h = float(found["FullPanoWidthPixels"]), float(found["FullPanoHeightPixels"])
+        crop_w = float(found.get("CroppedAreaImageWidthPixels", full_w))
+        crop_h = float(found.get("CroppedAreaImageHeightPixels", full_h))
+        left, top = float(found.get("CroppedAreaLeftPixels", 0)), float(found.get("CroppedAreaTopPixels", 0))
+    except (KeyError, ValueError):
+        return None
+    if min(full_w, full_h, crop_w, crop_h) <= 0:
+        return None
+    wide = round(full_w * width / crop_w)  # At the picture's own sharpness: it may have been made smaller since.
+    high = wide // 2  # Twice as wide as high, whatever the block says of the height: its numbers are shares of it.
+    if crop_w >= 0.99 * full_w and crop_h >= 0.99 * full_h:
+        return Place(wide, high, (0, 0, wide, high))
+    box = (round(left / full_w * wide), round(top / full_h * high),
+           round((left + crop_w) / full_w * wide), round((top + crop_h) / full_h * high))
+    box = (max(0, box[0]), max(0, box[1]), min(wide, box[2]), min(high, box[3]))
+    return Place(wide, high, box) if box[2] > box[0] and box[3] > box[1] else None
+
+
+def black_rows(grey: np.ndarray) -> tuple[int, int]:
+    """(rows at the top, rows at the bottom) of a grey picture that are black from edge to edge."""
+    dark = grey.max(axis=1) <= BLACK
+    top = int(np.argmin(dark)) if not dark.all() else len(dark)
+    bottom = int(np.argmin(dark[::-1])) if not dark.all() else len(dark)
+    return top, bottom
+
+
+@lru_cache(maxsize=4096)
+def _place(path: str, stamp: int) -> Place:
+    with open(path, "rb") as f:
+        head = f.read(131072)
     from PIL import Image
     with Image.open(path) as im:
-        return im.size[0]
+        width, height = im.size
+    found = place_of(head, width, height)
+    if found is not None:
+        return found
+    reduced = read(Path(path), cv2.IMREAD_REDUCED_GRAYSCALE_8)
+    top, bottom = black_rows(reduced)
+    scale = height / reduced.shape[0]
+    top, bottom = round(top * scale), round(bottom * scale)
+    if top + bottom < 0.01 * height:  # A black row or two at a pole is a picture of the dark.
+        top = bottom = 0
+    return Place(width, width // 2, (0, top, width, height - bottom))
+
+
+def place(path: Path) -> Place:
+    """Where a panorama's file lies on the sphere: by its GPano block, else whole but for black rows at its top
+    and bottom (#57)."""
+    return _place(str(path), Path(path).stat().st_mtime_ns)
+
+
+def width_of(path: Path) -> int:
+    """The width of the whole sphere of a panorama's file, at the file's own sharpness."""
+    return place(path).wide
 
 
 def read(path: Path, flags: int = cv2.IMREAD_COLOR) -> np.ndarray:
@@ -193,6 +282,44 @@ def read(path: Path, flags: int = cv2.IMREAD_COLOR) -> np.ndarray:
     if image is None:
         raise OSError(f"cannot read {path}")
     return image
+
+
+def read_sphere(path: Path) -> np.ndarray:
+    """A panorama's file as the whole sphere: a part-sphere picture is put in its place, black around it."""
+    picture = read(path)
+    where = place(path)
+    if picture.shape[:2] == (where.high, where.wide):
+        return picture
+    whole = np.zeros((where.high, where.wide, 3), np.uint8)
+    x0, y0, x1, y1 = where.box
+    if picture.shape[:2] != (y1 - y0, x1 - x0):  # A block whose numbers are not in the picture's own pixels.
+        picture = cv2.resize(picture, (x1 - x0, y1 - y0), interpolation=cv2.INTER_AREA)
+    whole[y0:y1, x0:x1] = picture
+    return whole
+
+
+MARGIN_PIXELS = 3  # Next to what a part-sphere panorama does not show, the cubic cut also reads the black.
+
+
+def covered(where: Place, size: int, focal: float, faces: np.ndarray) -> np.ndarray:
+    """(len(faces), size, size): the pixels of these faces (by their turns, :func:`turns`) that show what the
+    panorama shows, away from the black around a part-sphere picture by a few of its pixels."""
+    at = (np.arange(size) + 0.5 - size / 2) / focal
+    x, y = np.meshgrid(at, at)
+    d = np.einsum("kji,jn->kni", faces, np.stack([x.ravel(), y.ravel(), np.ones(x.size)]))
+    return covered_ways(where, d.reshape(-1, 3)).reshape(len(faces), size, size)
+
+
+def covered_ways(where: Place, ways: np.ndarray) -> np.ndarray:
+    """Which directions, in the panorama's frame, fall on what it shows (as :func:`covered`)."""
+    u = (np.arctan2(ways[:, 0], ways[:, 2]) / (2 * math.pi) + 0.5) * where.wide
+    v = (np.arctan2(ways[:, 1], np.hypot(ways[:, 0], ways[:, 2])) / math.pi + 0.5) * where.high
+    x0, y0, x1, y1 = where.box
+    m = MARGIN_PIXELS
+    keep = (v >= (y0 + m if y0 > 0 else -1)) & (v <= (y1 - m if y1 < where.high else where.high + 1))
+    if x0 > 0 or x1 < where.wide:
+        keep &= (u >= x0 + m) & (u <= x1 - m)
+    return keep
 
 
 def reduced(width: int, height: int, focal: float) -> tuple[int, int]:

@@ -91,10 +91,15 @@ def remap_table(model: str, params, target: Pinhole) -> tuple[np.ndarray, np.nda
     return (f[0] * x + c[0] - 0.5).astype(np.float32), (f[1] * y + c[1] - 0.5).astype(np.float32)
 
 
-def _into_faces(model: io.Model, cameras: set[int]) -> io.Model:
-    """``model`` with every photo of these cameras replaced by its six faces."""
+LEAST_FACE = 0.05  # A face of a part-sphere panorama that shows less of it than this is left out.
+
+
+def _into_faces(model: io.Model, cameras: set[int], left_out: dict[str, set[int]] | None = None) -> io.Model:
+    """``model`` with every photo of these cameras replaced by its six faces, but those ``left_out``."""
+    left_out = left_out or {}
     rows = [(i, k) for i, c in enumerate(model.camera_ids)
-            for k in (range(len(cube.FACES)) if c in cameras else (None,))]
+            for k in (range(len(cube.FACES)) if c in cameras else (None,))
+            if k is None or k not in left_out.get(model.names[i], ())]
     photo = np.array([i for i, _ in rows])
     turn = np.array([np.eye(3) if k is None else cube.ROTATIONS[k] for _, k in rows])
     return io.Model(names=[model.names[i] if k is None else cube.face_name(model.names[i], k) for i, k in rows],
@@ -151,6 +156,12 @@ def undistort_model(model_dir: Path, images: Path, out: Path, max_size: int,
         for k, _ in enumerate(pool.map(warp, ordinary)):
             progress(k + 1, total)
     panoramas = [(name, cid) for name, cid in zip(model.names, model.camera_ids) if cid in faces]
+    places = {name: cube.place(originals[name]) for name, _ in panoramas}
+    left_out = {}
+    for name, cid in panoramas:
+        if not places[name].whole:
+            shows = cube.covered(places[name], faces[cid], faces[cid] / 2, cube.ROTATIONS).mean(axis=(1, 2))
+            left_out[name] = {k for k in range(len(cube.FACES)) if shows[k] < LEAST_FACE}
     if face_files:
         jobs = [Cut(originals[name], faces[cid], faces[cid] / 2,
                     tuple(out / "images" / cube.face_name(name, k) for k in range(len(cube.FACES))))
@@ -161,10 +172,13 @@ def undistort_model(model_dir: Path, images: Path, out: Path, max_size: int,
         P.write(out / "images", add={name: P.Source(Path(originals[name]).resolve(), faces[cid])
                                      for name, cid in panoramas})
         progress(total, total)
+    if any(not p.whole for p in places.values()):
+        from engine.data import panoramas as P
+        P.write(out / "images", places=places)
     if stopped():
         raise RuntimeError("stopped")
     model.cameras_bin = io.write_cameras(cameras)
     if faces:
-        model = _into_faces(model, set(faces))
+        model = _into_faces(model, set(faces), left_out)
     io.write_model(model, out / "sparse")
     return model

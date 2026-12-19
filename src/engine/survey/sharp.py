@@ -193,7 +193,8 @@ class SharpPhotos:
             elif cube.split_name(name)[0] in cut:
                 out[name] = records[cid]
         used = {cube.split_name(w)[0] for w in out}
-        P.write(self.scene / "images", add={n: s for n, s in cut.items() if n in used})
+        P.write(self.scene / "images", add={n: s for n, s in cut.items() if n in used},
+                places={n: w for n, w in P.parts(flat / "images").items() if n in used})
         shutil.rmtree(lens, ignore_errors=True)
         shutil.rmtree(flat, ignore_errors=True)
         return out

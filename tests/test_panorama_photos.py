@@ -40,7 +40,9 @@ def save(path, picture, xmp: dict | None = None):
 
 def kind(path, which: str = "auto") -> str:
     photo = read_photo(path, path.parent, need_gps=False, panoramas=which)
-    return "whole" if photo.panorama else "part" if photo.partial else ""
+    if photo.panorama:
+        return "whole" if cube.place(path).whole else "part"
+    return "unusable" if photo.partial else ""
 
 
 def test_panoramas_are_recognized(tmp_path):
@@ -58,8 +60,13 @@ def test_the_file_says_whether_a_panorama_is_whole(tmp_path):
     noise = np.random.default_rng(0).integers(0, 256, (384, 768, 3), np.uint8)
     whole = save(tmp_path / "whole.jpg", noise, said)
     part = save(tmp_path / "part.jpg", noise, {**said, "FullPanoHeightPixels": 900, "CroppedAreaImageHeightPixels": 384})
+    sliver = save(tmp_path / "sliver.jpg", noise, {**said, "FullPanoHeightPixels": 1600,
+                                                   "CroppedAreaImageHeightPixels": 384})
+    blank = save(tmp_path / "blank.jpg", noise, {"ProjectionType": "equirectangular"})
     assert kind(whole) == "whole" and kind(part) == "part"
+    assert kind(sliver) == kind(blank) == "unusable"
     assert kind(whole, "never") == ""
+    assert read_photo(part, tmp_path, need_gps=False).name == "part.360.jpg"
 
 
 @pytest.mark.parametrize("face_files", [False, True])

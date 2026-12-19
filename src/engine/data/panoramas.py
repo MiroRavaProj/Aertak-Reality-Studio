@@ -14,11 +14,19 @@ from __future__ import annotations
 import json
 import threading
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
 
 from engine.sfm import cube
+
+
+def _stamp(image_dir: Path) -> int:
+    try:
+        return (Path(image_dir) / cube.BELOW_FILE).stat().st_mtime_ns
+    except OSError:
+        return 0
 
 
 @dataclass(frozen=True)
@@ -37,8 +45,36 @@ def sources(image_dir: Path) -> dict[str, Source]:
         return {}
 
 
-def write(image_dir: Path, hide_below: float | None = None, add: dict[str, Source] | None = None) -> None:
-    """Merge into a scene's ``panoramas.json``: the part hidden below, and panoramas whose faces are cut when read."""
+def parts(image_dir: Path) -> dict[str, cube.Place]:
+    """The part-sphere panoramas of a scene, by working name: where each lies on the sphere."""
+    return _parts(str(image_dir), _stamp(image_dir))
+
+
+@lru_cache(maxsize=16)
+def _parts(image_dir: str, stamp: int) -> dict[str, cube.Place]:
+    try:
+        data = json.loads((Path(image_dir) / cube.BELOW_FILE).read_text(encoding="utf-8"))
+        return {name: cube.Place(int(v[0]), int(v[1]), tuple(int(x) for x in v[2:6]))
+                for name, v in data.get("parts", {}).items()}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError):
+        return {}
+
+
+@lru_cache(maxsize=64)
+def _shown(where: cube.Place, size: int) -> np.ndarray:
+    return cube.covered(where, size, size / 2, cube.turns(cube.MAX_SETS))
+
+
+def shown_in(image_dir: Path, photo: str, size: int, face: int) -> np.ndarray | None:
+    """(size, size): the pixels of a face of a part-sphere panorama that show it; None for one of the whole sphere."""
+    where = parts(image_dir).get(photo)
+    return None if where is None else _shown(where, size)[face]
+
+
+def write(image_dir: Path, hide_below: float | None = None, add: dict[str, Source] | None = None,
+          places: dict[str, cube.Place] | None = None) -> None:
+    """Merge into a scene's ``panoramas.json``: the part hidden below, panoramas whose faces are cut when read,
+    and where part-sphere panoramas lie (training ignores what they do not show)."""
     path = Path(image_dir) / cube.BELOW_FILE
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
@@ -49,6 +85,9 @@ def write(image_dir: Path, hide_below: float | None = None, add: dict[str, Sourc
     if add:
         data.setdefault("sources", {}).update(
             {name: {"path": str(s.path), "size": int(s.size)} for name, s in add.items()})
+    if places:
+        data.setdefault("parts", {}).update(
+            {name: [p.wide, p.high, *p.box] for name, p in places.items() if not p.whole})
     if data:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(data, indent=1), encoding="utf-8")
@@ -89,7 +128,7 @@ class FaceCutter:
             cut = self._cuts.setdefault(photo, _Cut())
         with cut.lock:
             if cut.faces is None:
-                cut.faces = cube.cut(cube.read(source.path), source.size, source.size / 2, self._maps, sets)
+                cut.faces = cube.cut(cube.read_sphere(source.path), source.size, source.size / 2, self._maps, sets)
             out = cut.faces[face]
             cut.taken.add(face)
             if len(cut.taken) == len(cut.faces):
@@ -108,11 +147,6 @@ _cutters: dict[str, FaceCutter] = {}
 _cutters_lock = threading.Lock()
 
 
-def _stamp(image_dir: Path) -> int:
-    try:
-        return (Path(image_dir) / cube.BELOW_FILE).stat().st_mtime_ns
-    except OSError:
-        return 0
 
 
 def cutter(image_dir: Path, sets: int = 1) -> FaceCutter:

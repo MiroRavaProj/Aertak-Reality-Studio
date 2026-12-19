@@ -55,7 +55,7 @@ def _kept(name: str, shape: tuple) -> np.ndarray:
 
 def _packed(source: Path, spare: SimpleQueue) -> tuple[np.ndarray, tuple[int, int]]:
     """(a word a pixel, (width, height)) of a panorama's file, in an array of ``spare`` if one fits."""
-    picture = cube.read(source)
+    picture = cube.read_sphere(source)
     high, wide = picture.shape[:2]
     try:
         words = spare.get_nowait()
@@ -175,15 +175,14 @@ def _on_gpu(jobs: list[Cut], gpu, progress, stopped) -> None:
 
 
 def _shape(source: Path) -> tuple[int, int]:
-    from PIL import Image
-    with Image.open(source) as im:
-        return im.size
+    where = cube.place(source)
+    return where.wide, where.high
 
 
 def _with_tables(job: Cut, folder: str, key: tuple) -> None:
     cv2.setNumThreads(1)
     table = np.load(_table(folder, key), mmap_mode="r")
-    _store(job, cube.cut(cube.read(job.source), job.size, job.focal, {key: [(np.asarray(u), np.asarray(v))
+    _store(job, cube.cut(cube.read_sphere(job.source), job.size, job.focal, {key: [(np.asarray(u), np.asarray(v))
                                                                              for u, v in table]}))
 
 

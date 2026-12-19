@@ -217,7 +217,9 @@ class SurveyEngine(threading.Thread):
         found = Correspondences(gpu, self.database, self.images, progress=self._counted,
                                 stopped=self._cancel.is_set, sky=sky,
                                 panoramas={n for n in names if self.photos.photos[n].panorama},
-                                hide_below=self.opts.hide_below, quality=self.quality, log=self.log)
+                                hide_below=self.opts.hide_below, quality=self.quality, log=self.log,
+                                places={n: where for n in names if self.photos.photos[n].panorama
+                                        and not (where := cube.place(self.photos.photos[n].path)).whole})
         self.log(f"features: {self.quality.describe()} ({self.opts.align_quality})")
         self.log({"dp4a": "nearest neighbours on the GPU (DP4A)",
                   "bytes": "nearest neighbours on the GPU (bytes by hand: faster than DP4A here)",
@@ -379,8 +381,8 @@ class SurveyEngine(threading.Thread):
         partial = [p for p in photos if p.partial]
         if partial:
             photos = [p for p in photos if not p.partial]
-            self.log(f"{len(partial):,} panoramas left out: they do not cover the whole sphere "
-                     f"({', '.join(p.path.name for p in partial[:3])})")
+            self.log(f"{len(partial):,} panoramas left out: they show less than a quarter of the sphere's height, "
+                     f"or their file does not say which part ({', '.join(p.path.name for p in partial[:3])})")
         if not photos:
             raise RuntimeError("no photos could be read in " + ", ".join(map(str, self.roots)))
         good = [p for p in photos if p.located]
@@ -592,7 +594,8 @@ class SurveyEngine(threading.Thread):
                 dst = self.scene / "images" / name
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 src.replace(dst)
-            P.write(self.scene / "images", add={n: s for n, s in P.sources(out / "images").items() if n in inliers})
+            P.write(self.scene / "images", add={n: s for n, s in P.sources(out / "images").items() if n in inliers},
+                    places={n: w for n, w in P.parts(out / "images").items() if n in inliers})
             shutil.rmtree(out, ignore_errors=True)
         io.write_model(io.merge(parts), self.scene / "sparse" / "0")
         if originals:

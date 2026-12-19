@@ -126,8 +126,12 @@ A stitched 360° photo (equirectangular, twice as wide as high) is one photo wit
 survey mixes panoramas with ordinary photos.
 
 - A photo is a panorama when its file says so (GPano). Without that: when it is exactly twice as wide as
-  high, records no focal length, and its left and right edges continue each other. Panoramas that do not
-  cover the whole sphere are left out, with a line in the log.
+  high, records no focal length, and its left and right edges continue each other.
+- A panorama that shows only a part of the sphere is used too (#57): where its GPano block says it lies, or
+  between black rows at its top and bottom. It is put in its place on the whole sphere, black around it;
+  features there are left out, faces that show less than 5% of it are not trained, and training ignores the
+  pixels of the others that fall there. One that shows less than a quarter of the sphere's height, or
+  whose block does not say which part, is left out, with a line in the log.
 - Photos from 360° videos carry that mark. Files with two lenses are stitched first (`src/engine/survey/insta360.py`).
 - Features are found on the six faces of a cube, each with a margin of a sixteenth so that none is lost at
   an edge; each face is an ideal 90° pinhole camera. A feature belongs to the face its direction falls on.
