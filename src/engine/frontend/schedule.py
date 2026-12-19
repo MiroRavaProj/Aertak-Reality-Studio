@@ -152,6 +152,7 @@ class LearningRateSchedule:
         self._base = base
         self._mean_init = max(base.mean * extent * mean_start_scale, base.mean * 1e-2 * extent)
         self._mean_final = base.mean * 1e-2 * extent
+        self._mean_first: dict[bool, float] = {}
         self._mean_steps = mean_steps
         self._iterations = iterations
         self._scale_rotation_decay = scale_rotation_decay
@@ -163,6 +164,18 @@ class LearningRateSchedule:
                        mean=_log_lerp(self._mean_init, self._mean_final, step, self._mean_steps),
                        scale=self._base.scale * factor,
                        rot=self._base.rot * factor)
+
+    def mean_ratio(self, rates: AdamLRs, short: bool = False) -> float:
+        """The position learning rate of ``rates`` over that of the run's first step (with the short recipe when
+        ``short``): 1 at the start, falling with the schedule. Dimensionless, so the exploration noise (#72) cools
+        with it at any model size."""
+        if short not in self._mean_first:
+            first = self.at(0)
+            if short:
+                first, _ = self.short_objective(1, first, LossConfig())
+            self._mean_first[short] = float(first.mean)
+        first = self._mean_first[short]
+        return float(rates.mean / first) if first > 0.0 else 0.0
 
     def short_objective(self, step: int, rates: AdamLRs, loss: LossConfig) -> tuple[AdamLRs, LossConfig]:
         """Apply the short training recipe to the scheduled rates and base loss (one-based step)."""

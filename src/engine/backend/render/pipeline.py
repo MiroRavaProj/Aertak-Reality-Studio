@@ -43,6 +43,7 @@ from engine.config.config import (
     DeadSplatConfig,
     IterationContextualVariables,
     LossConfig,
+    MeanNoiseConfig,
     RasterConfig,
     RegularizationConfig,
     StbnConfig,
@@ -135,6 +136,7 @@ class TrainingPipeline:
         view_size_config: ViewSizeConfig | None = None,
         dead_splats: DeadSplatConfig | None = None,
         peak_half_life: float = 1.0,
+        mean_noise: MeanNoiseConfig | None = None,
     ) -> None:
         self.device = device
         self.slang_session = device.slang_session if slang_session is None else slang_session
@@ -173,9 +175,11 @@ class TrainingPipeline:
         self._structure_aware = densify_mode == DensificationMode.STRUCTURE_AWARE
         self._ppisp_views = () if viewer_only else tuple(ppisp_views)
         self.dead_splats = dead_splats or DeadSplatConfig()
-        # The optional per-splat buffers (#68, #70, #71), at full size only when the run uses them.
+        # Exploration noise on faint splats (#72); the viewer never trains.
+        self.mean_noise = MeanNoiseConfig() if viewer_only else (mean_noise or MeanNoiseConfig())
+        # The optional per-splat buffers (#68, #70, #71, #72), at full size only when the run uses them.
         self._tracking = tracking_buffers(self.dead_splats, self.regularization_config.opacity_weight,
-                                          self.view_size_config)
+                                          self.view_size_config, self.mean_noise)
         self._peak_half_life = peak_half_life
 
         self.stbn = (StbnMask.disabled(device) if viewer_only
@@ -260,7 +264,7 @@ class TrainingPipeline:
             sh=b.sh, cluster_visible=visible, capacity=capacity,
             width=self.width, height=self.height, regularization=self.regularization_config,
             view_size=self.view_size_config, tracking=b.densification,
-            last_rendered=b.densification.last_rendered)
+            last_rendered=b.densification.last_rendered, mean_noise=self.mean_noise)
         self.densify_stats = DensifyStatistics(
             commands, kernels, primitive=b.primitive, resources=b.densification,
             gradients=b.gradients, cluster_visible=visible, capacity=capacity,
@@ -405,8 +409,9 @@ class TrainingPipeline:
         (#68) stamps it on the splats it renders."""
         variables = contextual.densification_variables
         track_peak = variables is not None and variables.track_peak
-        # The opacity regularizer (#70) pulls only the splats rendered this step.
-        track_rendered = (variables is not None and variables.track_rendered) or contextual.opacity_reg > 0.0
+        # The opacity regularizer (#70) and the exploration noise (#72) act only on the splats rendered this step.
+        track_rendered = ((variables is not None and variables.track_rendered) or contextual.opacity_reg > 0.0
+                          or contextual.mean_noise > 0.0)
         peak = None
         if track_peak or track_rendered:
             peak = self.peak.begin_step(self.iteration + 1 if step is None else step,
@@ -453,19 +458,30 @@ class TrainingPipeline:
             with group("regularization"):
                 self.regularizer.record()
             if not read_stats:
-                self._record_adam(lrs, contextual.sh_degree, slot, step, contextual.opacity_reg)
+                self._record_adam(lrs, contextual, slot, step)
         if read_stats:
             # Debug: read the gradients before Adam consumes them, then step.
             self.runtime.wait_for_idle()
             self.colour_grad_stats = (step + 1, colour_gradient_statistics(self, contextual.sh_degree))
             with self.commands.recording("train_step_adam"):
-                self._record_adam(lrs, contextual.sh_degree, slot, step, contextual.opacity_reg)
+                self._record_adam(lrs, contextual, slot, step)
 
-    def _record_adam(self, lrs: AdamLRs, sh_degree: int, slot, step: int, opacity_reg: float = 0.0) -> None:
+    def _record_adam(self, lrs: AdamLRs, contextual: IterationContextualVariables, slot, step: int) -> None:
         with self.commands.marker_group("adam"):
-            self.optimizer.record(lrs, sh_degree, opacity_reg)
+            self.optimizer.record(lrs, contextual.sh_degree, contextual.opacity_reg,
+                                  contextual.mean_noise, self._peak_scale(step + 1, contextual))
             if slot is not None:
                 self.ppisp.record_step(slot, step, update=lrs.color != 0.0)
+
+    def _peak_scale(self, step: int, contextual: IterationContextualVariables) -> float:
+        """The factor from stored to true peak weights at ``step`` (the unit the backward stamps), for the
+        exploration noise's peak gate (#72); 0 when the noise is off this step or no peak is kept yet."""
+        tracker = self.peak
+        if contextual.mean_noise <= 0.0 or not self.mean_noise.peak_gate or tracker is None:
+            return 0.0
+        if not tracker.tracks_peak or not tracker.clock.started:
+            return 0.0
+        return 1.0 / tracker.clock.step_scale(step)
 
     def rasterize(self, camera: Camera,
                   contextual: IterationContextualVariables | None = None) -> None:

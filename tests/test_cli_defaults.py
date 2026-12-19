@@ -68,6 +68,11 @@ EXPECTED_DEFAULTS = {
     # The opacity regularizer (#70) and its decay; resets stay the default until a benchmark decides.
     "opacity_reg_decay": 1.0,
     "opacity_control": "reset",
+    # Exploration noise on faint splats (#72), off until a benchmark decides; 0 = until --densify-to.
+    "mean_noise": 0.0,
+    "mean_noise_until": 0,
+    "mean_noise_opacity": 0.005,
+    "mean_noise_gate": "opacity",
     "scale_reg": 0.0,
     "anisotropy_reg": 0.0,
     "max_anisotropy": 10.0,
