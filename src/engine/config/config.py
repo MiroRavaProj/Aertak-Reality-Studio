@@ -19,6 +19,7 @@ OPACITY_CONTROLS = ("reset", "reg", "both")
 # scale (#105). Chosen to match the old absolute values (0.01 and 0.2) at an extent of 100.
 NEAR_PER_EXTENT = 1e-4             # near plane and bin cull
 MIP_MIN_DEPTH_PER_EXTENT = 2e-3    # cameras nearer than this don't set a splat's 3D filter
+POSITION_UNIT_PER_EXTENT = 1e-2    # the unit the position gradient is stored and optimised in
 KNN_FLOOR_PER_EXTENT_SQ = 1e-11    # smallest squared k-NN distance of an initial splat
 
 

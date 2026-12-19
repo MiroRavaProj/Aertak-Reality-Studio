@@ -33,6 +33,7 @@ from engine.backend.render.pipeline import (
 )
 from engine.config.config import (
     MIP_MIN_DEPTH_PER_EXTENT,
+    POSITION_UNIT_PER_EXTENT,
     tracking_buffers,
     DensificationProperties,
     IterationContextualVariables,
@@ -780,8 +781,9 @@ class TrainingApplication:
         reporter.write_header()
 
         config = self._config
-        # Mean gradients per scene extent, as the position learning rate below is (#105).
-        self._pipeline.backward.position_unit = float(scene.extent)
+        # Mean gradients in units of a hundredth of the scene extent (#105): the same at any scale, and the
+        # world unit at the size of every model without GPS, so Adam's epsilon weighs as it always did there.
+        self._pipeline.backward.position_unit = POSITION_UNIT_PER_EXTENT * float(scene.extent)
         if self._pipeline.mip_filter is not None:
             self._pipeline.mip_filter.min_depth = MIP_MIN_DEPTH_PER_EXTENT * float(scene.extent)
         self.learning_rate_schedule = LearningRateSchedule(
