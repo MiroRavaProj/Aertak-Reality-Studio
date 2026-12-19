@@ -124,3 +124,20 @@ def test_the_whole_chain_and_normals() -> None:
     n = vertex_normals(out)
     assert np.allclose(np.linalg.norm(n, axis=1), 1.0, atol=1e-5)
     assert (np.einsum("ij,ij->i", n, out.vertices) > 0.9).all()
+
+
+def test_decimation_makes_no_face_on_a_locked_side() -> None:
+    # A wall almost in a brick's side (x = 0), its cut along the side a zigzag of locked vertices. Collapsing the
+    # next column onto them would make new faces with all three corners in the side, which the neighbouring
+    # brick, cutting the same wall, may make too: after the join, the same face twice.
+    m = grid(16, size=1.0)
+    u, w = m.vertices[:, 0].copy(), m.vertices[:, 1].copy()
+    side = u == 0.0
+    zigzag = 0.02 * (np.rint(w * 16) % 2)                  # the side's vertices are not on one line
+    m.vertices = np.c_[0.002 * u, np.where(side, zigzag, u), w]
+    m.locked = side
+    before = m.locked[m.faces].all(axis=1).sum()
+    out = decimate(m, 0.01)
+    assert out.face_count < m.face_count / 4
+    assert out.locked[out.faces].all(axis=1).sum() <= before
+    assert check(out).ok()

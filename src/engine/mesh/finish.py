@@ -435,6 +435,10 @@ def _apply(v: np.ndarray, f: np.ndarray, survivor: np.ndarray, gone: np.ndarray,
     dot = np.einsum("ij,ij->i", old_n, new_n)
     folded = (ln <= 1e-12 * np.maximum(lo, 1e-300)) | (dot < cos_flip * lo * ln)
     bad[who[touched][folded]] = True
+    # A face with every corner locked is a face on a border (a brick's side): its neighbour brick may make the
+    # same face, so a collapse may not make a new one.
+    walled = locked[nf].all(axis=1) & ~locked[f[touched]].all(axis=1)
+    bad[who[touched][walled]] = True
     kept = new_f[keep]
     # Every check below is about the faces around a survivor: all of them hold it, and a face that does not
     # cannot break them. So they look at those faces only, not at the whole mesh.
