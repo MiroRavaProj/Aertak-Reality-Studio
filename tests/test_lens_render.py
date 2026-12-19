@@ -242,7 +242,7 @@ def _dots(camera: Camera, degrees) -> tuple[dict, np.ndarray]:
     means = eye + local @ view[:3, :3]
     proj = np.asarray(camera.proj_matrix, np.float64)
     w, h = camera.image_size
-    pixels = np.column_stack([(proj[0, 0] * angles * np.sign(local[:, 0]) + proj[0, 2]) * 0.5 * w + 0.5 * w,
+    pixels = np.column_stack([(proj[0, 0] * angles + proj[0, 2]) * 0.5 * w + 0.5 * w,
                               np.full_like(angles, (proj[1, 2] * 0.5 + 0.5) * h)])
     n = len(angles)
     splats = dict(means=means.astype(np.float32), log_scales=np.log(np.full((n, 3), 0.01, np.float32)),

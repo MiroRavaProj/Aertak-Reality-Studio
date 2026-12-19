@@ -69,6 +69,6 @@ float2 fisheyeProject(float3 p, float4 k)
 // Row ``row`` of dm/dp.
 float3 fisheyeJacobianRow(float3 p, float4 k, uint row)
 {
-    float2x3 J = directionJacobian<FisheyeLens>(p, _fisheye(k));
+    float2x3 J = fisheyeJacobian(p, _fisheye(k));
     return row == 0u ? J[0] : J[1];
 }

@@ -70,6 +70,21 @@ struct PinholeLens : ILens
     static float2 projectDirection(float3 p, no_diff LensCoefficients c) { return p.xy / p.z; }
 }
 
+// The fisheye's projection as a free function. Slang's forward-mode autodiff (lensJacobian, inside the
+// backward pass) fails on a lens method whose body is a call: OpenCVLens.distort keeps its body inline.
+[Differentiable]
+float2 fisheyeDirection(float3 p, no_diff LensCoefficients c)
+{
+    float rho2 = dot(p.xy, p.xy);
+    float rho = sqrt(max(rho2, 1e-30));
+    float theta = atan2(rho, p.z);
+    float t2 = theta * theta;
+    float theta_d = theta * (1.0 + t2 * (c.k_num.x + t2 * (c.k_num.y + t2 * (c.k_num.z + t2 * c.k_den.x))));
+    // On the axis theta_d / rho tends to 1 / z: the pinhole.
+    float scale = rho2 > 1e-12 * p.z * p.z ? theta_d / rho : 1.0 / p.z;
+    return scale * p.xy;
+}
+
 // COLMAP's OPENCV and FULL_OPENCV (rational radial, tangential); the radial-only models zero-extended into it.
 struct OpenCVLens : ILens
 {
@@ -85,8 +100,9 @@ struct OpenCVLens : ILens
                           c.p.x * (r2 + 2.0 * x.y * x.y) + 2.0 * c.p.y * x.x * x.y);
         return x * (num / den) + t;
     }
+    // Not used: perspective lenses project through distort(p.xy / p.z) (projectMeanThroughLens).
     [Differentiable]
-    static float2 projectDirection(float3 p, no_diff LensCoefficients c) { return distort(p.xy / p.z, c); }
+    static float2 projectDirection(float3 p, no_diff LensCoefficients c) { return p.xy / p.z; }
 }
 
 // COLMAP's OPENCV_FISHEYE (Kannala-Brandt): theta_d = theta (1 + k1 theta^2 + k2 theta^4 + k3 theta^6 +
@@ -96,19 +112,9 @@ struct FisheyeLens : ILens
     static const bool kIsIdentity = false;
     static const bool kPerspective = false;
     [Differentiable]
-    static float2 distort(float2 x, no_diff LensCoefficients c) { return projectDirection(float3(x, 1.0), c); }
+    static float2 distort(float2 x, no_diff LensCoefficients c) { return fisheyeDirection(float3(x, 1.0), c); }
     [Differentiable]
-    static float2 projectDirection(float3 p, no_diff LensCoefficients c)
-    {
-        float rho2 = dot(p.xy, p.xy);
-        float rho = sqrt(max(rho2, 1e-30));
-        float theta = atan2(rho, p.z);
-        float t2 = theta * theta;
-        float theta_d = theta * (1.0 + t2 * (c.k_num.x + t2 * (c.k_num.y + t2 * (c.k_num.z + t2 * c.k_den.x))));
-        // On the axis theta_d / rho tends to 1 / z: the pinhole.
-        float scale = rho2 > 1e-12 * p.z * p.z ? theta_d / rho : 1.0 / p.z;
-        return scale * p.xy;
-    }
+    static float2 projectDirection(float3 p, no_diff LensCoefficients c) { return fisheyeDirection(p, c); }
 }
 
 // D = dd/dx (rows: output, columns: input) from two forward-mode passes.
@@ -121,15 +127,32 @@ float2x2 lensJacobian<L : ILens>(float2 x, no_diff LensCoefficients c)
                     dx.y, dy.y);
 }
 
-// dm/dp of projectDirection (rows: output, columns: input) from three forward-mode passes.
+// dm/dp of the fisheye (rows: output, columns: input), in closed form so that the backward pass can
+// differentiate it: m = s p.xy with s = theta_d / rho, so dm/dp = s [I | 0] + p.xy (ds/dp)^T, with
+// ds/dp = theta_d'(theta) / rho dtheta/dp - theta_d / rho^2 drho/dp.
 [Differentiable]
-float2x3 directionJacobian<L : ILens>(float3 p, no_diff LensCoefficients c)
+float2x3 fisheyeJacobian(float3 p, no_diff LensCoefficients c)
 {
-    float2 dx = fwd_diff(L.projectDirection)(diffPair(p, float3(1.0, 0.0, 0.0)), c).d;
-    float2 dy = fwd_diff(L.projectDirection)(diffPair(p, float3(0.0, 1.0, 0.0)), c).d;
-    float2 dz = fwd_diff(L.projectDirection)(diffPair(p, float3(0.0, 0.0, 1.0)), c).d;
-    return float2x3(dx.x, dy.x, dz.x,
-                    dx.y, dy.y, dz.y);
+    float rho2 = dot(p.xy, p.xy);
+    if (!(rho2 > 1e-12 * p.z * p.z))
+    {
+        // On the axis: the pinhole's.
+        float inv_z = 1.0 / p.z;
+        return float2x3(inv_z, 0.0, -p.x * inv_z * inv_z,
+                        0.0, inv_z, -p.y * inv_z * inv_z);
+    }
+    float rho = sqrt(rho2);
+    float r2 = rho2 + p.z * p.z;
+    float theta = atan2(rho, p.z);
+    float t2 = theta * theta;
+    float theta_d = theta * (1.0 + t2 * (c.k_num.x + t2 * (c.k_num.y + t2 * (c.k_num.z + t2 * c.k_den.x))));
+    float slope = 1.0 + t2 * (3.0 * c.k_num.x + t2 * (5.0 * c.k_num.y + t2 * (7.0 * c.k_num.z + t2 * 9.0 * c.k_den.x)));
+    float s = theta_d / rho;
+    float3 drho = float3(p.x / rho, p.y / rho, 0.0);
+    float3 dtheta = float3(p.z / r2 * drho.x, p.z / r2 * drho.y, -rho / r2);
+    float3 ds = slope / rho * dtheta - theta_d / rho2 * drho;
+    return float2x3(s + p.x * ds.x, p.x * ds.y, p.x * ds.z,
+                    p.y * ds.x, s + p.y * ds.y, p.y * ds.z);
 }
 
 // Depth for sorting and the near cull: z for perspective lenses, the range for a fisheye.
@@ -169,7 +192,7 @@ float lensSampleDepth<L : ILens>(float3 p, LensCoefficients c)
 {
     if (L.kIsIdentity) return p.z;
     if (L.kPerspective) return p.z / lensMagnification<L>(p.xy / p.z, c);
-    float2x3 J = directionJacobian<L>(p, c);
+    float2x3 J = fisheyeJacobian(p, c);
     float a = dot(J[0], J[0]);
     float b = dot(J[0], J[1]);
     float d = dot(J[1], J[1]);

@@ -74,7 +74,11 @@ void projectMeanThroughLens<L : ILens>(
     mean_vs = mul(world_to_view, float4(mean, 1.0)).xyz;
     float4 mean_clip = mul(view_to_clip, float4(mean_vs, 1.0));
     clip_w = mean_clip.w;
-    float2 d = L.projectDirection(mean_vs, lens);
+    float2 d;
+    if (L.kPerspective)
+        d = L.distort(mean_vs.xy / mean_vs.z, lens);
+    else
+        d = L.projectDirection(mean_vs, lens);
     float2 ndc = float2(view_to_clip[0][0], view_to_clip[1][1]) * d + float2(view_to_clip[0][2], view_to_clip[1][2]);
     mean_2d = (ndc * 0.5 + 0.5) * frame_dim;
 }
@@ -95,7 +99,7 @@ float3x3 projectionJacobianThroughLens<L : ILens>(
     if (!L.kPerspective)
     {
         // A fisheye: no clamp, splats past theta_max are culled before they get here (#55).
-        float2x3 M = directionJacobian<L>(mean_vs, lens);
+        float2x3 M = fisheyeJacobian(mean_vs, lens);
         return float3x3(fx * M[0], fy * M[1], float3(0.0, 0.0, 0.0));
     }
     float2 lim = 1.3 * lens.half_extent;
