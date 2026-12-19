@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from engine.mesh.mesh import Edges, Mesh, boundary_loops, face_components, vertex_fans
+from engine.mesh.mesh import Edges, Mesh, boundary_loops, face_components, fans_per_vertex, vertex_fans
 
 
 @dataclass
@@ -238,15 +238,16 @@ def _between(a, b) -> float:
 
 # ---- decimation ----
 
-def _plane_quadrics(mesh: Mesh) -> np.ndarray:
+def _plane_quadrics(mesh: Mesh) -> tuple[np.ndarray, np.ndarray]:
     """Per vertex, the sum of the quadrics of the planes of its faces and of the planes standing on its
-    boundary edges (so outlines do not creep), each of weight 1: cost(x) is a sum of squared distances."""
+    boundary edges (so outlines do not creep), each of weight 1: cost(x) is a sum of squared distances. And how
+    many planes each sum holds."""
     n = mesh.vertex_count
     v, f = mesh.vertices, mesh.faces
     normal = mesh.face_normals()
     ok = np.linalg.norm(normal, axis=1) > 0
     planes = [np.c_[normal[ok], -np.einsum("ij,ij->i", normal[ok], v[f[ok, 0]])]]
-    owners = [f[ok]]
+    owners = [f[ok].T]                   # a face plane belongs to its three corners...
     edges = Edges(f, n)
     on_boundary = edges.count[edges.of_face.ravel()] == 1
     if on_boundary.any():
@@ -257,26 +258,14 @@ def _plane_quadrics(mesh: Mesh) -> np.ndarray:
         good = length > 0
         side = side[good] / length[good, None]
         planes.append(np.c_[side, -np.einsum("ij,ij->i", side, v[a[good]])])
-        owners.append(np.c_[a[good], b[good], b[good]])
+        owners.append(np.stack([a[good], b[good]]))      # ...a boundary edge's plane to its two ends
     plane = np.concatenate(planes)
-    owner = np.concatenate(owners)
-    q = plane[:, :, None] * plane[:, None, :]
+    first = np.cumsum([0] + [o.shape[1] for o in owners])
+    vertex = np.concatenate([o.ravel() for o in owners])
+    which = np.concatenate([np.tile(np.arange(first[k], first[k + 1]), len(o)) for k, o in enumerate(owners)])
     out = np.zeros((n, 4, 4))
-    for k in range(3):
-        # Boundary planes name their two ends; the third owner repeats one, so skip repeats.
-        mask = np.ones(len(owner), bool) if k < 2 else owner[:, 2] != owner[:, 1]
-        np.add.at(out, owner[mask, k], q[mask])
-    return out
-
-
-def _plane_counts(mesh: Mesh) -> np.ndarray:
-    """How many planes each vertex's quadric holds (faces, and boundary edges twice over their two ends)."""
-    n = mesh.vertex_count
-    out = np.bincount(mesh.faces.ravel(), minlength=n).astype(np.float64)
-    edges = Edges(mesh.faces, n)
-    on_boundary = edges.count[edges.of_face.ravel()] == 1
-    out += np.bincount(edges.head[on_boundary], minlength=n) + np.bincount(edges.tail[on_boundary], minlength=n)
-    return out
+    np.add.at(out, vertex, plane[which, :, None] * plane[which, None, :])
+    return out, np.bincount(vertex, minlength=n).astype(np.float64)
 
 
 def _cost(q: np.ndarray, x: np.ndarray) -> np.ndarray:
@@ -310,8 +299,7 @@ def _decimate(mesh: Mesh, tol: np.ndarray, max_flip_deg: float, max_rounds: int)
     f = mesh.faces.copy()
     n = len(v)
     locked = np.zeros(n, bool) if mesh.locked is None else mesh.locked.copy()
-    q = _plane_quadrics(mesh)
-    planes = _plane_counts(mesh)
+    q, planes = _plane_quadrics(mesh)
     cos_flip = math.cos(math.radians(max_flip_deg))
     refused = np.zeros(0, np.int64)       # edges refused since their ends last changed
     for _ in range(max_rounds):
@@ -463,32 +451,18 @@ def _apply(v: np.ndarray, f: np.ndarray, survivor: np.ndarray, gone: np.ndarray,
     local_who = owner[local].max(axis=1)
     # Manifold: no edge of three faces, no face twice.
     edges = Edges(local, n)
-    over = edges.count[edges.of_face] > 2
-    for k in range(3):
-        bad[local_who[over[:, k] & (local_who >= 0)]] = True
-    sorted_f = np.sort(local, axis=1)
-    _, first, counts = np.unique(sorted_f, axis=0, return_index=True, return_counts=True)
-    if (counts > 1).any():
-        dup = np.isin(sorted_f.view([("", sorted_f.dtype)] * 3).ravel(),
-                      sorted_f[first[counts > 1]].view([("", sorted_f.dtype)] * 3).ravel())
-        bad[local_who[dup & (local_who >= 0)]] = True
+    over = (edges.count[edges.of_face] > 2).any(axis=1)
+    _, again, counts = np.unique(np.sort(local, axis=1), axis=0, return_inverse=True, return_counts=True)
+    twice = counts[again.ravel()] > 1
+    bad[local_who[(over | twice) & (local_who >= 0)]] = True
     # A collapse whose faces form a bowtie shows as two fans at its survivor.
     if not bad.all():
-        fans = vertex_fans(local, n, edges)
-        pairs = np.unique(np.c_[local.ravel(), fans.ravel()], axis=0)
-        per = np.bincount(pairs[:, 0], minlength=n)
-        pinched = per[survivor] > 1
+        pinched = fans_per_vertex(local, n, vertex_fans(local, n, edges))[survivor] > 1
         ends = at_survivor.copy()
         ends[gone] = True
-        before = vertex_fan_count(f[ends[f].any(axis=1)], n)
+        before = fans_per_vertex(f[ends[f].any(axis=1)], n)
         bad |= pinched & (before[survivor] <= 1) & (before[gone] <= 1)
     return new_f[keep], new_v, bad
-
-
-def vertex_fan_count(faces: np.ndarray, n: int) -> np.ndarray:
-    fans = vertex_fans(faces, n)
-    pairs = np.unique(np.c_[faces.ravel(), fans.ravel()], axis=0)
-    return np.bincount(pairs[:, 0], minlength=n)
 
 
 # ---- normals and orientation ----
