@@ -42,7 +42,8 @@ from engine.survey import aligner as K
 from engine.survey.frame import SiteFrame, look_point
 from engine.survey.pairs import ALL_PAIRS_UP_TO, PhotoSet
 from engine.survey.photos import labelled, list_photos, read_photo
-from engine.survey.retrieval import matched_with, pairs_between, similar_pairs
+from engine.survey.retrieval import (PARTNERS, by_content, groups_apart, matched_with, outside_partners,
+                                     pairs_between, similar_pairs)
 
 Log = Callable[[str], None]
 
@@ -76,6 +77,7 @@ class SurveyOptions:
     panoramas: str = "auto"  # engine.survey.photos.PANORAMAS
     hide_below: float = 0.0  # panoramas: degrees around straight down that are not used (who holds the camera)
     align_quality: str = DEFAULT_QUALITY  # engine.sfm.correspondences.QUALITY: the features' size and number
+    pairs_by: str = "content"  # photos without GPS: "content" (#79), or "look-alike" (the window and VLAD before it)
 
 
 class SurveyEngine(threading.Thread):
@@ -244,18 +246,41 @@ class SurveyEngine(threading.Thread):
                  + ", ".join(f"{k} {v:.0f} s" for k, v in self.timings.items()))
 
     def _match_pairs(self, found: Correspondences, names: list[str]) -> None:
-        pairs = self.photos.pairs()
         unlocated = self._unlocated(names)
-        if unlocated and len(names) > ALL_PAIRS_UP_TO:
-            # Sequence neighbours only: also the photos most alike, so that separate clips join.
-            alike = {p for p in similar_pairs(self.database, names) if not unlocated.isdisjoint(p)} - set(pairs)
-            pairs = sorted(set(pairs) | alike)
-            self.log(f"{len(alike):,} more pairs of photos that look alike")
+        self.choice = None
+        if unlocated and self.opts.pairs_by == "content":
+            pairs = self._content_pairs(found, names, unlocated)
+        else:
+            pairs = self._look_alike_pairs(names, unlocated)
         self.pair_count = len(pairs)
         self.on_change()
         self.log(f"{len(pairs):,} photo pairs to match ({len(pairs) / len(names):.1f} per photo)")
         self._step("matching", lambda: self._match(found, names, pairs))
         found.close()
+
+    def _content_pairs(self, found: Correspondences, names: list[str], unlocated: set[str]) -> list[tuple[str, str]]:
+        """Photos without GPS paired by what they show (#79), with the next frames of their video;
+        located photos keep their look-point pairs, panoramas their pairs of before."""
+        photos = self.photos.photos
+        panoramas = {n for n in unlocated if photos[n].panorama}
+        pairs = {p for p in self.photos.pairs() if all(photos[n].located and n not in unlocated for n in p)}
+        if panoramas:
+            pairs |= {p for p in self.photos._unlocated_pairs(names) if not panoramas.isdisjoint(p)}
+        plain = [n for n in names if n not in panoramas]
+        self.choice = by_content(found, plain)
+        self.log(self.choice.describe(PARTNERS))
+        pairs |= {p for p in self.choice.named() if not unlocated.isdisjoint(p)}
+        pairs |= {p for p in self.photos.sequence_pairs([n for n in plain if n in unlocated])}
+        return sorted(pairs)
+
+    def _look_alike_pairs(self, names: list[str], unlocated: set[str]) -> list[tuple[str, str]]:
+        pairs = self.photos.pairs()
+        if unlocated and len(names) > ALL_PAIRS_UP_TO:
+            # Sequence neighbours only: also the photos most alike, so that separate clips join.
+            alike = {p for p in similar_pairs(self.database, names) if not unlocated.isdisjoint(p)} - set(pairs)
+            pairs = sorted(set(pairs) | alike)
+            self.log(f"{len(alike):,} more pairs of photos that look alike")
+        return pairs
 
     def _models(self, names: list[str]) -> list[tuple[Path, A.Fit]]:
         """The matched photos aligned: the placed models."""
@@ -291,7 +316,12 @@ class SurveyEngine(threading.Thread):
         unlocated = self._unlocated(names)
         if not unlocated:
             return
-        groups, more = pairs_between(self.database, names, set(names) - unlocated)
+        if self.choice is not None:
+            groups = groups_apart(self.database, names, set(names) - unlocated)
+            more = outside_partners(found, self.choice, groups) if len(groups) > 1 else set()
+            groups = len(groups) if self.frame.local else len(groups) - 1
+        else:
+            groups, more = pairs_between(self.database, names, set(names) - unlocated)
         more -= set(pairs)
         if more:
             self.log((f"the matches leave the photos in {groups:,} groups: " if self.frame.local else

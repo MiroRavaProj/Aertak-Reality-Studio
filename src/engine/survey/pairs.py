@@ -27,7 +27,9 @@ from engine.survey.photos import Photo
 
 ALL_PAIRS_UP_TO = 150
 UNLOCATED_WINDOW = 25
+NEXT_FRAMES = 3  # video frames without GPS: each with the next ones, besides its pairs by content
 _NUMBER = re.compile(r"\d+")
+_FRAME = re.compile(r"(^|_)frame_\d+$", re.IGNORECASE)
 
 
 def clip_of(photo: Photo) -> tuple[str, int]:
@@ -138,3 +140,23 @@ class PhotoSet:
             orders = [sorted(names, key=lambda n: (self.photos[n].stream, self.photos[n].order, n))]
         return sorted({(a, b) if a < b else (b, a) for seq in orders
                        for i, a in enumerate(seq) for b in seq[i + 1:i + 1 + UNLOCATED_WINDOW]})
+
+    def sequence_pairs(self, names: list[str], following: int = NEXT_FRAMES) -> set[tuple[str, str]]:
+        """Each video frame of ``names`` with the ``following`` next frames of its video, where the
+        order is known: frames of the importer (``frame_<n>``) or of ``<clip>_frame_<n>``, by stream;
+        with ``clips``, each clip read from the file names."""
+        seqs: dict[str, list[tuple[int, str]]] = {}
+        for n in names:
+            p = self.photos[n]
+            if self.clips:
+                clip, frame = clip_of(p)
+                seqs.setdefault(clip, []).append((frame, n))
+            elif _FRAME.search(p.path.stem):
+                seqs.setdefault(p.stream, []).append((p.order, n))
+        out = set()
+        for seq in seqs.values():
+            order = [n for _, n in sorted(seq)]
+            for i, a in enumerate(order):
+                for b in order[i + 1:i + 1 + following]:
+                    out.add((a, b) if a < b else (b, a))
+        return out

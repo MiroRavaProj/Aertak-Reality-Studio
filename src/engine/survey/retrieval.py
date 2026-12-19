@@ -7,6 +7,9 @@ learned from the photos themselves); each photo is then paired with its NEAREST 
 Groups of photos the matches still leave apart are then paired in full (:func:`pairs_between`)."""
 from __future__ import annotations
 
+import heapq
+import time
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
@@ -18,6 +21,11 @@ SAMPLE = 100  # descriptors of each photo the codebook learns from
 NEAREST = 10
 TIED = 50        # inliers of a pair that ties its two photos together
 MOST_BETWEEN = 20_000  # pairs tried between the groups left apart
+PARTNERS = 24      # each photo's best partners by content (#79)
+MIN_SCORE = 4      # descriptors that must pass the ratio test for a pair to count
+SHORTLIST_FROM = 200  # photos from which every pair is first scored on 256 descriptors a side
+SHORTLIST = 128    # each photo's partners kept by that first stage
+OUTSIDE = 8        # partners outside its group for each photo of a group the matches leave apart
 
 
 def codebook(sample: np.ndarray, words: int = WORDS, rounds: int = 10, seed: int = 0) -> np.ndarray:
@@ -111,17 +119,26 @@ def tied_pairs(database: Path) -> list[tuple[str, str]]:
             "select pair_id from two_view_geometries where rows >= ?", (TIED,))) if a in name and b in name]
 
 
+def groups_apart(database: Path, names: list[str], located: set[str] = frozenset()) -> list[list[str]]:
+    """The groups of photos that the matches so far leave apart, largest first (one when all hang
+    together). With ``located`` photos, only the groups without any of them count, after one of all
+    the rest: GPS already says which of the others lie apart."""
+    groups = apart(names, tied_pairs(database))
+    if not located:
+        return groups
+    loose = [g for g in groups if not located.intersection(g)]
+    alone = {n for g in loose for n in g}
+    rest = [n for n in names if n not in alone]
+    return [rest, *loose] if loose and rest else [names]
+
+
 def pairs_between(database: Path, names: list[str], located: set[str] = frozenset()) -> tuple[int, set[tuple[str, str]]]:
     """(groups, pairs): the groups of photos that the matches so far leave apart, and the pairs
     to try between them; none when all hang together. With ``located`` photos, only the groups
     without any of them count: GPS already says which of the others lie apart."""
-    groups = apart(names, tied_pairs(database))
-    if not located:
-        return len(groups), between(groups) if len(groups) > 1 else set()
-    loose = [g for g in groups if not located.intersection(g)]
-    alone = {n for g in loose for n in g}
-    rest = [n for n in names if n not in alone]
-    return len(loose), between([rest, *loose]) if loose and rest else set()
+    groups = groups_apart(database, names, located)
+    loose = len(groups) - 1 if located else len(groups)
+    return loose, between(groups) if len(groups) > 1 else set()
 
 
 def matched_with(database: Path, names: list[str], these: list[str]) -> list[str]:
@@ -131,3 +148,112 @@ def matched_with(database: Path, names: list[str], these: list[str]) -> list[str
         if a in some or b in some:
             wanted |= {a, b}
     return [n for n in names if n in wanted]
+
+
+class TopPartners:
+    """Each photo's k best partners by (score descending, partner ascending), kept while unordered
+    (i, j, score) edges arrive: a bounded heap per photo. The order is total, so the k kept are those
+    a full sort would put first."""
+
+    def __init__(self, n: int, k: int, min_score: int) -> None:
+        self.k, self.min_score, self.heaps = k, min_score, [[] for _ in range(n)]
+
+    def add(self, i: int, j: int, score: int) -> None:
+        if score < self.min_score or self.k == 0:
+            return
+        for a, b in ((i, j), (j, i)):
+            entry = (score, -b)  # heapq keeps the worst at [0]
+            heap = self.heaps[a]
+            if len(heap) < self.k:
+                heapq.heappush(heap, entry)
+            elif entry > heap[0]:
+                heapq.heapreplace(heap, entry)
+
+    def add_all(self, pairs: np.ndarray, scores: np.ndarray) -> None:
+        for (i, j), score in zip(np.asarray(pairs).tolist(), np.asarray(scores).tolist()):
+            self.add(i, j, score)
+
+    def pairs(self) -> list[tuple[int, int]]:
+        return sorted({(min(i, -b), max(i, -b)) for i, h in enumerate(self.heaps) for _, b in h})
+
+
+@dataclass
+class ContentChoice:
+    """Pairs chosen by content: (i, j) indices of ``names``, and the score of every pair scored."""
+    names: list[str]
+    pairs: list[tuple[int, int]]
+    scores: dict[tuple[int, int], int] = field(default_factory=dict)
+    candidates: int = 0
+    seconds: float = 0.0
+
+    def named(self) -> set[tuple[str, str]]:
+        return {tuple(sorted((self.names[i], self.names[j]))) for i, j in self.pairs}
+
+    def describe(self, k: int) -> str:
+        n = len(self.names)
+        return (f"{len(self.pairs):,} of {n * (n - 1) // 2:,} pairs chosen by content "
+                f"(k {k}, {self.candidates:,} scored, {self.seconds:.1f} s)")
+
+
+def all_pairs(n: int) -> np.ndarray:
+    i, j = np.triu_indices(n, 1)
+    return np.stack([i, j], 1)
+
+
+def by_content(found, names: list[str], k: int = PARTNERS, min_score: int = MIN_SCORE,
+               shortlist_from: int = SHORTLIST_FROM, coarse: int = SHORTLIST) -> ContentChoice:
+    """Each photo with its ``k`` partners whose largest-scale features match most of theirs (#79):
+    from ``shortlist_from`` photos up every pair first on 256 against 256 descriptors, one way,
+    keeping each photo's ``coarse`` best; then the shortlist (every pair below) on 512 against all
+    of the other's, both ways, the larger counting. ``found``: a Correspondences."""
+    started = time.perf_counter()
+    n = len(names)
+    if n < 2:
+        return ContentChoice(names, [])
+    if n >= shortlist_from:
+        top = TopPartners(n, coarse, 1)  # No min_score: this stage is not yet a reliable score.
+        rows = max(1, (1 << 22) // n)  # Photos of pairs at a time: the pairs of all at once grow as n².
+        for a in range(0, n, rows):
+            i, j = np.triu_indices(n, 1)
+            keep = (i >= a) & (i < a + rows)
+            block = np.stack([i[keep], j[keep]], 1)
+            top.add_all(block, found.shortlist(names, block))
+        candidates = np.array(top.pairs(), np.int64).reshape(-1, 2)
+    else:
+        candidates = all_pairs(n)
+    both = found.score(names, np.concatenate([candidates, candidates[:, ::-1]]))
+    score = np.maximum(both[:len(candidates)], both[len(candidates):])
+    top = TopPartners(n, k, min_score)
+    top.add_all(candidates, score)
+    return ContentChoice(names, top.pairs(), {(int(i), int(j)): int(c) for (i, j), c in zip(candidates, score)},
+                         len(candidates), time.perf_counter() - started)
+
+
+def outside_partners(found, choice: ContentChoice, groups: list[list[str]], k: int = OUTSIDE,
+                     min_score: int = MIN_SCORE) -> set[tuple[str, str]]:
+    """The safety net when the matches leave groups: each photo of every group but the largest with
+    its ``k`` best-scoring partners outside its group, never every pair. Pairs not scored yet are
+    scored for those photos only."""
+    if len(groups) < 2:
+        return set()
+    at = {n: i for i, n in enumerate(choice.names)}
+    group_of = {at[n]: g for g, members in enumerate(groups) for n in members if n in at}
+    loose = [at[n] for members in groups[1:] for n in members if n in at]
+    todo = np.array([(min(p, q), max(p, q)) for p in loose for q in range(len(choice.names))
+                     if group_of.get(q, -1) != group_of[p] and (min(p, q), max(p, q)) not in choice.scores],
+                    np.int64).reshape(-1, 2)
+    todo = np.unique(todo, axis=0)
+    if len(todo):
+        both = found.score(choice.names, np.concatenate([todo, todo[:, ::-1]]))
+        for (i, j), c in zip(todo.tolist(), np.maximum(both[:len(todo)], both[len(todo):]).tolist()):
+            choice.scores[(i, j)] = c
+    wanted = set(loose)
+    scored: dict[int, list[tuple[int, int]]] = {p: [] for p in loose}
+    for (i, j), c in choice.scores.items():
+        if c >= min_score and group_of.get(i, -1) != group_of.get(j, -2):
+            if i in wanted:
+                scored[i].append((c, -j))
+            if j in wanted:
+                scored[j].append((c, -i))
+    return {tuple(sorted((choice.names[p], choice.names[-q]))) for p in loose
+            for _, q in heapq.nlargest(k, scored[p])}
