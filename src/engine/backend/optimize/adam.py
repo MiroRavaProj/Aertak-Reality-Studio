@@ -60,7 +60,8 @@ class AdamOptimizer(ComputePass):
                  width: int, height: int,
                  regularization: RegularizationConfig | None = None,
                  view_size: ViewSizeConfig | None = None,
-                 tracking: DensificationResources | None = None) -> None:
+                 tracking: DensificationResources | None = None,
+                 last_rendered: spy.Tensor | None = None) -> None:
         super().__init__(commands, kernels)
         self._primitive = primitive
         self._adam = adam
@@ -69,6 +70,11 @@ class AdamOptimizer(ComputePass):
         self._cluster_visible = cluster_visible
         self._capacity = capacity
         self._pixels = float(width * height)
+        # The step each splat was last rendered (#68): the opacity regularizer's gate. A one-word buffer when
+        # the run does not track it, and then the regularizer stays off.
+        self._last_rendered = last_rendered
+        self._gates_opacity = (last_rendered is not None
+                               and last_rendered.storage.size >= 4 * capacity)
         # The colour terms Adam applies itself (both 0 = today's step, bit for bit).
         if regularization is None:
             self._colour_range, self._sh_decay = (0.0, 0.0), 0.0
@@ -94,8 +100,11 @@ class AdamOptimizer(ComputePass):
         return {"view_distance": r.view_distance.storage,
                 "view_distance_window": r.view_distance_window.storage}
 
-    def record(self, lrs: AdamLRs, sh_degree: int) -> None:
+    def record(self, lrs: AdamLRs, sh_degree: int, opacity_reg: float = 0.0) -> None:
+        """``opacity_reg``: this step's lambda(t), applied to the splats the backward rendered this step."""
         self.step_count += 1
+        if not self._gates_opacity:
+            opacity_reg = 0.0
         bc1 = 1.0 - _BETA1 ** float(self.step_count)
         bc2 = 1.0 - _BETA2 ** float(self.step_count)
         count = self._primitive.active_count
@@ -114,6 +123,8 @@ class AdamOptimizer(ComputePass):
                 **self._gradients.param_kwargs(),
                 cluster_visible=self._cluster_visible.storage,
                 **self.view_size_kwargs(),
+                last_rendered=(self._last_rendered if self._last_rendered is not None
+                               else self._cluster_visible).storage,
                 cfg={
                     "lr_mean": lrs.mean,
                     "lr_scale": lrs.scale,
@@ -126,6 +137,7 @@ class AdamOptimizer(ComputePass):
                     "colour_range_hi": self._colour_range[0],
                     "colour_range_lo": self._colour_range[1],
                     **self._view_size_cfg,
+                    "opacity_reg": float(opacity_reg),
                 },
                 pixels_per_step=self._pixels)
 

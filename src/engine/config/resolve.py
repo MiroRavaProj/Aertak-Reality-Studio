@@ -11,6 +11,7 @@ from engine.config.config import (
     NEAR_PER_EXTENT,
     AdamLRs,
     AppearanceConfig,
+    DeadSplatConfig,
     DensifyConfig,
     LossConfig,
     RasterConfig,
@@ -68,6 +69,7 @@ class RunConfig:
     scale_rotation_lr_decay: tuple[float, float]
     ppisp: bool = False
     view_size: ViewSizeConfig = ViewSizeConfig()
+    dead_splats: DeadSplatConfig = DeadSplatConfig()
 
     @classmethod
     def from_args(cls, args: argparse.Namespace, scene_extent: float) -> RunConfig:
@@ -94,7 +96,8 @@ class RunConfig:
                                                 max_anisotropy=args.max_anisotropy,
                                                 sh_smoothness=args.sh_smoothness,
                                                 colour_range=args.colour_range,
-                                                colour_range_weight=args.colour_range_weight),
+                                                colour_range_weight=args.colour_range_weight,
+                                                opacity_decay=float(getattr(args, "opacity_reg_decay", 1.0))),
             appearance=AppearanceConfig(sh_degree=args.sh_degree,
                                         band_interval=_sh_band_interval(args, schedule.optimization_steps)),
             stbn=_stbn(args),
@@ -125,6 +128,7 @@ class RunConfig:
             scale_rotation_lr_decay=scale_rotation_lr_decay,
             ppisp=args.ppisp,
             view_size=_view_size(args),
+            dead_splats=_dead_splats(args),
         )
 
 
@@ -170,6 +174,7 @@ def _schedule(args: argparse.Namespace, mode: DensificationMode) -> ScheduleConf
         prune_blend_from=int(args.prune_blend_from),
         render_all_on_preview=bool(args.evaluation),
         until_convergence=args.preset == "quality+",
+        opacity_control=str(getattr(args, "opacity_control", "reset")),
     )
 
 
@@ -205,6 +210,16 @@ def _sh_band_interval(args: argparse.Namespace, optimization_steps: int) -> int:
     if args.sh_degree <= 0:
         return max(1, optimization_steps)
     return max(1, optimization_steps // (2 * args.sh_degree))
+
+
+def _dead_splats(args: argparse.Namespace) -> DeadSplatConfig:
+    # getattr: namespaces built before #68 (tests, older callers) have none of these flags.
+    return DeadSplatConfig(
+        weight=float(getattr(args, "dead_weight", 0.0)),
+        after_epochs=float(getattr(args, "dead_after_epochs", 0.0)),
+        max_dead_fraction=float(getattr(args, "max_dead_fraction", DeadSplatConfig.max_dead_fraction)),
+        stats=bool(getattr(args, "dead_splat_stats", False)),
+    )
 
 
 def _stbn(args: argparse.Namespace) -> StbnConfig:

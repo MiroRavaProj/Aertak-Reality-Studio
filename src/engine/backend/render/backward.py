@@ -100,15 +100,20 @@ class RasterBackward(ComputePass):
         variables = contextual.densification_variables
         return variables is None or variables.track_screen_grad or not self.per_splat
 
-    def record(self, contextual: IterationContextualVariables, stbn_kwargs: dict) -> None:
+    def record(self, contextual: IterationContextualVariables, stbn_kwargs: dict,
+               peak: dict | None = None) -> None:
+        """``peak``: the dead-splat tracking's bindings for this step (``PeakTracker.begin_step``)."""
         variables = contextual.densification_variables
         track_blend_weight = variables is not None and variables.track_blend_weight
         if track_blend_weight and not self.per_splat:
             raise RuntimeError("blend-weight tracking needs the per-splat backward")
+        if peak is not None and (peak["track_peak"] or peak["track_rendered"]) and not self.per_splat:
+            raise RuntimeError("peak and rendered-step tracking need the per-splat backward")
         tracking = {
             "blend_weight_accum": self._tracking.blend_weight.storage,
             "track_blend_weight": int(track_blend_weight),
             "track_screen_grad": int(self.tracks_screen_gradient(contextual)),
+            **(peak if peak is not None and self.per_splat else self._peak_off()),
         }
         # The loss already applied the mask; the compacted backward skips unsampled pixels.
         backward_stbn = stbn_kwargs if self._stbn_compacted else {}
@@ -123,6 +128,11 @@ class RasterBackward(ComputePass):
         if self._sh is not None:
             with self._marker_group("sh_backward"):
                 self._record_sh(contextual.sh_degree)
+
+    def _peak_off(self) -> dict:
+        return {"peak_weight": self._tracking.peak_weight.storage,
+                "last_rendered": self._tracking.last_rendered.storage,
+                "track_peak": 0, "track_rendered": 0, "peak_step_scale": 1.0, "render_step": 0}
 
     def _blend_kwargs(self) -> dict:
         r, grads = self._raster, self._gradients.params

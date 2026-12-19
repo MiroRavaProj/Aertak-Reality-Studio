@@ -257,6 +257,7 @@ def _dispatch_adam(p, cfg_extra: dict, *, lr_scale: float = 1e-2) -> None:
         **p.buffers.gradients.param_kwargs(),
         cluster_visible=p.buffers.raster.cluster_visible.storage,
         **p.optimizer.view_size_kwargs(),
+        last_rendered=p.buffers.densification.last_rendered.storage,
         cfg=cfg, pixels_per_step=float(p.width * p.height))
     p.runtime.wait_for_idle()
 
@@ -291,7 +292,7 @@ def test_allocation_is_measured_with_the_view_distances(gpu_device) -> None:
     module = _module_for_reflection(gpu_device)
     shape = dict(max_splats=100_000, width=64, height=64, sh_degree=0)
     off = estimate_pipeline_bytes(module, **shape)
-    on = estimate_pipeline_bytes(module, view_size=True, **shape)
+    on = estimate_pipeline_bytes(module, tracking={"view_size": True}, **shape)
     assert on - off == 2 * 4 * (100_000 - 1)
     p = _pipeline(gpu_device, ViewSizeConfig(limit=0.3), max_splats=64)
     assert p.buffers.densification.view_distance.storage.size == 64 * 4

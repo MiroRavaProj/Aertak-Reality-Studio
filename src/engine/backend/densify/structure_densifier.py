@@ -139,6 +139,7 @@ class StructureDensifier(Densifier):
                 t_opacity=cfg.t_opacity,
                 dense_scale=cfg.dense_scale,
                 min_blend_weight=float(min_blend_weight),
+                **self._dead_test(),
                 **self._focus,
                 max_splats=capacity,
                 selected_parents=r.valid_mask.storage,
@@ -191,6 +192,7 @@ class StructureDensifier(Densifier):
                                     rest_floats=sh.rest_floats)
             self._dispatch_indirect(k.split_sh if sh is not None else k.split,
                 "split_anisotropic", r.dispatch_args, **split_kwargs)
+            self._inherit_tracking(tail_offsets)
 
             # Prune: the selected-parent scratch becomes the keep mask, then compact in place.
             self._build_prune_mask()

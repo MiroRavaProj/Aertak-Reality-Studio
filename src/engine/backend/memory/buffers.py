@@ -40,6 +40,7 @@ PPISP_PARAMS = 6
 PPISP_GRADIENT_SHARDS = 64
 # A view distance no camera has set yet (common/view_size.slang).
 VIEW_DISTANCE_UNSEEN = 0xFFFFFFFF
+DEAD_RULES = 3   # the dead-splat counters: peak weight, not rendered, not finite
 
 
 def ceil_div(a: int, b: int) -> int:
@@ -208,6 +209,11 @@ class DensificationResources:
     # the densify window. One element each when the run does not track it.
     view_distance: spy.Tensor | None = None
     view_distance_window: spy.Tensor | None = None
+    # The dead-splat test (#68): one word per splat each when the run uses them, else one word in all, so
+    # they cost no memory when off. Float bits of the decayed peak blend weight, and the last rendered step.
+    peak_weight: spy.Tensor | None = None
+    last_rendered: spy.Tensor | None = None
+    dead_count: spy.Tensor | None = None   # splats found dead on a tick: [weight, not rendered, not finite]
 
 
 @dataclass
@@ -456,6 +462,8 @@ def allocate(
     *,
     ppisp_view_count: int = 0,
     view_size: bool = False,
+    peak_weight: bool = False,
+    last_rendered: bool = False,
 ) -> GaussianBuffers:
     """Allocate everything forward, backward, Adam and densification use.
 
@@ -544,6 +552,10 @@ def allocate(
         dispatch_args=allocator.indirect_buffer("densification.dispatch_args"),
         view_distance=view_distance,
         view_distance_window=view_distance_window,
+        peak_weight=allocator.uint_buffer("densification.peak_weight", max_splats if peak_weight else 1),
+        last_rendered=allocator.uint_buffer(
+            "densification.last_rendered", max_splats if last_rendered else 1),
+        dead_count=allocator.uint_buffer("densification.dead_count", DEAD_RULES),
     )
     adam = AdamResources(adam_state, allocator.indirect_buffer("adam_dispatch_args"))
     mip = MipResources(

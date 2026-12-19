@@ -21,6 +21,7 @@ def test_ply_header_roundtrip_preserves_payload_and_restores_pipeline_flag(tmp_p
                            buffers=SimpleNamespace(sh_enabled=False),
                            primitives=SimpleNamespace(read=lambda: records),
                            optimizer=SimpleNamespace(clear_state=lambda: None, reset=lambda: None),
+                           peak=SimpleNamespace(reset=lambda: None),
                            set_gaussians=lambda *args: None)
     payloads = []
     for enabled in (False, True):

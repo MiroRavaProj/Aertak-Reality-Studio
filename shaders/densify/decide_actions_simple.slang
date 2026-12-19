@@ -6,6 +6,7 @@
 #include "../common/types.slang"
 #include "../common/math.slang"
 #include "blend_weight.slang"
+#include "dead_splat.slang"
 #include "focus.slang"
 
 static const uint ACTION_KEEP  = 0;
@@ -31,6 +32,10 @@ void decideActionsSimple(
     uniform float3 scene_center,
     uniform uint allow_scale_prune, // 0 until after the first opacity reset (matches gsplat)
     uniform float min_blend_weight, // pixels per visible view; 0 disables
+    StructuredBuffer<uint> peak_weight,     // the dead-splat test (#68), read only when dead_test.enabled
+    StructuredBuffer<uint> last_rendered,
+    RWStructuredBuffer<uint> dead_count,
+    uniform DeadSplatTest dead_test,
     uniform float3 focus_center, uniform float3 focus_half, uniform float2 focus_turn,
     uniform uint max_splats)
 {
@@ -53,6 +58,15 @@ void decideActionsSimple(
     // Prune: too transparent (always active, like gsplat's prune_opa).
     if (opacity < t_opacity)
     {
+        action[i] = ACTION_PRUNE;
+        return;
+    }
+
+    // Prune: never the main contribution to any pixel, not rendered for a while, or not finite.
+    uint dead = deadSplatRule(g, i, peak_weight, last_rendered, dead_test);
+    if (dead != DEAD_ALIVE)
+    {
+        countDeadSplat(dead_count, dead);
         action[i] = ACTION_PRUNE;
         return;
     }

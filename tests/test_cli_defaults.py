@@ -58,8 +58,16 @@ EXPECTED_DEFAULTS = {
     "prune_scale3d": 0.1,
     "prune_blend_weight": 0.2,
     "prune_blend_from": 900,
+    # The dead-splat test (#68) is off until a benchmark chooses its defaults.
+    "dead_weight": 0.0,
+    "dead_after_epochs": 0.0,
+    "max_dead_fraction": 0.02,
+    "dead_splat_stats": False,
     "reset_every": 1200,
     "opacity_reg": 0.0,
+    # The opacity regularizer (#70) and its decay; resets stay the default until a benchmark decides.
+    "opacity_reg_decay": 1.0,
+    "opacity_control": "reset",
     "scale_reg": 0.0,
     "anisotropy_reg": 0.0,
     "max_anisotropy": 10.0,

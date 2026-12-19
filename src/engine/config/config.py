@@ -12,6 +12,9 @@ from engine.config.config_types import DensificationMode, SplatKernel
 
 QUALITY_STEPS = 3500
 
+# --opacity-control (#70): periodic resets (today), the opacity regularizer alone, or one reset and then it.
+OPACITY_CONTROLS = ("reset", "reg", "both")
+
 # Training lengths near a camera, per unit of scene extent, so that a model trains the same at any
 # scale (#105). Chosen to match the old absolute values (0.01 and 0.2) at an extent of 100.
 NEAR_PER_EXTENT = 1e-4             # near plane and bin cull
@@ -54,6 +57,10 @@ class DensificationProperties:
     track_blend_weight: bool = False
     # Accumulate the per-step screen gradient densification thresholds on.
     track_screen_grad: bool = True
+    # Keep each splat's decayed peak blend weight max(alpha * T) (the dead-splat test, #68).
+    track_peak: bool = False
+    # Store the step on each splat the backward renders (the not-rendered test, #68).
+    track_rendered: bool = False
             
 
 @dataclass(frozen=True)
@@ -73,8 +80,11 @@ COLOUR_RANGE_LOW_FACTOR = 4.0
 
 @dataclass(frozen=True)
 class RegularizationConfig:
-    """Per-primitive regularization weights: opacity, scale and elongation as gradient terms, and the
+    """Per-primitive regularization weights: scale and elongation as gradient terms, and the opacity and
     colour terms that the Adam step applies itself."""
+    # lambda0 of the opacity regularizer on rendered splats (#70), in units of the per-pixel-mean loss
+    # gradient: Adam adds lambda(t) * (x >= 0 ? 0.25 : sigmoid(x)(1 - sigmoid(x))) to the opacity logit's
+    # gradient, with lambda(t) = lambda0 (p + 1) (1 - t / T)^p. 0 = off.
     opacity_weight: float = 0.0
     scale_weight: float = 0.0
     anisotropy_weight: float = 0.0
@@ -87,6 +97,17 @@ class RegularizationConfig:
     # The hinge's weight above 1; below 0 it is COLOUR_RANGE_LOW_FACTOR times this (a negative colour
     # is never a real surface). Provisional: to be set from the colour-gradient statistics.
     colour_range_weight: float = 4e-3
+    # The power p of the opacity regularizer's decay; 0 = a constant weight.
+    opacity_decay: float = 1.0
+
+    def opacity_weight_at(self, step: int, steps: int, start: int = 0) -> float:
+        """lambda(t) = lambda0 (p + 1) (1 - t / T)^p: its mean over the run is lambda0, and it ends at 0.
+        Nothing before ``start`` (the one reset of --opacity-control both)."""
+        if self.opacity_weight <= 0.0 or step <= start:
+            return 0.0
+        p = max(float(self.opacity_decay), 0.0)
+        left = 1.0 - min(max(step / max(steps, 1), 0.0), 1.0)
+        return float(self.opacity_weight * (p + 1.0) * left ** p) if p > 0.0 else float(self.opacity_weight)
 
     @property
     def colour_range_weights(self) -> tuple[float, float]:
@@ -142,6 +163,49 @@ class ViewSizeConfig:
     def clip_factor(self) -> float:
         """The clip's largest shrink factor; 1 = no clip."""
         return float(self.clip) if self.enabled and self.clip > 1.0 else 1.0
+# A splat is "large" in the dead-splat statistics above this share of the scene extent (1 m at 100 m).
+LARGE_SPLAT_PER_EXTENT = 0.01
+
+
+@dataclass(frozen=True)
+class DeadSplatConfig:
+    """The dead-splat test of the densify ticks (#68), off by default.
+
+    A splat is dead when its peak contribution w = max alpha * T, decayed with a half-life of one epoch,
+    is under ``weight``; when no view rendered it for ``after_epochs`` epochs; or when its mean, scale
+    or rotation is not finite. ``stats`` only measures: a log line per tick, nothing is removed by it.
+    """
+    weight: float = 0.0               # the starting floor tau on w; 0 = rule 2 off
+    after_epochs: float = 0.0         # 0 = rule 3 off
+    max_dead_fraction: float = 0.02   # above this share dead by rule 2, the floor backs off
+    min_weight: float = 0.005         # the lowest the floor backs off to
+    stats: bool = False
+
+    @property
+    def tracks_peak(self) -> bool:
+        return self.weight > 0.0 or self.stats
+
+    @property
+    def prunes(self) -> bool:
+        """Whether densify ticks remove dead splats (``stats`` alone only measures)."""
+        return self.weight > 0.0 or self.after_epochs > 0.0
+
+    @property
+    def enabled(self) -> bool:
+        """Whether the backward tracks the peak or the rendered step, for the test or its statistics."""
+        return self.tracks_peak or self.after_epochs > 0.0
+
+
+def tracking_buffers(dead: DeadSplatConfig | None, opacity_reg: float = 0.0,
+                     view_size: ViewSizeConfig | None = None) -> dict[str, bool]:
+    """Which optional per-splat buffers a run allocates at full size, keyed as ``buffers.allocate`` takes them.
+
+    ``peak_weight`` and ``last_rendered`` (#68) are 4 B per splat each; the opacity regularizer (#70) pulls only
+    the splats rendered this step, so it needs the rendered step too. ``view_size`` (#71) is the two view
+    distances, 8 B per splat."""
+    dead = dead or DeadSplatConfig()
+    return {"view_size": view_size is not None and view_size.tracked,
+            "peak_weight": dead.tracks_peak, "last_rendered": dead.enabled or opacity_reg > 0.0}
 
 
 @dataclass(frozen=True)
@@ -185,6 +249,7 @@ class IterationEvents:
     mip_after_densify: bool   # recompute the 3D filter inside the densify block
     mip_periodic: bool         # standalone periodic recompute past densify_to
     blend_prune: bool = False  # this densify tick also prunes by blend weight
+    after_reset: bool = False  # an opacity reset fell in the window this densify tick ends
 
 @dataclass(frozen=True)
 class StbnVariables:
@@ -204,6 +269,8 @@ class IterationContextualVariables:
     densification_variables: DensificationProperties | None = None
     contextual_stbn: StbnVariables | None = None
     ppisp_view_index: int | None = None
+    # This step's opacity regularizer weight lambda(t) (#70); 0 = off.
+    opacity_reg: float = 0.0
 
 
 @dataclass
@@ -264,6 +331,9 @@ class ScheduleConfig:
     # Previews also render every camera; --no-evaluation vetoes that.
     render_all_on_preview: bool = True
     until_convergence: bool = False
+    # How opacity is kept honest (#70): "reset" (periodic resets, today), "reg" (no resets, the
+    # regularizer alone), "both" (one early reset at reset_every, the regularizer after it).
+    opacity_control: str = "reset"
 
     @property
     def optimization_steps(self) -> int:
