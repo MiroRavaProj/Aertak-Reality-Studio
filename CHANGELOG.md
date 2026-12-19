@@ -2,6 +2,12 @@
 
 Each release's section here is the top of its release page on GitHub.
 
+## Unreleased
+
+**Changed**
+- A video with a GPS track also keeps a photo every 20 m the camera went, however little the picture moved: flying high and fast, the gaps between photos stay short enough to join (#125).
+- When photos end up far from their GPS after the alignment, as a loosely joined piece of a flight can, they are aligned again with each photo held softly to its GPS, and those still far off are left out instead of kept in the wrong place (#125).
+
 ## 0.5.16
 
 This version is for Windows. The Mac app stays at 0.5.2 for now.
