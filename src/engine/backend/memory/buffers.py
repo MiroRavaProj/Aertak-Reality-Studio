@@ -5,7 +5,7 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 
 import numpy as np
 import slangpy as spy
@@ -727,6 +727,40 @@ def allocate_viewer(
         num_tiles_x=num_tiles_x, num_tiles_y=num_tiles_y,
         primitive=primitive, scan=scan, sort=sort, raster=raster, sh=sh,
     )
+
+
+def pair_buffer_bytes(max_sort_pairs: int, num_tiles: int, max_splats: int) -> int:
+    """Bytes of the buffers sized by the pair capacity: the sort's ping-pong halves and pass histogram, the
+    raster checkpoints and the live bucket list. The sort's 64-bit key words are one per splat, not per pair."""
+    max_buckets = max_raster_buckets(max_sort_pairs, num_tiles)
+    sort_words = 4 * max_sort_pairs + 256 * ceil_div(max_sort_pairs, RADIX_PART_SIZE)
+    return 4 * sort_words + 8 * max_buckets * TILE_AREA + 8 * max_buckets
+
+
+def grow_pair_buffers(device: spy.Device, shared_data_module: spy.Module, b: GaussianBuffers,
+                      max_sort_pairs: int) -> None:
+    """Give a training pipeline's pair buffers room for ``max_sort_pairs`` pairs, in place (#120).
+
+    Every pass reads these buffers from the resource objects when it is recorded, so replacing the tensors inside
+    the objects is enough. Their contents do not outlive a step, except the sort's statistics, which are kept.
+    Call it with the GPU idle: the old buffers are released here."""
+    if max_sort_pairs <= b.max_sort_pairs:
+        return
+    fixed_dtype = fixed_point_format(shared_data_module or device).buffer_dtype
+    allocator = _Alloc(device, b.width, b.height, fixed_dtype)
+    old = b.sort
+    new = _allocate_sort(allocator, max_sort_pairs, wide_capacity=b.max_splats)
+    new.stats.storage.copy_from_numpy(old.stats.storage.to_numpy())
+    max_buckets = max_raster_buckets(max_sort_pairs, b.num_tiles)
+    checkpoints = allocator.typed_buffer("raster_checkpoints", "uint2", max_buckets * TILE_AREA)
+    live_buckets = (allocator.typed_buffer("live_buckets", "uint2", max_buckets)
+                    if b.backward is not None else None)
+    for field in fields(SortResources):
+        setattr(old, field.name, getattr(new, field.name))
+    b.raster.raster_checkpoints = checkpoints
+    if live_buckets is not None:
+        b.backward.live_buckets = live_buckets
+    b.max_sort_pairs = max_sort_pairs
 
 
 class _AllocationCounter:

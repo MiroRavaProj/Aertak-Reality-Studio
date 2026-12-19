@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import contextlib
+import math
 from collections.abc import Sequence
 from dataclasses import replace
 
@@ -68,6 +69,25 @@ def default_sort_pairs(max_splats: int, viewer_only: bool = False) -> int:
     # A splat may overlap many tiles even when the population fits its growth budget; the sort never takes more
     # than MAX_SORT_PAIRS, so a larger buffer would only hold pairs it drops (#99).
     return min(MAX_SORT_PAIRS, max(buffers.DEFAULT_MAX_SORT_PAIRS, max_splats * 6))
+
+
+PAIR_GROW_AT = 0.9   # grow once a view needed this share of the pair capacity
+PAIR_GROWTH = 1.25   # to this much more than the most pairs a view needed
+
+
+def next_sort_pairs(peak: int, capacity: int, *, num_tiles: int, max_splats: int,
+                    headroom_bytes: int | None) -> int:
+    """The pair capacity for the steps to come (#120): unchanged while the most pairs any view needed stay under
+    90 % of it, else 1.25 times that peak, at most ``MAX_SORT_PAIRS`` and at most what ``headroom_bytes`` of free
+    graphics memory hold (None: not known, no limit)."""
+    if peak <= PAIR_GROW_AT * capacity:
+        return capacity
+    want = min(MAX_SORT_PAIRS, math.ceil(peak * PAIR_GROWTH))
+    if headroom_bytes is not None:
+        base = buffers.pair_buffer_bytes(capacity, num_tiles, max_splats)
+        while want > capacity and buffers.pair_buffer_bytes(want, num_tiles, max_splats) - base > headroom_bytes:
+            want = capacity + (want - capacity) // 2
+    return max(capacity, want)
 
 
 def _pipeline_sizes(max_splats: int, width: int, height: int, sh_degree: int, structure_aware: bool,
@@ -381,6 +401,16 @@ class TrainingPipeline:
             device=self.device, shared_data_module=self.shared_data_module,
             **self._allocation_sizes())
         self._build_components()
+
+    def grow_sort_pairs(self, max_sort_pairs: int) -> None:
+        """Make room for ``max_sort_pairs`` tile pairs in a training pipeline, keeping its state (#120)."""
+        assert not self.viewer_only, "the viewer re-allocates with resize()"
+        if max_sort_pairs <= self.max_sort_pairs:
+            return
+        self.runtime.wait_for_idle()  # no recorded pass may still use the buffers released here
+        buffers.grow_pair_buffers(self.device, self.shared_data_module, self.buffers, max_sort_pairs)
+        self.max_sort_pairs = max_sort_pairs
+        self.backward.max_sort_pairs = max_sort_pairs
 
     def restore(self, old: buffers.GaussianBuffers) -> None:
         """Go back to the buffers from before a :meth:`resize` that failed, with their sizes set again."""

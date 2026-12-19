@@ -30,6 +30,7 @@ from engine.backend.render.pipeline import (
     _module_for_reflection,
     estimate_pipeline_bytes,
     estimate_pipeline_largest_buffer,
+    next_sort_pairs,
 )
 from engine.config.config import (
     MIP_MIN_DEPTH_PER_EXTENT,
@@ -1298,6 +1299,20 @@ class TrainingLoop:
         self.post_iteration_clean_timing = time.time() - self.started_at
 
 
+    def _grow_sort_pairs(self, step: int) -> None:
+        """After densification, give the tile pairs room before a view needs more than the capacity (#120)."""
+        pipeline = self.runtime.pipeline
+        peak = int(pipeline.buffers.sort.stats.storage.to_numpy().view(np.uint32)[0])
+        measured = query_video_memory(pipeline.device.info.adapter_name)
+        headroom = None if measured is None else max(0, int(measured[0] * 0.9) - measured[1])
+        grown = next_sort_pairs(peak, pipeline.max_sort_pairs, num_tiles=pipeline.buffers.num_tiles,
+                                max_splats=pipeline.max_splats, headroom_bytes=headroom)
+        if grown > pipeline.max_sort_pairs:
+            before = pipeline.max_sort_pairs
+            pipeline.grow_sort_pairs(grown)
+            print(f"[memory] step {step}: tile pairs grown from {before:,} to {grown:,} "
+                  f"(a view needed {peak:,})", flush=True)
+
     def _apply_mutations(self, context: IterationContext) -> None:
         with self.instrumentation.mutations(context, self.runtime.pipeline):
             self._execute_mutations(context)
@@ -1311,6 +1326,7 @@ class TrainingLoop:
                 context.step_number, events, self.gaussian_count)
             self.gaussian_count = outcome.count
             self.runtime.reporter.report_densify(outcome)
+            self._grow_sort_pairs(context.step_number)
 
         if events.opacity_reset:
             pipeline.opacity_reset.reset(self.densify_config)

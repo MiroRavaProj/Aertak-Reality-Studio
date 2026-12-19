@@ -84,7 +84,7 @@ class RasterBackward(ComputePass):
         self._sh = sh
         self._scan = scan
         self._capacity = capacity
-        self._max_sort_pairs = max_sort_pairs
+        self.max_sort_pairs = max_sort_pairs
         self.per_splat = per_splat
         self.per_bucket = per_bucket
         self._stbn_compacted = stbn_compacted
@@ -201,7 +201,7 @@ class RasterBackward(ComputePass):
                     thread_count=[1, 1, 1],
                     live_bucket_total=live.live_bucket_total.storage,
                     dispatch_args=live.dispatch_args.storage,
-                    max_buckets=max_raster_buckets(self._max_sort_pairs, num_tiles))
+                    max_buckets=max_raster_buckets(self.max_sort_pairs, num_tiles))
             self._dispatch_indirect(k.backward_persbucket, "backward_persbucket",
                 args_buf=live.dispatch_args,
                 live_buckets=live.live_buckets.storage,
