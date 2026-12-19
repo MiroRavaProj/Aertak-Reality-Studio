@@ -36,7 +36,31 @@ MARGIN = 1 / 16  # Of a face, around it.
 MAX_SIDE = 32000  # OpenCV's remap takes no larger picture.
 SUFFIX = ".360"
 BELOW_FILE = "panoramas.json"  # Beside the training pictures: the part below that they leave out.
-_FACE = re.compile(r"^(?P<photo>.+\.360\.[^/.]+)/(?P<face>" + "|".join(FACES) + r")\.jpg$")
+_FACE = re.compile(r"^(?P<photo>.+\.360\.[^/.]+)/(?:s(?P<set>[1-9][0-9]*)/)?(?P<face>" + "|".join(FACES) + r")\.jpg$")
+
+
+def _set_turn(s: int) -> np.ndarray:
+    """The turn of face set ``s``: set 0 is the cube itself; set 1 puts its corners at the middles of set 0's
+    faces (45 degrees about the vertical, then the cube's corner angle, 35.26 degrees, about the horizontal),
+    so that no direction is near a face's edge in both."""
+    if s == 0:
+        return np.eye(3)
+    if s != 1:
+        raise ValueError(f"face set {s}: there are two, 0 and 1")
+    c, d = math.cos(math.radians(45.0)), math.sin(math.radians(45.0))
+    about_vertical = np.array([[c, 0, -d], [0, 1, 0], [d, 0, c]])
+    up = math.atan(1 / math.sqrt(2))
+    c, d = math.cos(up), math.sin(up)
+    return np.array([[1, 0, 0], [0, c, -d], [0, d, c]]) @ about_vertical
+
+
+MAX_SETS = 2
+
+
+def turns(sets: int = 1) -> np.ndarray:
+    """(6 * sets, 3, 3): a point x in the panorama's frame is ``turns(sets)[face] @ x`` on that face; face
+    ``k + 6 * s`` is face ``k`` of set ``s``, and the first six are :data:`ROTATIONS`."""
+    return np.concatenate([ROTATIONS @ _set_turn(s) for s in range(max(1, sets))])
 
 
 def photo_name(name: str) -> str:
@@ -53,14 +77,18 @@ def original_name(name: str) -> str:
 
 
 def face_name(name: str, face: int) -> str:
-    """The training picture of one face of the panorama ``name``."""
-    return f"{name}/{FACES[face]}.jpg"
+    """The training picture of one face of the panorama ``name``: face ``k + 6 * s`` of :func:`turns` is
+    ``name/front.jpg`` and so on for set 0, ``name/s1/front.jpg`` for set 1."""
+    s, k = divmod(face, len(FACES))
+    return f"{name}/{FACES[k]}.jpg" if s == 0 else f"{name}/s{s}/{FACES[k]}.jpg"
 
 
 def split_name(name: str) -> tuple[str, int | None]:
-    """(photo, face) of a training picture; the face is None for an ordinary photo."""
+    """(photo, face) of a training picture, the face as :func:`face_name` numbers it; None for an ordinary photo."""
     found = _FACE.match(name)
-    return (found["photo"], FACES.index(found["face"])) if found else (name, None)
+    if not found:
+        return name, None
+    return found["photo"], FACES.index(found["face"]) + len(FACES) * int(found["set"] or 0)
 
 
 def photo_groups(names) -> list[list[int]]:
@@ -125,24 +153,25 @@ def face_of(directions: np.ndarray) -> np.ndarray:
     return np.argmax(directions @ ROTATIONS[:, 2].T, axis=1)
 
 
-def hidden_below(tile: int, focal: float, degrees: float) -> np.ndarray | None:
-    """(6, tile, tile): the pixels within ``degrees`` of straight down; None when there are none."""
+def hidden_below(tile: int, focal: float, degrees: float, sets: int = 1) -> np.ndarray | None:
+    """(6 * sets, tile, tile): the pixels within ``degrees`` of straight down; None when there are none."""
     if degrees <= 0:
         return None
     at = (np.arange(tile) + 0.5 - tile / 2) / focal
     x, y = np.meshgrid(at, at)
-    down = np.einsum("kj,jhw->khw", ROTATIONS[:, :, 1], np.stack([x, y, np.ones_like(x)]))
+    down = np.einsum("kj,jhw->khw", turns(sets)[:, :, 1], np.stack([x, y, np.ones_like(x)]))
     return down >= math.cos(math.radians(degrees)) * np.sqrt(x * x + y * y + 1)
 
 
 @lru_cache(maxsize=4)
 def hidden_in(image_dir: Path, size: int) -> np.ndarray | None:
-    """What the faces in ``image_dir``, trained at this size, leave out below; None for nothing."""
+    """What the faces in ``image_dir``, trained at this size, leave out below, for every face of
+    :func:`turns` (``MAX_SETS``); None for nothing."""
     try:
         degrees = float(json.loads((Path(image_dir) / BELOW_FILE).read_text())["hide_below"])
     except (OSError, ValueError, KeyError, TypeError):
         return None
-    return hidden_below(size, size / 2, degrees)
+    return hidden_below(size, size / 2, degrees, MAX_SETS)
 
 
 def looking_down(rotations: np.ndarray) -> np.ndarray:
@@ -186,13 +215,14 @@ def prepared(panorama: np.ndarray, focal: float) -> np.ndarray:
 PAD = 4  # Columns repeated at either edge: more than the interpolation reads.
 
 
-def face_maps(size: int, focal: float, wide: int, high: int) -> list[tuple[np.ndarray, np.ndarray]]:
-    """Where each pixel of each face samples a :func:`prepared` panorama of ``wide`` x ``high`` pixels
-    (without its added columns)."""
+def face_maps(size: int, focal: float, wide: int, high: int,
+              faces: np.ndarray = ROTATIONS) -> list[tuple[np.ndarray, np.ndarray]]:
+    """Where each pixel of each face (by its turn, :func:`turns`) samples a :func:`prepared` panorama of
+    ``wide`` x ``high`` pixels (without its added columns)."""
     at = (np.arange(size) + 0.5 - size / 2) / focal
     x, y = np.meshgrid(at, at)
     out = []
-    for turn in ROTATIONS:
+    for turn in faces:
         d = np.einsum("ji,jhw->ihw", turn, np.stack([x, y, np.ones_like(x)]))
         across = np.arctan2(d[0], d[2]) / (2 * math.pi) + 0.5
         down = np.arctan2(d[1], np.hypot(d[0], d[2])) / math.pi + 0.5
@@ -200,14 +230,16 @@ def face_maps(size: int, focal: float, wide: int, high: int) -> list[tuple[np.nd
     return out
 
 
-def cut(panorama: np.ndarray, size: int, focal: float, maps: dict | None = None) -> list[np.ndarray]:
-    """The six faces, ``size`` pixels with this focal length. ``maps`` keeps the tables for the next."""
+def cut(panorama: np.ndarray, size: int, focal: float, maps: dict | None = None,
+        sets: int = 1) -> list[np.ndarray]:
+    """The faces of :func:`turns` (six a set), ``size`` pixels with this focal length. ``maps`` keeps the
+    tables for the next."""
     source = prepared(panorama, focal)
     high, wide = source.shape[0], source.shape[1] - 2 * PAD
-    key = (size, focal, wide, high)
+    key = (size, focal, wide, high) if sets == 1 else (size, focal, wide, high, sets)
     tables = maps.get(key) if maps is not None else None
     if tables is None:
-        tables = face_maps(*key)
+        tables = face_maps(size, focal, wide, high, turns(sets))
         if maps is not None:
             maps[key] = tables
     return [cv2.remap(source, u, v, cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE) for u, v in tables]

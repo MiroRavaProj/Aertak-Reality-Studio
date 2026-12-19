@@ -62,7 +62,9 @@ def test_the_file_says_whether_a_panorama_is_whole(tmp_path):
     assert kind(whole, "never") == ""
 
 
-def test_a_panorama_becomes_six_photos_at_one_place(tmp_path):
+@pytest.mark.parametrize("face_files", [False, True])
+def test_a_panorama_becomes_six_photos_at_one_place(tmp_path, face_files):
+    """Its faces written as pictures when asked, else listed for training to cut from the original (#57)."""
     original = tmp_path / "p.png"
     cv2.imwrite(str(original), sphere())
     tile, _ = cube.sheet_tile(768)
@@ -78,9 +80,10 @@ def test_a_panorama_becomes_six_photos_at_one_place(tmp_path):
     io.write_model(model, tmp_path / "sparse")
     seen = []
     undistort_model(tmp_path / "sparse", images, tmp_path / "out", 200, lambda k, n: seen.append((k, n)),
-                    originals={"p.360.png": original})
+                    originals={"p.360.png": original}, face_files=face_files)
     out = io.read_model(tmp_path / "out" / "sparse")
     assert seen == [(1, 2), (2, 2)]
+    from engine.data.panoramas import sources
     faces = [cube.face_name("p.360.png", k) for k in range(6)]
     assert sorted(out.names) == sorted([*faces, "a.jpg"])
     at = [out.names.index(name) for name in faces]
@@ -90,7 +93,10 @@ def test_a_panorama_becomes_six_photos_at_one_place(tmp_path):
     size = cameras[1][2]
     assert size == cube.face_size(768, 200) and np.allclose(cameras[1][4], size / 2)
     for name in faces:
-        assert cv2.imread(str(tmp_path / "out" / "images" / name)).shape == (size, size, 3)
+        written = cv2.imread(str(tmp_path / "out" / "images" / name))
+        assert (written.shape == (size, size, 3)) if face_files else written is None
+    listed = sources(tmp_path / "out" / "images")
+    assert listed == ({} if face_files else {"p.360.png": type(listed["p.360.png"])(original.resolve(), size)})
 
 
 def test_a_panorama_is_held_out_whole():

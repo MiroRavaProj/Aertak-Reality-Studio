@@ -16,6 +16,7 @@ from typing import Callable
 
 import numpy as np
 
+from engine.data import panoramas as P
 from engine.sfm import cube
 from engine.sfm.undistort import undistort_model
 from engine.survey import colmap_io as io
@@ -179,13 +180,20 @@ class SharpPhotos:
                 gpu.close()
         model = io.read_model(flat / "sparse")
         records = {c[0]: c for c in io.read_cameras(model.cameras_bin)}
+        cut = P.sources(flat / "images")  # Panoramas whose faces training cuts from the originals (#57).
         out = {}
         for name, cid in zip(model.names, model.camera_ids):
-            if name in wanted and (flat / "images" / name).is_file():
+            if name not in wanted:
+                continue
+            if (flat / "images" / name).is_file():
                 target = self.scene / "images" / name
                 target.parent.mkdir(parents=True, exist_ok=True)
                 (flat / "images" / name).replace(target)
                 out[name] = records[cid]
+            elif cube.split_name(name)[0] in cut:
+                out[name] = records[cid]
+        used = {cube.split_name(w)[0] for w in out}
+        P.write(self.scene / "images", add={n: s for n, s in cut.items() if n in used})
         shutil.rmtree(lens, ignore_errors=True)
         shutil.rmtree(flat, ignore_errors=True)
         return out

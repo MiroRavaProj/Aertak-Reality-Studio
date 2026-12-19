@@ -107,10 +107,11 @@ def undistort_model(model_dir: Path, images: Path, out: Path, max_size: int,
                     progress: Callable[[int, int], None] = lambda done, total: None,
                     stopped: Callable[[], bool] = lambda: False,
                     originals: dict[str, Path] | None = None, gpu=None,
-                    say: Callable[[str], None] = print) -> io.Model:
+                    say: Callable[[str], None] = print, face_files: bool = False) -> io.Model:
     """``out/images`` and ``out/sparse`` from the model in ``model_dir`` and its photos.
-    ``originals``: the panoramas' own files, by name, cut on ``gpu`` when there is one
-    (:func:`engine.sfm.cutting.cut_all`)."""
+    ``originals``: the panoramas' own files, by name. Their faces are cut when training reads them
+    (:mod:`engine.data.panoramas`, listed in ``out/images/panoramas.json``); with ``face_files`` they are
+    written as pictures, cut on ``gpu`` when there is one (:func:`engine.sfm.cutting.cut_all`)."""
     model = io.read_model(model_dir)
     cameras, tables, faces = [], {}, {}
     for cid, mid, w, h, params in io.read_cameras(model.cameras_bin):
@@ -149,10 +150,17 @@ def undistort_model(model_dir: Path, images: Path, out: Path, max_size: int,
     with ThreadPoolExecutor(THREADS) as pool:
         for k, _ in enumerate(pool.map(warp, ordinary)):
             progress(k + 1, total)
-    jobs = [Cut(originals[name], faces[cid], faces[cid] / 2,
-                tuple(out / "images" / cube.face_name(name, k) for k in range(len(cube.FACES))))
-            for name, cid in zip(model.names, model.camera_ids) if cid in faces]
-    cut_all(jobs, gpu, lambda done: progress(len(ordinary) + done, total), stopped, say)
+    panoramas = [(name, cid) for name, cid in zip(model.names, model.camera_ids) if cid in faces]
+    if face_files:
+        jobs = [Cut(originals[name], faces[cid], faces[cid] / 2,
+                    tuple(out / "images" / cube.face_name(name, k) for k in range(len(cube.FACES))))
+                for name, cid in panoramas]
+        cut_all(jobs, gpu, lambda done: progress(len(ordinary) + done, total), stopped, say)
+    elif panoramas:
+        from engine.data import panoramas as P
+        P.write(out / "images", add={name: P.Source(Path(originals[name]).resolve(), faces[cid])
+                                     for name, cid in panoramas})
+        progress(total, total)
     if stopped():
         raise RuntimeError("stopped")
     model.cameras_bin = io.write_cameras(cameras)

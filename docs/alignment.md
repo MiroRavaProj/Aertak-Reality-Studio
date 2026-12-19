@@ -136,9 +136,16 @@ survey mixes panoramas with ordinary photos.
   first pose of each pair also comes from directions, for all pairs at once on the GPU.
 - In the adjustment a face is a fixed turn of its panorama: six faces share one pose, and there is no lens
   to refine. A point may be seen on two faces of one panorama.
-- Training gets the faces as six photos at one place, cut from the original. A panorama is held out of
-  training whole, and counts as two photos when a survey is split into tiles.
-- The faces are cut on the GPU, on Windows always over Direct3D 12 (reading back over Vulkan is many times
+- Training gets the faces as six photos at one place, cut from the original when training reads them
+  (`src/engine/data/panoramas.py`): one area filter and one cubic resample, no JPEG in between. The scene
+  lists each panorama's file and face size in `images/panoramas.json` instead of writing the faces;
+  **Write 360° faces as pictures** writes them too, for other programs. Projects from before keep their files.
+- Training also uses a second cube, turned 45° about the vertical and 35.26° about the horizontal, so that its
+  corners fall on the middles of the first cube's faces: every direction is within 47° of a face's middle in
+  one of the two, against 55° in one cube (**360° face sets**, 2 by default; `--face-sets`). Held-out scores use
+  the first cube only, as before.
+- A panorama is held out of training whole, and counts as two photos when a survey is split into tiles.
+- The feature sheet is cut on the GPU, on Windows always over Direct3D 12 (reading back over Vulkan is many times
   slower there). Where the GPU cannot do a step, all processor cores do it, in processes.
 
 RTX 4090, alignment from the matches alone, all panoramas placed:

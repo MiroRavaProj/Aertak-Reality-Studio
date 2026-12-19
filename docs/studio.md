@@ -167,6 +167,11 @@ supported.
 holds it overhead. The ground there comes from the other panoramas; where none shows it from the side, as under a
 drone that hardly moved, the model and the orthophoto have a hole.
 
+Training cuts the faces it learns from straight from each panorama's file, with nothing written in between; turn
+on **Write 360° faces as pictures** to have them in the project's folder for another program. **360° face sets**
+in the training step's advanced settings trains on a second, turned cube of faces as well (on by default), so
+that no part of the view always falls at the edge of a face.
+
 ## Photos without GPS
 
 **When only some lack it**, nothing needs to be set. The photos with GPS (at least 3) place the survey on the map,

@@ -13,7 +13,7 @@ import numpy as np
 from engine.backend.densify.morton import morton_bounds
 from engine.data.colmap import ColmapDataset, ColmapImageEntry, load_colmap
 from engine.data.dataset import Camera
-from engine.sfm.cube import photo_groups
+from engine.sfm.cube import photo_groups, split_name
 
 
 @dataclass(frozen=True)
@@ -63,14 +63,17 @@ def holdout_split(camera_count: int, stride: int, holdout: bool,
     if not holdout:
         return list(range(camera_count)), list(range(camera_count))
     groups = [[i] for i in range(camera_count)] if names is None else photo_groups(names)
-    return (sorted(i for k, g in enumerate(groups) if k % stride == 0 for i in g),
+    # A held-out panorama is scored on its first set of faces alone, as with one set (#57); the others are not trained.
+    first = (lambda i: True) if names is None else (lambda i: (split_name(names[i])[1] or 0) < 6)
+    return (sorted(i for k, g in enumerate(groups) if k % stride == 0 for i in g if first(i)),
             sorted(i for k, g in enumerate(groups) if k % stride != 0 for i in g))
 
 
 def load_scene_context(args: argparse.Namespace, prepared: ColmapDataset | None = None) -> SceneContext:
     if prepared is None:
         colmap_scene = load_colmap(args.scene, width=args.width, height=args.height,
-                                  downsample=args.downsample, init_opacity=args.init_opacity)
+                                  downsample=args.downsample, init_opacity=args.init_opacity,
+                                  face_sets=int(getattr(args, "face_sets", 1)))
     else:
         # Stereo appends by replacing arrays in this dictionary. Each run starts from the imported cloud.
         colmap_scene = replace(prepared, initial_points=prepared.initial_points.copy())

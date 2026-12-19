@@ -423,7 +423,13 @@ class Workspace:
         if not self.image_dir:
             return None
         path = Path(self.image_dir) / name
-        return path if path.is_file() else None
+        if path.is_file():
+            return path
+        from engine.data.panoramas import sources
+        from engine.sfm.cube import split_name
+        photo, face = split_name(name)  # A face cut when training reads it: the panorama's own file (#57).
+        found = sources(Path(self.image_dir)).get(photo) if face is not None else None
+        return found.path if found is not None and found.path.is_file() else None
 
     def update_surfaces(self) -> None:
         """Compute volumes / sections whose numbers are missing (finished, or loaded)."""

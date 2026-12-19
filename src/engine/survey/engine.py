@@ -35,6 +35,7 @@ from engine.processes import kill_tree
 from engine.sfm import cube
 from engine.sfm.correspondences import DEFAULT_QUALITY, FEATURE_SIZE, QUALITY, Correspondences
 from engine.sfm.gpu import Gpu
+from engine.data import panoramas as P
 from engine.sfm.cutting import Cut, cut_all
 from engine.sfm.undistort import undistort_model
 from engine.survey import align as A
@@ -78,6 +79,7 @@ class SurveyOptions:
     clips: bool = False  # photos without GPS: matched along each clip, read from the file names
     panoramas: str = "auto"  # engine.survey.photos.PANORAMAS
     hide_below: float = 0.0  # panoramas: degrees around straight down that are not used (who holds the camera)
+    face_files: bool = False  # panoramas: write their faces as pictures, else training cuts them from the originals (#57)
     align_quality: str = DEFAULT_QUALITY  # engine.sfm.correspondences.QUALITY: the features' size and number
     pair_poses: str = "opencv"  # photos without GPS: their pairs' poses by "opencv" on the processor, or from "rays" on the GPU (#86)
     pairs_by: str = "content"  # photos without GPS: "content" (#79), or "look-alike" (the window and VLAD before it)
@@ -577,20 +579,24 @@ class SurveyEngine(threading.Thread):
             out = self.work / f"undist_{k}"
             shutil.rmtree(out, ignore_errors=True)
             undistort_model(d, self.images, out, self.opts.image_size, self._counted, self._cancel.is_set,
-                            originals, gpu, self.log)
+                            originals, gpu, self.log, face_files=self.opts.face_files)
             model = io.read_model(out / "sparse")
             inliers = {n for n, ok in zip(io.read_model(d).names, fit.inliers) if ok}
             keep = np.array([cube.split_name(n)[0] in inliers for n in model.names])
             model = io.subset(model, keep)
             parts.append(io.transformed(model, fit.scale, fit.rotation, fit.shift))
             for name in model.names:
+                src = out / "images" / name
+                if not src.is_file() and cube.split_name(name)[1] is not None:
+                    continue  # A panorama's face, cut when training reads it.
                 dst = self.scene / "images" / name
                 dst.parent.mkdir(parents=True, exist_ok=True)
-                (out / "images" / name).replace(dst)
+                src.replace(dst)
+            P.write(self.scene / "images", add={n: s for n, s in P.sources(out / "images").items() if n in inliers})
             shutil.rmtree(out, ignore_errors=True)
         io.write_model(io.merge(parts), self.scene / "sparse" / "0")
-        if originals and self.opts.hide_below > 0:
-            (self.scene / "images" / cube.BELOW_FILE).write_text(json.dumps({"hide_below": self.opts.hide_below}))
+        if originals:
+            P.write(self.scene / "images", hide_below=self.opts.hide_below)
 
     def _tile(self):
         """Spatial tiles to train in turn, when there are more photos than one tile holds."""
