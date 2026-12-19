@@ -122,3 +122,17 @@ def test_a_stopped_alignment_tells_where_in_the_run_log(tmp_path, monkeypatch):
     assert isinstance(e.error, IndexError) and "index 725 is out of bounds" in str(e.error)
     assert "deep_inside" in e.trace and "Traceback" in e.trace
     assert log[-2].endswith(f"stopped: {e.error}") and "deep_inside" in log[-1]
+
+
+def test_the_sequence_pairs_of_photos_left_out_are_not_matched(tmp_path, monkeypatch):
+    names = [f"frame_{k:06d}.jpg" for k in range(6)]
+    with_features = [n for n in names if n != names[2]]
+    e = SurveyEngine([tmp_path], tmp_path / "out", SurveyOptions(pairs_by="look-alike"), lambda _m: None)
+    e.photos.photos = {n: _photo(n, k) for k, n in enumerate(names)}
+    e.frame = type("Frame", (), {"local": True})()
+    window = [(a, b) for k, a in enumerate(names) for b in names[k + 1:k + 3]]
+    monkeypatch.setattr(e, "_look_alike_pairs", lambda *_a: window)
+    asked: list[list[tuple[str, str]]] = []
+    monkeypatch.setattr(e, "_match", lambda _found, _names, pairs: asked.append(list(pairs)))
+    e._match_pairs(_Found({names[2]}), with_features)
+    assert asked == [[p for p in window if names[2] not in p]]

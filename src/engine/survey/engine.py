@@ -261,6 +261,8 @@ class SurveyEngine(threading.Thread):
             pairs = self._content_pairs(found, names, unlocated)
         else:
             pairs = self._look_alike_pairs(names, unlocated)
+        kept = set(names)  # Not the photos without features, which the sequences still list (#111).
+        pairs = [p for p in pairs if p[0] in kept and p[1] in kept]
         self.pair_count = len(pairs)
         self.on_change()
         self.log(f"{len(pairs):,} photo pairs to match ({len(pairs) / len(names):.1f} per photo)")
