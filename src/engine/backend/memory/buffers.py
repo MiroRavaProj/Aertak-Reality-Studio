@@ -392,14 +392,19 @@ def scratch_resource_bytes(types: _ShaderTypes, max_splats: int,
     return max(candidates)
 
 
-def _make_scratch_arena(allocator: _Alloc, types: _ShaderTypes,
-                        max_splats: int, sh_rest_floats: int) -> ScratchArena:
-    nbytes = scratch_resource_bytes(types, max_splats, sh_rest_floats)
-    n_uints = (nbytes + 3) // 4
-    buf = allocator.uint_buffer("densification.scratch_arena", n_uints)
+def _make_scratch_arena(allocator: _Alloc, nbytes: int, checkpoints: spy.Tensor) -> ScratchArena:
+    """The arena, inside the raster checkpoints' buffer (#121)."""
     return ScratchArena(
-        buffer=buf, capacity_bytes=n_uints * 4,
+        buffer=checkpoints, capacity_bytes=(nbytes + 3) // 4 * 4,
         copy_dispatch_args=allocator.indirect_buffer("densification.arena_copy_args"))
+
+
+def _checkpoint_records(max_sort_pairs: int, num_tiles: int, arena_bytes: int) -> int:
+    """uint2 records of the raster checkpoints, enough to hold the scratch arena too (``arena_bytes``, 0: none).
+
+    They share one buffer (#121): the checkpoints live from a step's forward pass to its backward pass, the arena
+    only inside a densification, a Morton reorder or a compaction, which run between steps."""
+    return max(max_raster_buckets(max_sort_pairs, num_tiles) * TILE_AREA, ceil_div(arena_bytes, 8))
 
 
 def _allocate_sort(allocator: _Alloc, capacity: int, name: str = "sort",
@@ -505,8 +510,9 @@ def allocate(
     bucket_count = allocator.uint_buffer("bucket_count", num_tiles)
     bucket_offsets = allocator.uint_buffer("bucket_offsets", num_tiles)
     bucket_offset_total = allocator.uint_buffer("bucket_offset_total", 1)
-    raster_checkpoints = allocator.typed_buffer(
-        "raster_checkpoints", "uint2", max_buckets * TILE_AREA)
+    arena_bytes = scratch_resource_bytes(types, max_splats, sh_rest_floats)
+    raster_checkpoints = allocator.typed_buffer("raster_checkpoints", "uint2", _checkpoint_records(
+        max_sort_pairs, num_tiles, arena_bytes))
     backward = BackwardResources(
         live_bucket_count=allocator.uint_buffer("live_bucket_count", num_tiles),
         live_bucket_offsets=allocator.uint_buffer("live_bucket_offsets", num_tiles),
@@ -551,7 +557,7 @@ def allocate(
     filter_3d = allocator.typed_buffer("primitive.filter_3d", "float", max_splats)
     primitive = PrimitiveStorage(primitive_values, active_count, filter_3d, types.gaussian_layout)
 
-    scratch_arena = _make_scratch_arena(allocator, types, max_splats, sh_rest_floats)
+    scratch_arena = _make_scratch_arena(allocator, arena_bytes, raster_checkpoints)
     actions = allocator.uint_buffer("densification.actions", max_splats)
     valid_mask = allocator.uint_buffer("densification.valid_mask", max_splats)
     scan = _allocate_scan(allocator, max_splats, with_work=True)
@@ -752,12 +758,16 @@ def grow_pair_buffers(device: spy.Device, shared_data_module: spy.Module, b: Gau
     new = _allocate_sort(allocator, max_sort_pairs, wide_capacity=b.max_splats)
     new.stats.storage.copy_from_numpy(old.stats.storage.to_numpy())
     max_buckets = max_raster_buckets(max_sort_pairs, b.num_tiles)
-    checkpoints = allocator.typed_buffer("raster_checkpoints", "uint2", max_buckets * TILE_AREA)
+    arena = b.densification.scratch_arena if b.densification is not None else None
+    checkpoints = allocator.typed_buffer("raster_checkpoints", "uint2", _checkpoint_records(
+        max_sort_pairs, b.num_tiles, arena.capacity_bytes if arena is not None else 0))
     live_buckets = (allocator.typed_buffer("live_buckets", "uint2", max_buckets)
                     if b.backward is not None else None)
     for field in fields(SortResources):
         setattr(old, field.name, getattr(new, field.name))
     b.raster.raster_checkpoints = checkpoints
+    if arena is not None:
+        arena.buffer = checkpoints
     if live_buckets is not None:
         b.backward.live_buckets = live_buckets
     b.max_sort_pairs = max_sort_pairs
