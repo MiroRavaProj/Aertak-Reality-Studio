@@ -45,6 +45,28 @@ class AppearanceConfig:
 
 
 @dataclass(frozen=True)
+class IspConfig:
+    """The per-photo ISP of the training loss (#75): its colour model, its gauge and how it learns.
+
+    ``gauge``: "gain" keeps the views' arithmetic mean gain at one, so the canonical model is as bright as
+    the average photo; "stops" keeps their mean exposure in stops at zero (the geometric mean gain), which
+    makes it darker by the spread of the exposures. ``colour``: "chroma", a homography of chromaticity that
+    keeps intensity (8 parameters), or "white_balance", red and blue gains of unit geometric mean."""
+
+    # Measured against "stops", "white_balance" and "adam" (with the anchored start), raw held-out PSNR, mean of
+    # seeds 0 and 1: Charlie +0.08 dB, Papi +0.05, Paestum +0.80; SSIM within 0.0015.
+    gauge: str = "gain"
+    colour: str = "chroma"
+    response: bool = True
+    chroma_lr: float = 0.01
+    optimizer: str = "adagrad"
+
+    GAUGES = ("gain", "stops")
+    COLOURS = ("chroma", "white_balance")
+    OPTIMIZERS = ("adam", "adagrad")
+
+
+@dataclass(frozen=True)
 class CompositorConfig:
     """Front-to-back extinction/compositing policy."""
     extinction_hardness: float = 1.0

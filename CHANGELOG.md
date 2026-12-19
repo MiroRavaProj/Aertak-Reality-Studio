@@ -7,6 +7,27 @@ Each release's section here is the top of its release page on GitHub.
 **New**
 - **Meshes.** A new step, **Mesh**, makes a triangle mesh of a trained model, as GLB, OBJ and PLY, placed like the orthophoto when the photos have GPS. *Surface* (the default) is the surface model as an adaptive mesh with the orthophoto as its texture, for surveys seen from above (#59). *Volume* fuses the model's depth from every training camera into a 3D mesh, with walls and overhangs, in bricks of bounded memory that join without seams, then cleans and simplifies it (#60, #61). See [Meshes](docs/meshes.md).
 
+## 0.5.15
+
+This version is for Windows. The Mac app stays at 0.5.2 for now.
+
+**New**
+- Each photo's colours are learned more fully: besides its exposure, every photo gets a white balance and colour shift of its own and a tone curve per channel, while the model keeps one set of true colours. Photos taken with different settings or in changing light leave fewer colour patches in the model. On the benchmark Paestum gains 0.8 dB of held-out PSNR (#75).
+- The model can be shown **In this photo's colours** in the viewer: the colours each photo was trained with are kept next to the model as `<model>.appearance.json` (#75).
+- The held-out scores now also come with the colour taken out: `PSNR cc` and `SSIM cc` after the colour fit Mip-NeRF 360 uses, and `PSNR isp` after Aertak's own photo colours fitted on one half of the photo and scored on the other. They show how much of the error is only colour. The usual scores stay as they were, so they still compare with earlier versions (#73).
+- Large surveys trained in tiles share one appearance: the alignment solves every photo's exposure and white balance for the whole survey, and each tile starts from it. After training, the photos two tiles share show whether their colours still differ, and if they do, each tile's colours are matched to the largest tile's before the join, so the orthophoto and the model have no colour step along the tiles' edges (#78).
+
+**Changed**
+- Held-out PSNR on the benchmark, mean of two seeds: Charlie 23.88 dB (+0.05), Paestum 28.11 (+0.81), Papi 19.94 (−0.09, within the spread of its seeds).
+- `--ppisp-colour chroma`, `--ppisp-gauge gain` and `--ppisp-optimizer adagrad` are the new defaults; `white_balance`, `stops` and `adam` remain available (#75).
+
+## 0.5.14
+
+This version is for Windows. The Mac app stays at 0.5.2 for now.
+
+**Fixed**
+- The extra starting points from stereo now come out the same whatever the model's size. Cameras spaced exactly evenly made two neighbours equally good stereo partners, and rounding chose between them, so the same photos could start from a different set of points at another size. Now the first of the two is always taken. On the benchmark scenes the points are the same as before (#114).
+
 ## 0.5.13
 
 This version is for Windows. The Mac app stays at 0.5.2 for now.
