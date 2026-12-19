@@ -164,14 +164,20 @@ def start_params(scene_dir: Path, image_dir: Path, names: list[str], mode: str, 
                  log=print) -> tuple[np.ndarray | None, np.ndarray | None, str]:
     """Where the ISP of each of ``names`` begins, the anchor of its centred values, and where they came from.
 
-    ``mode`` "auto": the survey-wide photometric solve (``appearance-prior.json`` beside the scene, written by
-    the alignment and copied into each tile, or solved now from the scene's points), when it is good enough;
-    it anchors the run, so a tile keeps the survey's appearance (#78). Else, as "exif", the cameras' own
-    exposures (#75), centred and clamped to ``EXIF_REACH`` stops around their median. "off": neutral."""
+    ``mode`` "anchor": every photo begins at the mean of the survey-wide photometric solve over ``names``
+    (``appearance-prior.json`` beside the scene, written by the alignment and copied into each tile, or solved
+    now from the scene's points), which also anchors the run, so a tile keeps the survey's appearance (#78)
+    while each photo's own ISP is learned from there; neutral when the solve is not good enough. "solve": each
+    photo begins at its own gains from the solve, else as "exif": the cameras' own exposures (#75), centred
+    and clamped to ``EXIF_REACH`` stops around their median. "off": neutral.
+
+    "solve" starts are measured worse: the solve gives each photo one gain for the light its points send it,
+    some of which depends on the direction; started there, the ISP keeps it and the splats never learn it
+    (Charlie, raw held-out PSNR 0.3 dB lower)."""
     from engine.survey import appearance as survey
     if mode == "off" or not names:
         return None, None, "neutral"
-    if mode == "auto":
+    if mode in ("anchor", "solve"):
         path = Path(scene_dir) / survey.PRIOR_FILE
         prior = survey.read(path)
         how = "the survey's photometric solve"
@@ -185,10 +191,15 @@ def start_params(scene_dir: Path, image_dir: Path, names: list[str], mode: str, 
             known = sum(n in prior.photos for n in names)
             if known:
                 start = np.stack([params_for_gains(g, colour) for g in prior.gains(names)])
-                return start, _anchor(start, gauge), (
-                    f"{how}, {known} of {len(names)} photos (median residual {prior.residual_stops:.3f} stops)")
+                anchor = _anchor(start, gauge)
+                said = f"{known} of {len(names)} photos (median residual {prior.residual_stops:.3f} stops)"
+                if mode == "anchor":
+                    return np.tile(anchor, (len(names), 1)), anchor, f"the mean of {how}, {said}"
+                return start, anchor, f"{how}, {said}"
         elif prior is not None:
             log(f"[appearance] {prior.summary()}")
+        if mode == "anchor":
+            return None, None, "neutral (no photometric solve to anchor to)"
     exposures = np.array([survey.exif_exposure(Path(image_dir) / n) for n in names], dtype=object)
     known = np.array([e is not None for e in exposures])
     if not known.any():

@@ -380,10 +380,12 @@ def build_parser() -> argparse.ArgumentParser:
                         help="learning rate of the 8 chroma parameters (with --ppisp-colour chroma)")
     parser.add_argument("--ppisp-optimizer", choices=IspConfig.OPTIMIZERS, default=IspConfig.optimizer,
                         help="optimizer of the per-photo ISP: Adam with per-view bias correction, or AdaGrad")
-    parser.add_argument("--appearance-start", choices=("auto", "exif", "off"), default="auto",
-                        help="where each photo's ISP begins: 'auto' = the survey-wide photometric solve "
-                             "(appearance-prior.json next to the scene) when there is one, else the camera's "
-                             "own exposure (EXIF); 'exif' = the camera's exposure only; 'off' = neutral")
+    parser.add_argument("--appearance-start", choices=("anchor", "solve", "exif", "off"), default="off",
+                        help="where each photo's ISP begins: 'anchor' = all at the mean of the survey-wide "
+                             "photometric solve (appearance-prior.json next to the scene), which also holds the "
+                             "model's colours there, so survey tiles match; 'solve' = each photo at its own "
+                             "gains from it, else the camera's exposure; 'exif' = the camera's exposure; "
+                             "'off' = neutral")
     parser.add_argument("--sample-mode", type=str, default="sadgs", choices=["ours", "sadgs"],
                     help="per-iteration train-camera draw. 'ours': "
                          "np.random.default_rng(seed).integers over the name-sorted "

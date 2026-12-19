@@ -137,7 +137,7 @@ EXPECTED_DEFAULTS = {
     "ppisp_response": True,
     "ppisp_chroma_lr": 0.01,
     "ppisp_optimizer": "adam",
-    "appearance_start": "auto",
+    "appearance_start": "off",
     "sample_mode": "sadgs",
     "run_name": None,
     "natural_vignetting": False, "lens_strength": None, "auto_lens": True,

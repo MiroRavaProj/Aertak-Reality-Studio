@@ -55,10 +55,10 @@ def test_off_is_neutral(tmp_path):
         (None, None)
 
 
-def test_auto_starts_from_the_survey_solve_and_anchors_to_it(tmp_path):
+def test_solve_starts_each_photo_at_its_gains_and_anchors_to_their_mean(tmp_path):
     _prior(tmp_path, 0.1, True)
     names = ["a.jpg", "b.jpg", "c.jpg"]
-    start, anchor, how = A.start_params(tmp_path, tmp_path, names, "auto", isp.WHITE_BALANCE_MODEL, "stops",
+    start, anchor, how = A.start_params(tmp_path, tmp_path, names, "solve", isp.WHITE_BALANCE_MODEL, "stops",
                                         log=None)
     assert "photometric solve" in how and "2 of 3" in how
     np.testing.assert_allclose(start[0], A.params_for_gains(np.array([0.3, 0.2, 0.1]), isp.WHITE_BALANCE_MODEL))
@@ -72,7 +72,7 @@ def test_a_solve_that_is_not_good_enough_leaves_the_exif_start(tmp_path):
     _photo(tmp_path / "b.jpg", 1 / 250, 100)  # Twice the light: one stop brighter.
     _photo(tmp_path / "c.jpg", 1 / 1000, 100)
     said = []
-    start, anchor, how = A.start_params(tmp_path, tmp_path, ["a.jpg", "b.jpg", "c.jpg"], "auto",
+    start, anchor, how = A.start_params(tmp_path, tmp_path, ["a.jpg", "b.jpg", "c.jpg"], "solve",
                                         isp.CHROMA_MODEL, "gain", log=said.append)
     assert anchor is None and "exposures, 3 of 3" in how
     assert any("not used" in s for s in said)
@@ -91,3 +91,22 @@ def test_exif_starts_are_clamped_around_the_median(tmp_path):
 def test_no_exif_is_neutral(tmp_path):
     Image.new("RGB", (8, 8)).save(tmp_path / "a.jpg")
     assert A.start_params(tmp_path, tmp_path, ["a.jpg"], "exif", isp.CHROMA_MODEL, "gain", log=None)[0] is None
+
+
+def test_anchor_starts_every_photo_at_the_mean_of_the_solve(tmp_path):
+    _prior(tmp_path, 0.1, True)
+    names = ["a.jpg", "b.jpg", "a.jpg"]
+    start, anchor, how = A.start_params(tmp_path, tmp_path, names, "anchor", isp.CHROMA_MODEL, "gain", log=None)
+    solved, wanted = A.start_params(tmp_path, tmp_path, names, "solve", isp.CHROMA_MODEL, "gain", log=None)[:2]
+    np.testing.assert_allclose(anchor, wanted)
+    np.testing.assert_allclose(start, np.tile(wanted, (3, 1)))
+    assert "mean of" in how and anchor[isp.EXPOSURE] > 0.0  # Two of a's gains: brighter than the survey.
+
+
+def test_anchor_without_a_good_solve_is_neutral(tmp_path):
+    _prior(tmp_path, 0.4, False)
+    _photo(tmp_path / "a.jpg", 1 / 500, 100)
+    _photo(tmp_path / "b.jpg", 1 / 250, 100)
+    start, anchor, how = A.start_params(tmp_path, tmp_path, ["a.jpg", "b.jpg"], "anchor", isp.CHROMA_MODEL,
+                                        "gain", log=lambda _: None)
+    assert start is None and anchor is None and "neutral" in how
