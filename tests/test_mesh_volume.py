@@ -49,3 +49,17 @@ def test_finishing_workers_follow_the_memory() -> None:
     assert finish_workers(free_bytes=1 << 40) >= 1
     free = free_ram_bytes()
     assert free is None or free > 0
+
+
+def test_the_seam_pass_works_on_the_band_and_leaves_the_rest_alone() -> None:
+    from engine.mesh.volume import decimate_seams
+    joined = join_finished([_half(0.0, 1.0, 1.0), _half(1.0, 2.0, 1.0)])
+    far = np.abs(joined.vertices[:, 0] - 1.0) > 0.6
+    far_points = np.unique(joined.vertices[far], axis=0)
+    out = decimate_seams(joined, 1e-6, rings=1)
+    assert out.face_count < joined.face_count and out.locked is None
+    report = check(out)
+    assert report.ok() and report.parts == 1 and report.boundary_loops == 1, str(report)
+    kept = np.unique(out.vertices[np.abs(out.vertices[:, 0] - 1.0) > 0.6], axis=0)
+    np.testing.assert_array_equal(kept, far_points)
+    assert np.abs(out.vertices[:, 2]).max() < 1e-9          # flat stays flat

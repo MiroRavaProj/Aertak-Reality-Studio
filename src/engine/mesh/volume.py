@@ -170,18 +170,34 @@ def color_vertices(mesh: Mesh, views: Sequence[DepthView], colours: Callable[[in
 
 def decimate_seams(mesh: Mesh, tolerance: float, rings: int = 2, max_flip_deg: float = 60.0) -> Mesh:
     """After the join: decimate the band around the vertices that were locked on brick sides (``mesh.locked``),
-    which each brick had to leave dense, with everything else held still. Returns the mesh unlocked."""
+    which each brick had to leave dense. Only the band's faces are worked on, with the vertices they share with
+    the rest of the mesh held still, so the rest is untouched and the cost follows the band, not the mesh.
+    Returns the mesh unlocked."""
     from engine.mesh.finish import decimate
+    out = mesh.with_faces(mesh.faces)
+    out.locked = None
     if mesh.locked is None or not mesh.locked.any() or tolerance <= 0:
-        out = mesh.with_faces(mesh.faces)
-        out.locked = None
         return out
     band = mesh.locked.copy()
     for _ in range(rings):
         band[mesh.faces[band[mesh.faces].any(axis=1)].ravel()] = True
-    work = mesh.with_faces(mesh.faces)
-    work.vertices = mesh.vertices
-    work.locked = ~band
-    out = decimate(work, tolerance, max_flip_deg=max_flip_deg)
+    inner = band[mesh.faces].all(axis=1)                 # the faces worked on
+    if not inner.any():
+        return out
+    held = np.zeros(mesh.vertex_count, bool)
+    held[mesh.faces[~inner].ravel()] = True              # shared with the faces left alone
+    used = np.unique(mesh.faces[inner])
+    part = mesh.take_vertices(used, faces=mesh.faces[inner])
+    part.locked = held[used]
+    part.keys = used.astype(np.int64)                    # which vertex of the mesh each one was
+    done = decimate(part, tolerance, max_flip_deg=max_flip_deg)
+    # Splice: the band's new faces on the old vertices it kept (held ones never move), the rest as it was.
+    vertices = mesh.vertices.copy()
+    vertices[done.keys] = done.vertices
+    faces = np.concatenate([mesh.faces[~inner], done.keys[done.faces]])
+    out = Mesh(vertices, faces, texture=mesh.texture, extra=dict(mesh.extra))
+    for name in mesh.per_vertex():
+        setattr(out, name, getattr(mesh, name))
+    out = out.compact()
     out.locked = None
     return out
