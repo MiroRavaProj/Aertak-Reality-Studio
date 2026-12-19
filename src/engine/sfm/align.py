@@ -169,6 +169,113 @@ def run(job: dict, gpu: Gpu, say: Callable[[str], None] = S.say,
     adjuster = SlangAdjuster(gpu, float(job.get("memory_gb", 0.0)), stopped, job.get("solver", "direct"),
                              int(job.get("cg_precision", 1)))
     try:
-        return [S.run_group(sv, photos, adjuster, job, say) for photos in sv.groups]
+        models = []
+        for group, rest in posed_groups(sv):
+            model = S.run_group(sv, group, adjuster, job, say)
+            models.append(place_rest(sv, model, rest, adjuster, job, say) if len(rest) else model)
+        return models
     finally:
         adjuster.close()
+
+
+def posed_groups(sv: S.Survey) -> list[tuple[np.ndarray, np.ndarray]]:
+    """(photos, rest) of each group: the photos with a pose that their pairs join (sv.groups when all
+    have one), and the photos without that link to it most."""
+    from scipy.sparse.csgraph import connected_components
+    posed = np.isfinite(sv.rot).all((1, 2)) & np.isfinite(sv.pos).all(1)
+    if posed.all():
+        return [(g, np.zeros(0, int)) for g in sv.groups]
+    have = np.flatnonzero(posed)
+    count, label = connected_components(sv.links[have][:, have], directed=False)
+    groups = sorted((g for g in (have[label == c] for c in range(count)) if len(g) >= S.MIN_PHOTOS),
+                    key=len, reverse=True)
+    rest = [[] for _ in groups]
+    for p in np.flatnonzero(~posed):
+        row = sv.links.getrow(p).toarray().ravel()
+        weight = [row[g].sum() for g in groups]
+        if weight and max(weight) > 0:
+            rest[int(np.argmax(weight))].append(p)
+    return [(g, np.array(r, int)) for g, r in zip(groups, rest)]
+
+
+UNDO_ERROR = 1.5  # times the error before: an adjustment with the new photos that fits worse is undone
+
+
+def place_rest(sv: S.Survey, model: dict, rest: np.ndarray, adjuster, job: dict, say) -> dict:
+    """``model`` with the photos of ``rest`` (no pose from the start) placed by PnP against its points
+    (:mod:`engine.sfm.register`), a round of them at a time. Between rounds the points are only
+    triangulated again with the new photos (no adjustment), and a round is undone if they then fit
+    worse; one adjustment of all of them at the end, undone as a whole if it fits worse. A photo is
+    tried in at most register.TRIES rounds."""
+    from engine.sfm import register
+    a = model["adjusted"]
+    used = set(np.asarray(a["used"]).tolist())
+    full = np.array(a["params"], float)
+    for c in set(np.unique(sv.cameras).tolist()) - used:
+        full[c, :sv.params.shape[1]] = sv.params[c, :full.shape[1]]
+    sv.rot[a["photos"]], sv.pos[a["photos"]] = a["rot"][a["photos"]], a["pos"][a["photos"]]
+    xyz, at = model["points"], a["at"]
+    todo, tries, why, batches = [int(p) for p in rest], dict.fromkeys(rest.tolist(), 0), {}, []
+    photos = np.asarray(a["photos"])
+    for _ in range(register.TRIES):
+        points = register.points_of_tracks(len(sv.length), sv.track, xyz, at)
+        found, why_now = register.place(sv, todo, points, lambda p: full[sv.cameras[p]])
+        why.update(why_now)
+        if not found:
+            break
+        batch = np.array(sorted(found))
+        for p in batch:
+            why.pop(int(p), None)
+            sv.rot[p], sv.pos[p] = found[p].rotation, found[p].centre
+        more = np.concatenate([photos, batch])
+        which, cams = np.unique(sv.cameras[more], return_inverse=True)
+        try:
+            new = adjuster.dense_points(sv, more, sv.rot[more], sv.pos[more], full[which], cams.reshape(-1))
+        except RuntimeError as e:
+            if isinstance(e, (NotImplementedError, S.Stopped)):
+                raise
+            new = None
+        if new is not None and new[2] <= UNDO_ERROR * model["error"]:
+            say(f"{len(batch):,} photo{'s' if len(batch) != 1 else ''} placed from the points they see "
+                f"({min(f.ratio for f in found.values()):.2f} of their points or more agree): {new[2]:.2f} px with them")
+            xyz, at = new[0], new[1]
+            photos = more
+            batches.append(batch)
+            todo = [p for p in todo if p not in set(batch.tolist())]
+        else:
+            if new is not None:
+                say(f"{len(batch):,} photo{'s' if len(batch) != 1 else ''} placed from the points they see undone: "
+                    f"{new[2]:.2f} px with them "
+                    f"against {model['error']:.2f} px without")
+            for p in batch:
+                tries[int(p)] += 1
+                why[int(p)] = "undone"
+                sv.rot[p], sv.pos[p] = np.nan, np.nan
+            todo = [p for p in todo if tries[p] < register.TRIES]
+        if not todo:
+            break
+    placed = 0
+    if batches:
+        added = np.concatenate(batches)
+        say(f"adjusting again with the {len(added):,} photo{'s' if len(added) != 1 else ''} placed from the points "
+            "they see")
+        try:
+            bigger = S.run_group(sv, photos, adjuster, job, say)
+        except RuntimeError as e:
+            if isinstance(e, (NotImplementedError, S.Stopped)):
+                raise
+            bigger = None
+            say(f"the photos do not adjust with them ({e})")
+        if bigger is not None and bigger["error"] <= UNDO_ERROR * model["error"]:
+            kept = set(bigger["adjusted"]["photos"].tolist())
+            placed = sum(int(p) in kept for p in added)
+            model = bigger
+        else:
+            if bigger is not None:
+                say(f"undone: {bigger['error']:.2f} px with them against {model['error']:.2f} px without")
+            for p in added:
+                why[int(p)] = "undone"
+                sv.rot[p], sv.pos[p] = np.nan, np.nan
+            todo += [int(p) for p in added]
+    say(register.summary(placed, len(rest), {p: r for p, r in why.items() if p in set(todo) or r == "undone"}))
+    return model

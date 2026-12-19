@@ -1,17 +1,10 @@
 # Copyright (c) 2026 Electronic Arts Inc. All rights reserved.
 
-"""Opacity/scale regularization gradient test.
+"""Scale and elongation regularization gradient tests (shaders/losses/regularization.slang).
 
-Validates shaders/losses/regularization.slang, which had NO coverage before.
-The reg implements 3DGS L_reg = w * mean_i(sigmoid(opacity_i)); the per-splat
-opacity-logit gradient is therefore
-
-    d L_reg / d logit_i = w_opacity * sigmoid(o_i) * (1 - sigmoid(o_i)) / n
-
-where n is the LIVE gaussian count (the /n is the scale-stable normalization —
-previously the kernel used inv_n=1.0, a SUM penalty). This test pins the
-formula, sign, and the /n normalization so the mean-vs-sum convention can't
-silently regress.
+The opacity regularizer moved into the Adam step (#70), in float and only on the splats rendered that
+step: tests/test_opacity_regularizer.py covers it. The standalone pass no longer touches the opacity
+gradient, whatever --opacity-reg is.
 """
 from __future__ import annotations
 
@@ -35,39 +28,21 @@ def _scene():
                 opacities=opacities, color_logits=color_logits)
 
 
-def test_opacity_reg_gradient(gpu_device):
+def test_standalone_pass_leaves_the_opacity_gradient_to_adam(gpu_device):
+    """--opacity-reg > 0 adds nothing in the fixed-point pass: Adam applies it (#70)."""
     device = gpu_device
-
-    W_OPACITY = 0.03
     p = TestPipeline(
         device=device, width=16, height=16, max_splats=16,
-        regularization_config=RegularizationConfig(
-            opacity_weight=W_OPACITY, scale_weight=0.0),
+        regularization_config=RegularizationConfig(opacity_weight=0.03, scale_weight=0.0),
         loss_config=LossConfig(ssim_weight=0.0, alpha_weight=0.0),
     )
     scene = _scene()
     p.set_primitive_from_numpy(**scene)
-
-    # Isolate the reg gradient: clear all grads, then run ONLY regularization.
     p.optimizer.zero_grad()
     p.regularize()
     device.wait_for_idle()
-
-    grad_opacity = p.read_gradients()["opacity"]
     n = scene["opacities"].shape[0]
-
-    # Expected: w * sigmoid(o)*(1-sigmoid(o)) / n. The GPU stores the pre-sigmoid
-    # LOGIT; set_primitive_from_numpy took probabilities, so sigmoid(logit) == p.
-    prob = scene["opacities"].astype(np.float64)
-    expected = W_OPACITY * prob * (1.0 - prob) / n
-
-    # Fixed-point quantization floor: on int32 backends the quantum is 1/4096, so
-    # magnitudes near it can land a full step away; the sign check below is semantic.
-    quantum = 1.0 / fixed_point_format(p.slang_session).scale
-    np.testing.assert_allclose(grad_opacity[:n], expected, rtol=1e-2, atol=max(1e-5, 1.1 * quantum))
-
-    # Sign sanity: reg gradient is POSITIVE (pushes logit down -> opacity -> 0).
-    assert np.all(grad_opacity[:n] > 0.0), "opacity reg gradient must be positive"
+    assert np.all(p.read_gradients()["opacity"][:n] == 0.0)
 
 
 def test_opacity_reg_off_is_zero(gpu_device):

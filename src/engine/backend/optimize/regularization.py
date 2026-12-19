@@ -1,6 +1,7 @@
 # Copyright (c) 2026 Electronic Arts Inc. All rights reserved.
 
-"""Opacity and scale regularization added onto the parameter gradients."""
+"""Scale and elongation regularization added onto the parameter gradients (the opacity regularizer is in
+the Adam step, #70)."""
 
 from __future__ import annotations
 
@@ -31,19 +32,17 @@ class Regularizer(ComputePass):
 
     def record(self) -> None:
         config = self.config
-        if config.opacity_weight <= 0 and config.scale_weight <= 0 and config.anisotropy_weight <= 0:
+        if config.scale_weight <= 0 and config.anisotropy_weight <= 0:
             return
         grads = self._gradients.params
         self._dispatch(self._k.regularization, "regularization",
             thread_count=[self._capacity, 1, 1],
             gaussians=self._primitive.values.storage,
             num_gaussians_counter=self._primitive.active_count.storage,
-            grad_opacity=grads["opacity"].storage,
             grad_log_scale_x=grads["log_scale_x"].storage,
             grad_log_scale_y=grads["log_scale_y"].storage,
             grad_log_scale_z=grads["log_scale_z"].storage,
             cluster_visible=self._cluster_visible.storage,
-            w_opacity=config.opacity_weight,
             w_scale=config.scale_weight,
             w_anisotropy=config.anisotropy_weight,
             log_max_anisotropy=math.log(max(config.max_anisotropy, 1.0)))

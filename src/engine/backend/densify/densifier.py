@@ -12,6 +12,7 @@ from engine.backend.compute.algorithms import PrefixScan
 from engine.backend.compute.gpu import CommandRecorder
 from engine.backend.compute.kernels import KernelLibrary
 from engine.backend.compute.passes import ComputePass
+from engine.backend.densify.peak import PeakTracker, dead_test_off
 from engine.backend.memory.arena import ArenaCommitter
 from engine.backend.memory.buffers import (
     AdamResources,
@@ -39,7 +40,10 @@ class Densifier(ComputePass):
         "scatter_compact_features": (_COMPACT, "scatterCompactFeatures"),
         "scatter_compact_adam_rest": (_COMPACT, "scatterCompactAdamRestPlanes"),
         "scatter_compact_eta_only": (_COMPACT, "scatterCompactEtaOnly"),
+        "clip_view_size": ("densify/view_size.slang", "clipViewSize"),
     }
+    # The dead-splat test's tracker (#68); None leaves every rule off and carries nothing.
+    peak: PeakTracker | None = None
 
     def __init__(
         self,
@@ -68,7 +72,29 @@ class Densifier(ComputePass):
         self._width = width
         self._height = height
         self._capacity = capacity
+        self._view_clip: tuple[float, float, bool] | None = None
+        self._tick_step = 0
         self.focus_on()
+
+    def view_size_clip(self, config) -> None:
+        """Clip splats over the view-size limit on every tick (a :class:`ViewSizeConfig`; off: no clip)."""
+        factor = config.clip_factor
+        self._view_clip = (float(config.limit), factor, bool(config.clip_opacity)) if factor > 1.0 else None
+
+    def _clip_view_size(self) -> None:
+        """The view-size limit's hard clip, before the split decision (#71)."""
+        if self._view_clip is None:
+            return
+        limit, factor, raise_opacity = self._view_clip
+        self._dispatch(self._k.clip_view_size, "clip_view_size",
+            thread_count=[self._capacity, 1, 1],
+            gaussians=self._primitive.values.storage,
+            num_gaussians_counter=self._primitive.active_count.storage,
+            view_distance_window=self._resources.view_distance_window.storage,
+            limit=limit,
+            max_factor=factor,
+            raise_opacity=int(raise_opacity),
+            max_splats=self._capacity)
 
     def focus_on(self, center=(0.0, 0.0, 0.0), half=(EVERYWHERE,) * 3, yaw_deg: float = 0.0) -> None:
         """Only let splats in this box, turned about z, split or clone. The others still train."""
@@ -123,6 +149,22 @@ class Densifier(ComputePass):
             total=r.post_count.storage,
             num_gaussians_counter=self._primitive.active_count.storage)
         return offsets
+
+    def _dead_test(self) -> dict:
+        """The decide kernels' dead-splat bindings for this tick, rules off unless the tracker was armed."""
+        if self.peak is None:
+            r = self._resources
+            return {"peak_weight": r.peak_weight.storage, "last_rendered": r.last_rendered.storage,
+                    "dead_count": r.dead_count.storage, "dead_test": dead_test_off()}
+        return self.peak.record_tick(self._tick_step)
+
+    def set_tick_step(self, step: int) -> None:
+        """The step of the coming tick, in the unit the backward writes last_rendered in."""
+        self._tick_step = int(step)
+
+    def _inherit_tracking(self, tail_offsets: spy.Tensor) -> None:
+        if self.peak is not None:
+            self.peak.inherit(tail_offsets)
 
     def _build_prune_mask(self) -> None:
         r = self._resources
@@ -186,6 +228,10 @@ class Densifier(ComputePass):
                 self._sh.adam_rest, k.scatter_compact_adam_rest,
                 "scatter_compact_adam_rest", self._sh.moment_planes, live_count,
                 valid_mask=r.valid_mask.storage, scan=scan_offsets.storage)
+
+        if self.peak is not None and self.peak.carries:
+            self.peak.permute(self._arena, k.scatter_compact_adam_rest, "scatter_compact", live_count,
+                              valid_mask=r.valid_mask.storage, scan=scan_offsets.storage)
 
         self._snapshot_count(live_count, primitive.active_count)
         if carry_eta:

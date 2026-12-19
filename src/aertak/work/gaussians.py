@@ -131,7 +131,9 @@ class Trainer:
             setattr(args, key, value)
         return estimate_pipeline_bytes(_module_for_reflection(self.app.device), structure_aware=True,
                                        max_splats=int(self.enough * args.max_splats), sh_degree=args.sh_degree,
-                                       max_sort_pairs=args.max_sort_pairs, width=1600, height=1200)
+                                       max_sort_pairs=args.max_sort_pairs, width=1600, height=1200,
+                                       tracking={"view_size": float(getattr(args, "max_view_size", 0.0)) > 0.0
+                                                 or bool(getattr(args, "view_size_stats", False))})
 
     def _noise(self) -> None:
         """The licence-free noise pattern, where the published one is not wanted or not there."""

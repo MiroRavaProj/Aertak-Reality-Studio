@@ -41,6 +41,7 @@ class SimpleDensifier(Densifier):
         k, capacity = self._k, self._capacity
 
         with self._marker_group("densify_simple"):
+            self._clip_view_size()
             self._dispatch(k.decide_actions, "decide_actions_simple",
                 thread_count=[capacity, 1, 1],
                 gaussians=primitive.values.storage,
@@ -57,6 +58,7 @@ class SimpleDensifier(Densifier):
                 scene_center=spy.float3(*(float(v) for v in scene_center)),
                 allow_scale_prune=1 if allow_scale_prune else 0,
                 min_blend_weight=float(min_blend_weight),
+                **self._dead_test(),
                 **self._focus,
                 max_splats=capacity)
             self._snapshot_count(primitive.active_count, r.pre_count)
@@ -78,6 +80,7 @@ class SimpleDensifier(Densifier):
             self._dispatch_indirect(
                 k.split_and_clone_sh if self._sh is not None else k.split_and_clone,
                 "split_and_clone", r.dispatch_args, **split_kwargs)
+            self._inherit_tracking(tail_offsets)
             self._build_prune_mask()
             self._compact(carry_eta=carry_eta)
 

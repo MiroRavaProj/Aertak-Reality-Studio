@@ -1,0 +1,114 @@
+# Copyright (c) 2026 Electronic Arts Inc. All rights reserved.
+
+"""A model without GPS has no units: training must give the same result at any size (#105).
+
+The same small scene is trained at its own size and scaled. Every length the trainer uses must follow
+the scene extent: the position learning rate and the size thresholds always did; the near plane, the
+3D filter's nearest camera and the fixed-point unit of the position gradient now do too.
+"""
+
+from __future__ import annotations
+
+import numpy as np
+import pytest
+
+from engine.config.config import MIP_MIN_DEPTH_PER_EXTENT, NEAR_PER_EXTENT
+from engine.config.resolve import RunConfig
+from engine.frontend.app import TrainingApplication
+from engine.frontend.cli import build_parser
+from engine.frontend.evaluation.evaluation import eval_test_psnr_srgb
+from engine.frontend.factory import TrainingPipeline
+
+
+def _write_scene(root, scale: float, views: int = 8, size: int = 192, points: int = 8_000):
+    """A small textured scene seen by a row of cameras, with every length multiplied by scale."""
+    import cv2
+
+    rng = np.random.default_rng(11)
+    sparse, images = root / "sparse" / "0", root / "images"
+    sparse.mkdir(parents=True)
+    images.mkdir()
+    cameras, poses = ["# cameras"], ["# images"]
+    texture = cv2.GaussianBlur(rng.integers(0, 256, (size, size * 2, 3), dtype=np.uint8), (5, 5), 0)
+    for i in range(1, views + 1):
+        cameras.append(f"{i} PINHOLE {size} {size} {size} {size} {size / 2} {size / 2}")
+        poses.append(f"{i} 1 0 0 0 {0.2 * i * scale:.9g} 0 0 {i} {i}.png")
+        poses.append("0.0 0.0 -1")
+        shift = 12 * i   # one wall seen from a moving camera: the views agree with each other
+        cv2.imwrite(str(images / f"{i}.png"), texture[:, shift:shift + size])
+    (sparse / "cameras.txt").write_text("\n".join(cameras) + "\n")
+    (sparse / "images.txt").write_text("\n".join(poses) + "\n")
+    xyz = rng.uniform([-1.8, -0.6, 2.0], [0.2, 0.6, 2.4], (points, 3)) * scale
+    rgb = rng.integers(0, 256, (points, 3))
+    rows = ["# points"] + [f"{k} {x:.9g} {y:.9g} {z:.9g} {r} {g} {b} 0.5 0"
+                           for k, ((x, y, z), (r, g, b)) in enumerate(zip(xyz, rgb, strict=True))]
+    (sparse / "points3D.txt").write_text("\n".join(rows) + "\n")
+    return root
+
+
+def _train(device, scene, seed: int, monkeypatch) -> tuple[float, int, np.ndarray, float]:
+    args = build_parser().parse_args([
+        "--scene", str(scene), "--no-viewer", "--iters", "300", "--max-splats", "400000",
+        "--sh-degree", "0", "--seed", str(seed), "--eval-holdout-stride", "4",
+        "--no-write-ground-truths", "--preview-every", "0",
+        "--densify-mode", "simple", "--densify-from", "50", "--densify-to", "250",
+        "--densify-every", "50", "--grad-thresh", "0.0001",
+    ])
+    monkeypatch.setattr("engine.frontend.app.create_training_device", lambda _args: device)
+    monkeypatch.setattr("engine.frontend.app.available_bytes", lambda *_: None)
+    monkeypatch.setattr("engine.frontend.factory.TrainingPipeline",
+                        lambda **kwargs: TrainingPipeline(max_sort_pairs=1 << 20, **kwargs))
+    app = TrainingApplication(args)
+    app.prepare_training_context()
+    try:
+        app.build_training_loop().launch_training_loop()
+        pipeline = app.pipeline
+        pipeline.runtime.wait_for_idle()
+        context = app._sceneContext
+        psnr, count = eval_test_psnr_srgb(pipeline, context.colmapScene, context.test_indices,
+                                          app._targets.srgb)
+        means = pipeline.primitives.read()["mean"][:count].astype(np.float64)
+        return psnr, count, means, float(context.extent)
+    finally:
+        app.runtime.artifacts.close_all()
+
+
+SEEDS = (5, 6, 7)
+_trained: dict[float, tuple[float, float, np.ndarray, float]] = {}
+
+
+def _trained_at(device, scale: float, root, monkeypatch) -> tuple[float, float, np.ndarray, float]:
+    """Mean PSNR and splat count over SEEDS, the median splat position and the extent at one scale."""
+    if scale not in _trained:
+        scene = _write_scene(root / f"x{scale}", scale)
+        runs = [_train(device, scene, seed, monkeypatch) for seed in SEEDS]
+        _trained[scale] = (float(np.mean([r[0] for r in runs])), float(np.mean([r[1] for r in runs])),
+                           np.median(runs[0][2], axis=0), runs[0][3])
+    return _trained[scale]
+
+
+@pytest.mark.parametrize("scale", [2.0, 0.01, 1000.0])
+def test_a_scaled_scene_trains_the_same(gpu_device, scale, tmp_path, monkeypatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    psnr_1, count_1, centre_1, extent_1 = _trained_at(gpu_device, 1.0, tmp_path, monkeypatch)
+    psnr_s, count_s, centre_s, extent_s = _trained_at(gpu_device, scale, tmp_path, monkeypatch)
+    assert extent_s == pytest.approx(scale * extent_1, rel=1e-5)
+    assert count_1 > 10 * 8_000, "densification should have added splats"
+    # One run's held-out PSNR varies by about 0.15 dB between seeds and its splat count by 0.4 %; over
+    # three seeds the means of two scales agree to well within these bounds when nothing depends on scale.
+    # Before #105, at x0.01 the Mip-Splatting compensation underflowed and the count fell by a third.
+    assert psnr_s == pytest.approx(psnr_1, abs=0.25), f"PSNR {psnr_1:.3f} at x1, {psnr_s:.3f} at x{scale}"
+    assert count_s == pytest.approx(count_1, rel=0.01), f"{count_1:.0f} splats at x1, {count_s:.0f} at x{scale}"
+    # Scaled back, the splats sit where the unscaled training put them.
+    assert np.abs(centre_s / scale - centre_1).max() < 0.01 * extent_1
+
+
+def test_near_lengths_follow_the_scene_extent() -> None:
+    args = build_parser().parse_args(["--scene", "unused"])
+    for extent in (0.5, 100.0, 2.0e6):
+        assert RunConfig.from_args(args, extent).raster.z_near_cull == pytest.approx(NEAR_PER_EXTENT * extent)
+    explicit = build_parser().parse_args(["--scene", "unused", "--z-near-cull", "0.25"])
+    assert RunConfig.from_args(explicit, 2.0e6).raster.z_near_cull == 0.25
+    # At an extent of 100 the old absolute values hold, so ordinary scenes train as before.
+    assert NEAR_PER_EXTENT * 100.0 == pytest.approx(0.01)
+    assert MIP_MIN_DEPTH_PER_EXTENT * 100.0 == pytest.approx(0.2)

@@ -27,6 +27,7 @@ void shBackward(
     RWStructuredBuffer<fixed_t> grad_mean_z,
     StructuredBuffer<uint> cluster_visible,
     uniform uint active_sh_degree,
+    uniform float position_unit,       // the mean's gradient unit, as in projection_backward
     uniform uint rest_floats,
     uniform uint max_splats)
 {
@@ -98,7 +99,7 @@ void shBackward(
     if (mask.y == 0.0) grad_color_g[gid] = fixed_t(0);
     if (mask.z == 0.0) grad_color_b[gid] = fixed_t(0);
 
-    grad_mean_x[gid] = grad_mean_x[gid] + toFixed(dp_mean.d.x);
-    grad_mean_y[gid] = grad_mean_y[gid] + toFixed(dp_mean.d.y);
-    grad_mean_z[gid] = grad_mean_z[gid] + toFixed(dp_mean.d.z);
+    grad_mean_x[gid] = grad_mean_x[gid] + toFixed(dp_mean.d.x * position_unit);
+    grad_mean_y[gid] = grad_mean_y[gid] + toFixed(dp_mean.d.y * position_unit);
+    grad_mean_z[gid] = grad_mean_z[gid] + toFixed(dp_mean.d.z * position_unit);
 }

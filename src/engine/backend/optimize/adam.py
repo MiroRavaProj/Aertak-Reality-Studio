@@ -11,6 +11,7 @@ from engine.backend.compute.kernels import KernelLibrary
 from engine.backend.compute.passes import ComputePass
 from engine.backend.memory.buffers import (
     AdamResources,
+    DensificationResources,
     GradientResources,
     PrimitiveStorage,
     SphericalHarmonicsResources,
@@ -20,11 +21,24 @@ from engine.common.sh import sh_rest_coeffs
 if TYPE_CHECKING:
     import slangpy as spy
 
-    from engine.config.config import AdamLRs
+    from engine.config.config import AdamLRs, RegularizationConfig, ViewSizeConfig
 
 # Must match optimizers/adam.slang.
 _BETA1 = 0.9
 _BETA2 = 0.999
+
+
+def view_size_adam_fields(view_size: ViewSizeConfig | None) -> dict:
+    """The view-size fields of AdamConfig (optimizers/adam.slang); all 0 when it is off or not given."""
+    tracked = view_size is not None and view_size.tracked
+    penalty = view_size.hinge_penalty if tracked else 0.0
+    return {
+        "view_size_track": int(tracked),
+        # No hinge (off, or penalty 0): Adam only keeps the distances.
+        "view_size_limit": float(view_size.limit) if penalty > 0.0 else 0.0,
+        "view_size_penalty": penalty,
+        "view_size_coupled": int(penalty > 0.0 and view_size.hinge == "coupled"),
+    }
 
 
 class AdamOptimizer(ComputePass):
@@ -43,7 +57,11 @@ class AdamOptimizer(ComputePass):
                  primitive: PrimitiveStorage, adam: AdamResources,
                  gradients: GradientResources, sh: SphericalHarmonicsResources | None,
                  cluster_visible: spy.Tensor, capacity: int,
-                 width: int, height: int) -> None:
+                 width: int, height: int,
+                 regularization: RegularizationConfig | None = None,
+                 view_size: ViewSizeConfig | None = None,
+                 tracking: DensificationResources | None = None,
+                 last_rendered: spy.Tensor | None = None) -> None:
         super().__init__(commands, kernels)
         self._primitive = primitive
         self._adam = adam
@@ -52,13 +70,41 @@ class AdamOptimizer(ComputePass):
         self._cluster_visible = cluster_visible
         self._capacity = capacity
         self._pixels = float(width * height)
+        # The step each splat was last rendered (#68): the opacity regularizer's gate. A one-word buffer when
+        # the run does not track it, and then the regularizer stays off.
+        self._last_rendered = last_rendered
+        self._gates_opacity = (last_rendered is not None
+                               and last_rendered.storage.size >= 4 * capacity)
+        # The colour terms Adam applies itself (both 0 = today's step, bit for bit).
+        if regularization is None:
+            self._colour_range, self._sh_decay = (0.0, 0.0), 0.0
+        else:
+            self._colour_range = regularization.colour_range_weights
+            self._sh_decay = max(float(regularization.sh_smoothness), 0.0)
+        # The view-relative size limit (#71): Adam folds each step's view distance into the window and applies
+        # the hinge. Off (all 0) is today's step, bit for bit.
+        self._view_buffers = tracking
+        self._view_size_cfg = view_size_adam_fields(view_size)
+        if self._view_size_cfg["view_size_track"] and (tracking is None or tracking.view_distance is None):
+            raise ValueError("the view-size limit needs the densification resources' view distances")
         self.step_count = 0
 
     def reset(self) -> None:
         self.step_count = 0
 
-    def record(self, lrs: AdamLRs, sh_degree: int) -> None:
+    def view_size_kwargs(self) -> dict:
+        """The view-distance buffers adamStep binds (one-element placeholders when the run does not track them)."""
+        r = self._view_buffers
+        if r is None or r.view_distance is None:
+            raise RuntimeError("AdamOptimizer was built without the densification resources")
+        return {"view_distance": r.view_distance.storage,
+                "view_distance_window": r.view_distance_window.storage}
+
+    def record(self, lrs: AdamLRs, sh_degree: int, opacity_reg: float = 0.0) -> None:
+        """``opacity_reg``: this step's lambda(t), applied to the splats the backward rendered this step."""
         self.step_count += 1
+        if not self._gates_opacity:
+            opacity_reg = 0.0
         bc1 = 1.0 - _BETA1 ** float(self.step_count)
         bc2 = 1.0 - _BETA2 ** float(self.step_count)
         count = self._primitive.active_count
@@ -76,6 +122,9 @@ class AdamOptimizer(ComputePass):
                 num_gaussians_counter=count.storage,
                 **self._gradients.param_kwargs(),
                 cluster_visible=self._cluster_visible.storage,
+                **self.view_size_kwargs(),
+                last_rendered=(self._last_rendered if self._last_rendered is not None
+                               else self._cluster_visible).storage,
                 cfg={
                     "lr_mean": lrs.mean,
                     "lr_scale": lrs.scale,
@@ -85,6 +134,10 @@ class AdamOptimizer(ComputePass):
                     "bias_correction1": bc1,
                     "bias_correction2": bc2,
                     "step": self.step_count,
+                    "colour_range_hi": self._colour_range[0],
+                    "colour_range_lo": self._colour_range[1],
+                    **self._view_size_cfg,
+                    "opacity_reg": float(opacity_reg),
                 },
                 pixels_per_step=self._pixels)
 
@@ -106,7 +159,8 @@ class AdamOptimizer(ComputePass):
                 rest_floats=rest_floats,
                 active_rest_floats=active_rest,
                 max_splats=self._capacity,
-                step=self.step_count)
+                step=self.step_count,
+                sh_decay=self._sh_decay)
 
     def clear_state(self) -> None:
         """Zero every moment (after a wholesale parameter replacement)."""

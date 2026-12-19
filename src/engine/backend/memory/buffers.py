@@ -38,6 +38,9 @@ ETA_ACCUM_COMPONENTS = ("n_high", "n_low", "max_x", "max_y", "max_z")
 DEFAULT_MAX_SORT_PAIRS = 16_776_960
 PPISP_PARAMS = 6
 PPISP_GRADIENT_SHARDS = 64
+# A view distance no camera has set yet (common/view_size.slang).
+VIEW_DISTANCE_UNSEEN = 0xFFFFFFFF
+DEAD_RULES = 3   # the dead-splat counters: peak weight, not rendered, not finite
 
 
 def ceil_div(a: int, b: int) -> int:
@@ -202,6 +205,15 @@ class DensificationResources:
     pre_count: spy.Tensor
     post_count: spy.Tensor
     dispatch_args: spy.Tensor
+    # View-relative size limit (#71): each splat's nearest camera distance (float bits) in this step and over
+    # the densify window. One element each when the run does not track it.
+    view_distance: spy.Tensor | None = None
+    view_distance_window: spy.Tensor | None = None
+    # The dead-splat test (#68): one word per splat each when the run uses them, else one word in all, so
+    # they cost no memory when off. Float bits of the decayed peak blend weight, and the last rendered step.
+    peak_weight: spy.Tensor | None = None
+    last_rendered: spy.Tensor | None = None
+    dead_count: spy.Tensor | None = None   # splats found dead on a tick: [weight, not rendered, not finite]
 
 
 @dataclass
@@ -449,8 +461,14 @@ def allocate(
     _allocator=None,
     *,
     ppisp_view_count: int = 0,
+    view_size: bool = False,
+    peak_weight: bool = False,
+    last_rendered: bool = False,
 ) -> GaussianBuffers:
-    """Allocate everything forward, backward, Adam and densification use."""
+    """Allocate everything forward, backward, Adam and densification use.
+
+    ``view_size``: keep each splat's nearest camera distance for the view-relative size limit (8 B per splat).
+    """
     types = _reflect_types(shared_data_module)
     fixed_dtype = fixed_point_format(shared_data_module or device).buffer_dtype
     allocator = _allocator if _allocator is not None else _Alloc(device, width, height, fixed_dtype)
@@ -518,6 +536,10 @@ def allocate(
     actions = allocator.uint_buffer("densification.actions", max_splats)
     valid_mask = allocator.uint_buffer("densification.valid_mask", max_splats)
     scan = _allocate_scan(allocator, max_splats, with_work=True)
+    view_slots = max_splats if view_size else 1
+    view_distance = allocator.uint_buffer("densification.view_distance", view_slots)
+    # Filled with VIEW_DISTANCE_UNSEEN on the GPU by DensifyStatistics.reset_view_distances.
+    view_distance_window = allocator.uint_buffer("densification.view_distance_window", view_slots)
     densification = DensificationResources(
         grad_mean_2d_mag=grad_mean_2d_mag,
         visibility_count=visibility_count,
@@ -528,6 +550,12 @@ def allocate(
         pre_count=allocator.uint_buffer("densification.pre_count", 1),
         post_count=allocator.uint_buffer("densification.post_count", 1),
         dispatch_args=allocator.indirect_buffer("densification.dispatch_args"),
+        view_distance=view_distance,
+        view_distance_window=view_distance_window,
+        peak_weight=allocator.uint_buffer("densification.peak_weight", max_splats if peak_weight else 1),
+        last_rendered=allocator.uint_buffer(
+            "densification.last_rendered", max_splats if last_rendered else 1),
+        dead_count=allocator.uint_buffer("densification.dead_count", DEAD_RULES),
     )
     adam = AdamResources(adam_state, allocator.indirect_buffer("adam_dispatch_args"))
     mip = MipResources(
