@@ -345,7 +345,7 @@ class TsdfFusion(ComputePass):
         slots = self._buffer("slots", 4 * block_count)
         k = self._k
         with self.commands.recording("tsdf_clear_marks"):
-            self.commands.batch.encoder.clear_buffer(marks, 0, 4 * block_count)
+            self.commands.batch.encoder.clear_buffer(marks)      # all of it: it may be larger than this brick
         for group in groups:
             n, max_pixels = self._upload_group(views, {i: depth_of(i) for i in group}, dict(enumerate(crops)))
             with self.commands.recording("tsdf_mark"):

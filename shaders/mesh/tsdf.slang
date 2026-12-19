@@ -410,7 +410,7 @@ void emitTriangles(
         float3 free_c = float3(0.0), solid_c = float3(0.0);
         for (uint k = 0u; k < 4u; ++k)
         {
-            if ((code >> k) & 1u) free_c += cornerOffset(corner[k]);
+            if (((code >> k) & 1u) != 0u) free_c += cornerOffset(corner[k]);
             else solid_c += cornerOffset(corner[k]);
         }
         float3 outward = free_c / float(n) - solid_c / float(4u - n);
@@ -440,7 +440,7 @@ void emitTriangles(
             uint a = 4u, b = 4u, s0 = 4u, s1 = 4u;
             for (uint k = 0u; k < 4u; ++k)
             {
-                if ((code >> k) & 1u) { if (a == 4u) a = k; else b = k; }
+                if (((code >> k) & 1u) != 0u) { if (a == 4u) a = k; else b = k; }
                 else { if (s0 == 4u) s0 = k; else s1 = k; }
             }
             uint kac, kad, kbd, kbc;
