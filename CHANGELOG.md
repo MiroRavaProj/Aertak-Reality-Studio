@@ -2,6 +2,29 @@
 
 Each release's section here is the top of its release page on GitHub.
 
+## 0.5.10
+
+This version is for Windows. The Mac app stays at 0.5.2 for now.
+
+**Better**
+- Photos without GPS start sturdier. When two parts of a survey are aligned apart and then joined, the joined poses must now fit the photo pairs across the seam about as well as the pairs inside each part; a part joined on a few pairs that agree by chance stays apart, and its photos are placed one by one against the rest. A phone video places 99 of its 127 photos instead of 98 (#86).
+- Where a camera records no focal length and the photo pairs do not agree on one by themselves, it is now found from all the camera's pairs fitted at once, and kept when random halves of the photos agree on it. Before, the start fell back to 1.2 image widths (#86).
+
+**New, off by default**
+- **Pair poses without GPS** in Studio's advanced alignment settings: From the rays (graphics card) finds the pose of every pair of photos on the graphics card. It is faster and as close on most sets, but on video frames of flat ground more pairs come out wrong, so five points on the processor stay the default (#86).
+
+## 0.5.9
+
+This version is for Windows. The Mac app stays at 0.5.2 for now.
+
+**Better**
+- Photos are taken from a video about twice as fast, and up to six times on a long 1080p video: only the photos kept are written, frames are judged on their brightness alone, and a video larger than 1080p is decoded by the graphics card where it can. Frana's 5-minute walk takes 11 s instead of 62 s. The photos are the same as before, byte for byte, with a fixed rate or a part of the video (#91, #92).
+- The import uses less memory: 1.2 GB instead of 2.3 GB on a 4K video.
+
+**New, off by default**
+- **Leave out blurred photos** in Studio, or `--video-blur PX`, leaves out a photo smeared by a fast turn or a bump and keeps the sharp one nearest to it. It is off because on a hand-held walk the blurred photos of a turn may be the ones that tie it to the rest (#87).
+- **Leave out repeated photos** in Studio, or `--video-repeat BITS`, gives one photo where the camera stands still, for a tripod or a drone that hovers. It is off because on a slow walk it left out photos that held the model together (#89).
+
 ## 0.5.8
 
 This version is for Windows. The Mac app stays at 0.5.2 for now.

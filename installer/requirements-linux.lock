@@ -2,6 +2,7 @@
 annotated-doc==0.0.7
 annotated-types==0.8.0
 anyio==4.16.0
+av==18.1.1
 click==8.5.1
 fastapi==0.168.0
 flatbuffers==26.12.11

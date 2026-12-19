@@ -98,6 +98,21 @@ def test_progress_shows_each_tenth_of_the_training(tmp_path, capsys) -> None:
     assert capsys.readouterr().out == ""
 
 
+def test_frana_is_imported_as_each_sides_studio_would(tmp_path) -> None:
+    import os
+    src = Path(__file__).resolve().parents[1] / "src"
+    env = dict(os.environ, PYTHONPATH=os.pathsep.join([str(src), os.environ.get("PYTHONPATH", "")]),
+               AERTAK_HOME=str(tmp_path / "home"))
+    from aertak.studio.ui import StudioPanels
+    settings = StudioPanels._video_settings(StudioPanels._video_choices())
+    flags = cr.studio_video_flags(Path(sys.executable), env)
+    assert flags[:2] == ["--video-rate", f"{settings['video_rate']:g}"]
+    assert dict(zip(flags[::2], flags[1::2])) == {cr.STUDIO_FLAGS[k]: f"{v:g}" for k, v in settings.items()
+                                                  if k in cr.STUDIO_FLAGS}
+    # A checkout whose Studio cannot say: the command line's defaults.
+    assert cr.studio_video_flags(tmp_path / "no-python.exe", env) == []
+
+
 # ---------------------------------------------------------------- the cache of measured runs
 
 GPU = {"name": "NVIDIA GeForce RTX 4090", "driver": "581.57"}

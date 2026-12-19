@@ -437,10 +437,10 @@ class Pictures:
         self.rig, self.maps = rig, {}
 
     def look(self, frame: np.ndarray) -> np.ndarray:
-        """What sharpness is judged on: the middle of both pictures."""
+        """What sharpness is judged on: the middle of both pictures, in colour or grey."""
         side, edge = frame.shape[0], frame.shape[0] // 4
         middle = np.hstack([frame[edge:-edge, k * side + edge:(k + 1) * side - edge] for k in range(2)])
-        return cv2.cvtColor(middle, cv2.COLOR_BGR2GRAY)
+        return middle if middle.ndim == 2 else cv2.cvtColor(middle, cv2.COLOR_BGR2GRAY)
 
     def _tables(self, side: int, lens: int) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
         """(which columns, or for a level camera rows, of the panorama a lens sees, where each of their pixels is in

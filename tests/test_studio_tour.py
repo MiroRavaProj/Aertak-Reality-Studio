@@ -211,6 +211,7 @@ def test_a_new_project_asks_for_its_photos_at_once(context, monkeypatch, tmp_pat
 
 def test_the_dialog_says_how_many_photos_a_video_gives(context, monkeypatch, tmp_path):
     from aertak.studio import preview
+    from engine.survey import video
     from engine.survey.video import Video
     window = Window(monkeypatch)
     said = []
@@ -228,7 +229,8 @@ def test_the_dialog_says_how_many_photos_a_video_gives(context, monkeypatch, tmp
     dialog = window.ui._dialog
     window.frames()
     assert "Photos are taken from 1 video, about 2 to 8 a second. They are saved in the project." in said
-    assert window.ui._video_settings(dialog) == {"videos": None, "video_rate": 0}  # As before there was a choice.
+    rules = {}  # Every photo: blurred and repeated ones are left out only when asked.
+    assert window.ui._video_settings(dialog) == {"videos": None, "video_rate": 0, **rules}
     assert shown[-1] == 0.0
 
     def press(name: str) -> None:
@@ -248,7 +250,7 @@ def test_the_dialog_says_how_many_photos_a_video_gives(context, monkeypatch, tmp
     window.frames()
     assert "About 21 photos from 1 video, 2 a second. They are saved in the project." in said  # Both ends used.
     assert window.ui._video_settings(dialog) == {"videos": None, "video_rate": 0, "video_every": 15,
-                                                 "video_start": 10.0, "video_end": 20.017}
+                                                 "video_start": 10.0, "video_end": 20.017, **rules}
     dialog["every"], dialog["time"] = 1, 30.0
     window.frames()
     assert shown[-1] == 30.0 - 1 / 30  # The end of the video is its last frame.
@@ -261,4 +263,12 @@ def test_the_dialog_says_how_many_photos_a_video_gives(context, monkeypatch, tmp
     window.frames()
     assert "closed" in shown and dialog["start"] == 0.0  # A part is chosen of one video only.
     assert "About 120 photos from 2 videos, 2 a second. They are saved in the project." in said
+    assert window.ui._video_settings(dialog) == {"videos": True, "video_rate": 0, "video_every": 15, **rules}
+    dialog["blur"] = True
+    assert window.ui._video_settings(dialog) == {"videos": True, "video_rate": 0, "video_every": 15,
+                                                 "video_blur": video.STUDIO_BLUR, **rules}
+    dialog["blur"], dialog["repeat"] = False, True
+    assert window.ui._video_settings(dialog) == {"videos": True, "video_rate": 0, "video_every": 15,
+                                                 "video_repeat": video.STUDIO_REPEAT}
+    dialog["repeat"] = False  # Every photo, as before 0.5.3.
     assert window.ui._video_settings(dialog) == {"videos": True, "video_rate": 0, "video_every": 15}
