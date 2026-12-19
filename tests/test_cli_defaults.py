@@ -59,7 +59,7 @@ EXPECTED_DEFAULTS = {
     "prune_blend_weight": 0.2,
     "prune_blend_from": 900,
     # The dead-splat test (#68) is off until a benchmark chooses its defaults.
-    "dead_weight": 0.0,
+    "dead_weight": 0.02,
     "dead_after_epochs": 0.0,
     "max_dead_fraction": 0.02,
     "dead_splat_stats": False,
@@ -69,10 +69,10 @@ EXPECTED_DEFAULTS = {
     "recycle_churn": 0.0,
     "budget_factor": 0.0,
     "reset_every": 1200,
-    "opacity_reg": 0.0,
+    "opacity_reg": 0.01,
     # The opacity regularizer (#70) and its decay; resets stay the default until a benchmark decides.
     "opacity_reg_decay": 1.0,
-    "opacity_control": "reset",
+    "opacity_control": "reg",
     # The opacity-method flags given on the command line, at any value: --scene-size large keeps them (#110).
     "explicit_settings": (),
     # Exploration noise on faint splats (#72), off until a benchmark decides; 0 = until --densify-to.

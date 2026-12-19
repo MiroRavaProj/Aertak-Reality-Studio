@@ -1,10 +1,7 @@
 # Copyright (c) 2026 Electronic Arts Inc. All rights reserved.
 
-"""The opacity method as a setting, and the Large scene presets' opacity values (#110).
-
-The Large scene presets keep the resets for now (LARGE_SCENE_OPACITY_DEFAULT off: worse on Frana); the tests
-below, but the one on what ships, check the sizing with the regularizer on, so it is ready when a benchmark
-turns it on."""
+"""The opacity method as a setting (#110): every preset trains with the opacity regularizer and the dead-splat
+test; the periodic resets are the option, and what projects and steps saved before it read as."""
 from __future__ import annotations
 
 from types import SimpleNamespace
@@ -18,6 +15,7 @@ from engine.frontend.cli import parse_args
 from engine.frontend.settings import (
     LARGE,
     LARGE_SCENE_OPACITY,
+    OPACITY_RESETS,
     SCENE_SIZE,
     SETTINGS_MAP,
     SceneScale,
@@ -30,27 +28,9 @@ from engine.frontend.settings import (
 
 KEYS = tuple(LARGE_SCENE_OPACITY)
 RESETS = {"opacity_control": "reset", "opacity_reg": 0.0, "dead_weight": 0.0}
-LARGE_DEFAULTS = {"opacity_control": "reg", "opacity_reg": 0.01, "dead_weight": 0.02}
+DEFAULTS = {"opacity_control": "reg", "opacity_reg": 0.01, "dead_weight": 0.02}
 TILE = SceneScale(images=274, points=600_000)
 PRESETS = ("ultrafast", "balanced", "quality", "quality+")
-
-
-@pytest.fixture(autouse=True)
-def _large_opacity_on(request, monkeypatch) -> None:
-    if "shipped" not in request.node.name:
-        import engine.frontend.settings as settings
-        monkeypatch.setattr(settings, "LARGE_SCENE_OPACITY_DEFAULT", True)
-
-
-def test_the_shipped_large_presets_keep_the_resets() -> None:
-    import engine.frontend.settings as settings
-    assert settings.LARGE_SCENE_OPACITY_DEFAULT is False
-    for preset in PRESETS:
-        assert _opacity(_cli("--preset", preset, "--scene-size", "large")) == RESETS
-    assert _opacity(scale_for_scene(dict(RESETS), TILE, "balanced")) == RESETS
-    assert _opacity(_studio({"quality": "balanced", "opacity_control": "auto"})) == RESETS
-    # The train step's choices still give the regularizer.
-    assert _opacity(_studio({"quality": "balanced", "opacity_control": "reg"})) == LARGE_DEFAULTS
 
 
 def _opacity(values) -> dict:
@@ -76,77 +56,77 @@ def _studio(settings: dict, scene: SceneScale = TILE):
 def test_they_are_settings_of_the_densify_group() -> None:
     densify = {s.setting_name for s in group_settings("densify")}
     assert set(KEYS) <= densify
-    assert {k: SETTINGS_MAP[k].default for k in KEYS} == RESETS
-    assert LARGE_SCENE_OPACITY == LARGE_DEFAULTS
+    assert {k: SETTINGS_MAP[k].default for k in KEYS} == DEFAULTS
+    assert LARGE_SCENE_OPACITY == DEFAULTS and OPACITY_RESETS == RESETS
 
 
 @pytest.mark.parametrize("preset", PRESETS)
-def test_defaults_per_scene_size(preset: str) -> None:
+def test_every_preset_and_scene_size_defaults_to_the_regularizer(preset: str) -> None:
     base = preset_values(preset)
-    assert _opacity({k: base.get(k, SETTINGS_MAP[k].default) for k in KEYS}) == RESETS
-    standard = _cli("--preset", preset)
-    assert _opacity(standard) == RESETS
-    large = _cli("--preset", preset, "--scene-size", "large")
-    assert _opacity(large) == LARGE_DEFAULTS
-    assert _opacity(scale_for_scene(dict(RESETS), TILE, preset)) == LARGE_DEFAULTS
-    # A Large preset whose scene is not known yet sizes nothing.
-    assert _opacity(scale_for_scene(dict(RESETS), SceneScale(), preset)) == RESETS
+    assert _opacity({k: base.get(k, SETTINGS_MAP[k].default) for k in KEYS}) == DEFAULTS
+    assert _opacity(_cli("--preset", preset)) == DEFAULTS
+    assert _opacity(_cli("--preset", preset, "--scene-size", "large")) == DEFAULTS
+    # The Large sizing leaves the opacity method as it is.
+    assert _opacity(scale_for_scene(dict(RESETS), TILE, preset)) == RESETS
+    assert _opacity(scale_for_scene(dict(DEFAULTS), TILE, preset)) == DEFAULTS
 
 
-def test_the_large_defaults_pass_validation() -> None:
-    args = _cli("--scene-size", "large")
-    validate_training_config(args, n_cams=274, n_train=240, n_test=34)
+def test_the_defaults_pass_validation() -> None:
+    validate_training_config(_cli(), n_cams=274, n_train=240, n_test=34)
+    validate_training_config(_cli("--scene-size", "large"), n_cams=274, n_train=240, n_test=34)
     with pytest.raises(ConfigError, match="needs --opacity-reg > 0"):
-        validate_training_config(_cli("--scene-size", "large", "--opacity-reg", "0", "--opacity-control", "reg"),
-                                 n_cams=274, n_train=240, n_test=34)
+        validate_training_config(_cli("--opacity-reg", "0"), n_cams=274, n_train=240, n_test=34)
 
 
+@pytest.mark.parametrize("size", [(), ("--scene-size", "large")])
 @pytest.mark.parametrize("flags,expected", [
-    (("--opacity-reg", "0.005"), {**LARGE_DEFAULTS, "opacity_reg": 0.005}),
-    (("--dead-weight", "0"), {**LARGE_DEFAULTS, "dead_weight": 0.0}),
-    (("--opacity-control", "both"), {**LARGE_DEFAULTS, "opacity_control": "both"}),
-    # Resets asked for by name: today's method, without the regularizer or the dead-splat test.
+    (("--opacity-reg", "0.005"), {**DEFAULTS, "opacity_reg": 0.005}),
+    (("--dead-weight", "0"), {**DEFAULTS, "dead_weight": 0.0}),
+    (("--opacity-control", "both"), {**DEFAULTS, "opacity_control": "both"}),
+    # Resets asked for by name: the method before #110, without the regularizer or the dead-splat test.
     (("--opacity-control", "reset"), RESETS),
+    (("--opacity-control=reset",), RESETS),
     (("--opacity-control", "reset", "--dead-weight", "0.03"), {**RESETS, "dead_weight": 0.03}),
+    (("--opacity-control", "reset", "--opacity-reg", "0.01"), {**RESETS, "opacity_reg": 0.01}),
 ])
-def test_an_explicit_flag_wins(flags, expected) -> None:
-    assert _opacity(_cli("--scene-size", "large", *flags)) == expected
+def test_an_explicit_flag_wins(size, flags, expected) -> None:
+    assert _opacity(_cli(*size, *flags)) == expected
 
 
-def test_old_command_lines_keep_the_resets() -> None:
+def test_the_given_flags_are_recorded() -> None:
     args = parse_args(["--scene", "x", "--opacity-reg", "0.005", "--opacity-control", "both"])
     assert args.explicit_settings == ("opacity_control", "opacity_reg")
     apply_scene_scale(args, TILE)
-    assert _opacity(args) == {"opacity_control": "both", "opacity_reg": 0.005, "dead_weight": 0.0}
+    assert _opacity(args) == {"opacity_control": "both", "opacity_reg": 0.005, "dead_weight": 0.02}
     assert parse_args(["--scene", "x"]).explicit_settings == ()
     assert parse_args(["--scene", "x", "--opacity-control=reset"]).explicit_settings == ("opacity_control",)
 
 
 def test_an_old_project_reads_as_resets() -> None:
-    """A panel project saved before #110 has none of the keys; the store may be on Large already."""
+    """A panel project saved before #110 has none of the keys: it trained with resets, and keeps them."""
     setup = TrainingSetup()
-    setup.set(SCENE_SIZE, LARGE)
-    setup.set_scene(TILE)
-    assert _opacity(setup.values()) == LARGE_DEFAULTS
+    assert _opacity(setup.values()) == DEFAULTS                       # a new one has the regularizer
     saved = {k: v for k, v in setup.values().items() if k not in KEYS}
     assert setup.restore(saved) == []
     assert _opacity(setup.values()) == RESETS
     # A project saved with them keeps them.
     setup.restore({**saved, "opacity_control": "both", "opacity_reg": 0.002, "dead_weight": 0.01})
     assert _opacity(setup.values()) == {"opacity_control": "both", "opacity_reg": 0.002, "dead_weight": 0.01}
+    setup.restore({**saved, **RESETS})
+    assert _opacity(setup.values()) == RESETS
 
 
-def test_the_panel_sizes_them_and_keeps_edits() -> None:
+def test_the_panel_keeps_its_choice_through_the_sizing() -> None:
     setup = TrainingSetup()
     setup.set_scene(TILE)
-    assert _opacity(setup.values()) == RESETS
+    assert _opacity(setup.values()) == DEFAULTS
     setup.set(SCENE_SIZE, LARGE)
-    assert _opacity(setup.values()) == LARGE_DEFAULTS
+    assert _opacity(setup.values()) == DEFAULTS
     setup.set("opacity_control", "both")
     setup.set_scene(SceneScale(images=900, points=2_000_000))
     assert setup.get("opacity_control") == "both" and setup.get("opacity_reg") == 0.01
     setup.set(SCENE_SIZE, "standard")
-    assert setup.get("opacity_control") == "both" and setup.get("opacity_reg") == 0.0
+    assert setup.get("opacity_control") == "both" and setup.get("opacity_reg") == 0.01
     # The panel's choice of resets survives the run's own sizing.
     setup.set(SCENE_SIZE, LARGE)
     setup.set("opacity_control", "reset")
@@ -164,19 +144,20 @@ def test_an_old_studio_step_reads_as_resets() -> None:
 
 
 @pytest.mark.parametrize("choice,expected", [
-    ("auto", LARGE_DEFAULTS),
+    ("auto", DEFAULTS),
     ("reset", RESETS),
-    ("reg", LARGE_DEFAULTS),
-    ("both", {**LARGE_DEFAULTS, "opacity_control": "both"}),
+    ("reg", DEFAULTS),
+    ("both", {**DEFAULTS, "opacity_control": "both"}),
 ])
 def test_the_studio_choice(choice: str, expected: dict) -> None:
     assert _opacity(_studio({"quality": "balanced", "opacity_control": choice})) == expected
+    assert _opacity(_studio({"quality": "balanced", "opacity_control": choice}, SceneScale(80, 50_000))) == expected
 
 
 def test_a_new_studio_step_is_automatic() -> None:
     settings = tool("perfgs").clean({"quality": "ultrafast"})
     assert settings["opacity_control"] == "auto"
-    assert _opacity(_studio(settings)) == LARGE_DEFAULTS
+    assert _opacity(_studio(settings)) == DEFAULTS
 
 
 @pytest.mark.parametrize("preset", PRESETS)
@@ -187,7 +168,7 @@ def test_cli_and_studio_agree(preset: str, scene: SceneScale) -> None:
     studio = _studio(tool("perfgs").clean({"quality": preset}), scene)
     for dest in ("iters", "densify_to", "reset_every", "max_splats", *KEYS):
         assert getattr(studio, dest) == getattr(cli, dest), dest
-    assert _opacity(cli) == LARGE_DEFAULTS
+    assert _opacity(cli) == DEFAULTS
 
 
 def test_cli_and_studio_agree_on_resets() -> None:
@@ -200,4 +181,4 @@ def test_namespaces_without_the_attribute_still_scale() -> None:
     args = SimpleNamespace(**{s.setting_name: s.default for s in SETTINGS_MAP.values()})
     args.scene_size = "large"
     apply_scene_scale(args, TILE)
-    assert _opacity(args) == LARGE_DEFAULTS
+    assert _opacity(args) == DEFAULTS

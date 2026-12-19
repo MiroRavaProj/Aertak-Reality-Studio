@@ -13,7 +13,6 @@ from engine.config.config import (
     OPACITY_CONTROLS,
     QUALITY_STEPS,
     CompositorConfig,
-    DeadSplatConfig,
     RegularizationConfig,
     ScheduleConfig,
     ShaderSpecialization,
@@ -142,16 +141,16 @@ REFERENCE_POINTS = 200_000
 LARGE_SCENE_IMAGES = 320
 DENSIFY_END_FRACTION = 0.6
 RESET_FRACTION = 0.15
-# The opacity regularizer (#70) and the dead-splat test (#68) in place of periodic resets, the values chosen
-# for large scenes (#110): on the whole Campogalliano survey (ultrafast) +0.65 dB and fewer floaters, but on
-# Frana (a 647-photo video, balanced, 10,000 steps) 0.15 dB lower than the resets. So the Large scene presets
-# keep the resets (LARGE_SCENE_OPACITY_DEFAULT off), and these values are what the "reg" and "both" choices
-# of the train step's Faint splats setting use.
+# The opacity method of every preset (#110): the opacity regularizer (#70) and the dead-splat test (#68), with
+# no periodic resets. On the whole Campogalliano survey +0.65 dB and fewer floaters; on Frana (a walking video)
+# 0.15 dB lower than the resets, a cost the owner chose for the cleaner models. The resets stay an option.
 LARGE_SCENE_OPACITY: dict[str, Any] = {"opacity_control": "reg", "opacity_reg": 0.01, "dead_weight": 0.02}
-LARGE_SCENE_OPACITY_DEFAULT = False
+# What runs trained with before #110: periodic resets alone. A project or step saved without the opacity
+# settings, and --opacity-control reset without weights, mean these.
+OPACITY_RESETS: dict[str, Any] = {"opacity_control": "reset", "opacity_reg": 0.0, "dead_weight": 0.0}
 # The namespace attribute that lists the settings of LARGE_SCENE_OPACITY given explicitly (on the command
-# line, or by a panel or project that sized them already). They choose a method, so the standard value
-# given by name ("--opacity-control reset", "--dead-weight 0") is a choice that the scene sizing keeps.
+# line, or by a panel or project that sized them already). They choose a method, so a value given by name
+# is a choice that the scene sizing keeps.
 EXPLICIT_SETTINGS = "explicit_settings"
 
 
@@ -265,8 +264,6 @@ def scale_for_scene(values: dict[str, Any], scene: SceneScale,
         cap = max(base, p.splat_cap)
         budget = max(base * c, min(3 * scene.points, cap))
         out["max_splats"] = _round_to(min(max(budget, base), cap), 50_000)
-    if LARGE_SCENE_OPACITY_DEFAULT:
-        out.update((dest, value) for dest, value in LARGE_SCENE_OPACITY.items() if dest in out)
     return out
 
 
@@ -372,29 +369,29 @@ SETTINGS: tuple[Setting, ...] = (
             help="opacity-reset interval. Big-scale prune is disabled until after "
                  "the first reset.",
             minimum=0, maximum=200_000, speed=25, note="0 = never reset"),
-    Setting("opacity_control", "opacity control", "densify", str, default="reset", choices=OPACITY_CONTROLS,
-            about="How faint splats are removed. reset: periodic opacity resets. reg: no resets, the "
-                  "opacity regularizer instead. both: one reset, then the regularizer. Large scene: reg.",
-            help="reset (default): the periodic opacity resets of --reset-every, as before; "
-                 "reg: no resets, the regularizer alone (needs --opacity-reg); both: one reset "
-                 "at --reset-every and the regularizer after it. --scene-size large: reg."),
-    Setting("opacity_reg", "opacity regularizer", "densify", float, default=RegularizationConfig.opacity_weight,
+    Setting("opacity_control", "opacity control", "densify", str, default="reg", choices=OPACITY_CONTROLS,
+            about="How faint splats are removed. reg (default): the opacity regularizer and the dead-splat "
+                  "test, no resets. reset: periodic opacity resets. both: one reset, then the regularizer.",
+            help="reg (default): no resets, the opacity regularizer (--opacity-reg) and the dead-splat test "
+                 "(--dead-weight); reset: the periodic opacity resets of --reset-every, as before 0.5.12 "
+                 "(alone: --opacity-reg and --dead-weight then default to 0); both: one reset at "
+                 "--reset-every and the regularizer after it."),
+    Setting("opacity_reg", "opacity regularizer", "densify", float, default=LARGE_SCENE_OPACITY["opacity_reg"],
             about="Pulls the opacity of the splats in view down, less and less until the end of the run, "
-                  "so the unneeded ones fade and get pruned. Large scene: 0.01; 0 = off.",
+                  "so the unneeded ones fade and get pruned. 0 = off.",
             help="lambda0 of an L1 pull on the opacity of the splats rendered this step, "
                  "applied in the Adam step in float: it adds lambda(t) * (logit >= 0 ? 0.25 : "
                  "sigmoid(1 - sigmoid)) / N to the logit's gradient (N live splats: lambda times "
                  "the mean opacity, as 3DGS-MCMC), with lambda(t) = lambda0 (p + 1) (1 - t / T)^p. "
-                 "0 = off (default; --scene-size large: 0.01). Before #70 this pull vanished for "
+                 "Default 0.01; 0 = off. Before #70 this pull vanished for "
                  "opaque splats and acted on every splat of a visible cluster.",
             minimum=0.0, maximum=1.0, speed=0.0005, fmt="%.4f", note="0 = off"),
-    Setting("dead_weight", "dead-splat floor", "densify", float, default=DeadSplatConfig.weight,
+    Setting("dead_weight", "dead-splat floor", "densify", float, default=LARGE_SCENE_OPACITY["dead_weight"],
             about="Densify steps remove splats that are never the main colour of any pixel (peak "
-                  "blend weight under this). Large scene: 0.02; 0 = off.",
+                  "blend weight under this). 0 = off.",
             help="on densify ticks, prune splats whose peak blend weight max(alpha * T) over "
                  "every pixel, decayed with a half-life of one epoch, is under this (0.05 to "
-                 "start; it backs off by itself where many splats are faint). 0 = off (default; "
-                 "--scene-size large: 0.02).",
+                 "start; it backs off by itself where many splats are faint). Default 0.02; 0 = off.",
             minimum=0.0, maximum=1.0, speed=0.001, fmt="%.3f", note="0 = off"),
     Setting("max_splats", "splat capacity", "densify", int, default=2_600_000,
             about="Most splats the model may grow to. GPU memory for this many is "
@@ -776,7 +773,7 @@ class TrainingSetup:
             if values:
                 for dest in LARGE_SCENE_OPACITY:
                     if dest not in values:
-                        self._values[dest] = SETTINGS_MAP[dest].default
+                        self._values[dest] = OPACITY_RESETS[dest]
             for dest, value in values.items():
                 setting = SETTINGS_MAP.get(dest)
                 if setting is None:
