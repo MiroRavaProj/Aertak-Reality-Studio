@@ -161,6 +161,7 @@ EXPECTED_DEFAULTS = {
     "calibration_warp_start": 1000,
     "calibration_warp_step": 0.5,
     "calibration_warp_smooth": 0.05,
+    "eval_align": "auto",
     "appearance_start": "anchor",
     "sample_mode": "sadgs",
     "run_name": None,

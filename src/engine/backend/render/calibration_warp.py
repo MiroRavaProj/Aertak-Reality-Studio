@@ -13,8 +13,9 @@ from engine.backend.compute.fixed_point import fixed_point_format
 from engine.backend.compute.gpu import CommandRecorder
 from engine.backend.compute.kernels import KernelLibrary
 from engine.backend.compute.passes import ComputePass
-from engine.backend.memory.buffers import WarpResources
-from engine.config.config import WarpConfig
+from engine.backend.memory.buffers import WarpResources, allocate_warp
+from engine.backend.render.losses import ImageLoss
+from engine.config.config import LossConfig, WarpConfig
 from engine.data.dataset import Camera
 
 # Robust residual scale of the fit (shaders/losses/calibration_warp.slang).
@@ -122,3 +123,43 @@ class CalibrationWarp(ComputePass):
             views.append({"view": int(view), "mean_px": float(length.mean()), "max_px": float(length.max()),
                           "shift_px": float(np.linalg.norm(px.mean(axis=0)))})
         return {"grid": self.config.grid, "views": views}
+
+
+class PhotoAligner:
+    """Held-out photos brought onto the frozen render by the same warp, for the aligned scores (#77): a sharper
+    model pays more for each held-out photo's own small misalignment, which no training can know. The fit runs
+    on the GPU with an L1 residual, from zero, for a fixed number of Gauss-Newton steps."""
+
+    ITERATIONS = 40
+
+    def __init__(self, pipeline, grid: int = WarpConfig.grid) -> None:
+        self._pipeline = pipeline
+        commands, kernels = pipeline.commands, pipeline.kernels
+        resources = allocate_warp(pipeline.device, kernels.session, pipeline.width, pipeline.height, 1, grid)
+        self._warp = CalibrationWarp(commands, kernels, resources=resources, width=pipeline.width,
+                                     height=pipeline.height, views=(0,),
+                                     config=WarpConfig(enabled=True, grid=grid, start=0))
+        self._loss = ImageLoss(commands, kernels, resources=pipeline.buffers.loss, width=pipeline.width,
+                               height=pipeline.height, config=LossConfig(ssim_weight=0.0))
+
+    def align(self, camera: Camera, photo: np.ndarray) -> np.ndarray:
+        """The photo (H, W, 4 sRGB with alpha codes) warped onto the render of ``camera``, which the pipeline
+        has just drawn. Where the warp reads off the photo, the photo's own pixel stays."""
+        pipeline, warp = self._pipeline, self._warp
+        rendered = pipeline.buffers.raster.output_image
+        target = pipeline.targets.create(photo)
+        warp.reset()
+        dense = pipeline._stbn_kwargs(None)
+        with pipeline.commands.recording("align_photo"):
+            for _ in range(self.ITERATIONS):
+                warped = warp.record_target(target, rendered, 0, camera)
+                self._loss.record(rendered=rendered, target=warped, stbn_kwargs=dense)
+                warp.record_accumulate(rendered, self._loss.image_gradient, 0)
+                warp.record_solve(0)
+            warped = warp.record_target(target, rendered, 0, camera)
+        pipeline.runtime.wait_for_idle()
+        with pipeline.gpu_lock:
+            aligned = warped.to_numpy().astype(np.float32)
+        off = aligned[..., 3] == 0.0
+        aligned[off] = photo[off]
+        return aligned

@@ -432,6 +432,10 @@ def build_parser() -> argparse.ArgumentParser:
                         help="fraction of each Gauss-Newton step of the calibration warp taken")
     parser.add_argument("--calibration-warp-smooth", type=float, default=WarpConfig.smooth,
                         help="neighbour prior of the calibration warp, relative to the photo's curvature")
+    parser.add_argument("--eval-align", choices=("auto", "on", "off"), default="auto",
+                        help="also score each held-out photo warped onto its render (psnr_al, psnr_alcc): a "
+                             "sharper model pays for each photo's own small misalignment. auto: with "
+                             "--calibration-warp")
     parser.add_argument("--ppisp-optimizer", choices=IspConfig.OPTIMIZERS, default=IspConfig.optimizer,
                         help="optimizer of the per-photo ISP: Adam with per-view bias correction, or AdaGrad")
     parser.add_argument("--appearance-start", choices=("anchor", "solve", "exif", "off"), default="anchor",

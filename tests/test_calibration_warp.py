@@ -207,3 +207,24 @@ def test_training_with_the_grid_and_the_warp(gpu_device, tmp_path, monkeypatch) 
         assert all(np.isfinite(v["max_px"]) and v["max_px"] <= 3.0 + 1e-3 for v in report["views"])
     assert np.isfinite(scores).all()
     assert scores[1] > scores[0] - 1.0, scores
+
+
+def test_held_out_photos_are_aligned_for_the_aligned_scores(gpu_device) -> None:
+    """The evaluation's aligner brings a held-out photo shifted by a pixel and a half onto the render, on a
+    training pipeline without a warp of its own; where it reads off the photo, the photo's own pixel stays."""
+    from engine.backend.render.calibration_warp import PhotoAligner
+    from engine.common.metrics import psnr
+
+    pipeline = TrainingPipeline(gpu_device, WIDTH, HEIGHT, max_splats=1, max_sort_pairs=128)
+    assert pipeline.warp is None
+    y, x = np.mgrid[0:HEIGHT, 0:WIDTH].astype(np.float64)
+    render = _texture(x, y)
+    pipeline.buffers.raster.output_image.copy_from_numpy(
+        np.concatenate([render, np.ones((HEIGHT, WIDTH, 1))], -1).astype(np.float32))
+    photo = np.concatenate([np.clip(_texture(x - 1.5, y + 0.5), 0.0, 1.0), np.ones((HEIGHT, WIDTH, 1))], -1)
+    photo = (np.rint(photo * 255) / 255).astype(np.float32)
+    aligned = PhotoAligner(pipeline).align(_camera(), photo)
+    inner = np.s_[4:-4, 4:-4]
+    assert psnr(render[inner], photo[inner][..., :3]) < 25.0
+    assert psnr(render[inner], aligned[inner][..., :3]) > 35.0
+    np.testing.assert_array_equal(aligned[:, -1:], photo[:, -1:])          # read off the right edge: as it was

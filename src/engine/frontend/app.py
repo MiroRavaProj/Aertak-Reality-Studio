@@ -517,6 +517,14 @@ class TrainingApplication:
               f"({s['exposure_min_stops']:+.2f} to {s['exposure_max_stops']:+.2f}), gauge {record['gauge']}, "
               f"colour {record['colour']} -> {path}", flush=True)
 
+    def _eval_aligned(self) -> bool:
+        """Whether the held-out scores are also taken with each photo aligned to its render (#77): 'auto' when
+        the training warped its photos."""
+        choice = getattr(self.args, "eval_align", "auto")
+        if choice == "auto":
+            return getattr(self._pipeline, "warp", None) is not None
+        return choice == "on"
+
     def _write_calibration_warp(self) -> None:
         warp = getattr(self._pipeline, "warp", None)
         if warp is None:
@@ -997,6 +1005,7 @@ class TrainingApplication:
                 sceneContext.test_indices, self._targets.srgb,
                 render_dir=renders_dir,
                 with_lpips=bool(getattr(self.args, "eval_lpips", False)),
+                aligned=self._eval_aligned(),
                 progress=lambda done, total: self._publish_finalize(
                     f"held-out view {done}/{total}", 0.05 + 0.5 * done / max(total, 1)),
                 checkpoint=self._training_runtime.viewer.checkpoint,
@@ -1018,6 +1027,10 @@ class TrainingApplication:
                       f"(lower = edges closer to the photos); with each photo's colour taken out "
                       f"{quality['psnr_cc']:.2f} dB, SSIM {quality['ssim_cc']:.4f} (cc), "
                       f"{quality['psnr_isp']:.2f} dB (isp, other half)", flush=True)
+            if quality.get("psnr_al") is not None:
+                print(f"[quality] with each photo aligned to its render (#77): {quality['psnr_al']:.2f} dB, "
+                      f"SSIM {quality['ssim_al']:.4f}, GMSD {quality['gmsd_al']:.4f}; and its colour taken out "
+                      f"{quality['psnr_alcc']:.2f} dB, SSIM {quality['ssim_alcc']:.4f} (alcc)", flush=True)
         else:
             psnr, count = eval_test_psnr_srgb(
                 self._pipeline, sceneContext.colmapScene,
@@ -1035,6 +1048,9 @@ class TrainingApplication:
                 # The same renders with each photo's colour taken out (#73).
                 "cc": {"psnr": quality.get("psnr_cc"), "ssim": quality.get("ssim_cc"),
                        "psnr_isp": quality.get("psnr_isp"), "ssim_isp": quality.get("ssim_isp")},
+                # Each photo aligned to its render first (#77), with --eval-align.
+                "aligned": {"psnr": quality.get("psnr_al"), "ssim": quality.get("ssim_al"),
+                            "psnr_cc": quality.get("psnr_alcc"), "ssim_cc": quality.get("ssim_alcc")},
                 "detail_kept": quality.get("detail_kept"),
                 "gmsd": quality.get("gmsd"),
                 "n_gaussians": count,

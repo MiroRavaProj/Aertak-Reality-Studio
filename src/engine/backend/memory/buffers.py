@@ -476,6 +476,23 @@ class WarpResources:
     warped: spy.Texture            # the photo through the warp, which the loss reads (rgba16_float)
 
 
+def _allocate_warp(allocator, view_count: int, grid: int) -> WarpResources:
+    # 8 B per pixel for the warped photo, 8 B per control point and view (648 B at 9 x 9).
+    return WarpResources(
+        table=allocator.typed_buffer("warp.table", "float2", view_count * grid * grid),
+        sums=allocator.fixed_buffer("warp.sums", grid * grid * WARP_SUMS),
+        warped=allocator.tex(spy.Format.rgba16_float, "warp.warped"),
+    )
+
+
+def allocate_warp(device: spy.Device, session, width: int, height: int, view_count: int,
+                  grid: int) -> WarpResources:
+    """Calibration warp resources of their own, for aligning held-out photos in the evaluation (#77); the
+    fixed-point sums take the format of ``session``, the kernels' own."""
+    allocator = _Alloc(device, width, height, fixed_point_format(session).buffer_dtype)
+    return _allocate_warp(allocator, view_count, grid)
+
+
 def _tile_grid(width: int, height: int) -> tuple[int, int]:
     return ceil_div(width, TILE_WIDTH), ceil_div(height, TILE_HEIGHT)
 
@@ -563,14 +580,7 @@ def allocate(
             "ppisp.grid_gradients", PPISP_GRID_SHARDS * PPISP_GRID_CELLS * PPISP_GRID_SUMS if ppisp_grid else 1)
         ppisp.grid_step = allocator.typed_buffer(
             "ppisp.grid_step", "float", PPISP_GRID_CELLS * PPISP_GRID_SUMS if ppisp_grid else 1)
-    warp = None
-    if warp_view_count:
-        # 8 B per pixel for the warped photo, 8 B per control point and view (648 B at 9 x 9).
-        warp = WarpResources(
-            table=allocator.typed_buffer("warp.table", "float2", warp_view_count * warp_grid * warp_grid),
-            sums=allocator.fixed_buffer("warp.sums", warp_grid * warp_grid * WARP_SUMS),
-            warped=allocator.tex(spy.Format.rgba16_float, "warp.warped"),
-        )
+    warp = _allocate_warp(allocator, warp_view_count, warp_grid) if warp_view_count else None
     grad_params = {name: allocator.fixed_buffer(
                        f"grad_buffers[{name}]",
                        max_splats if geometry_gradients or name not in GRAD_GEOMETRY_COMPONENTS else 1)
