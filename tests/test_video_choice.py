@@ -284,3 +284,20 @@ def test_a_decoder_that_cannot_read_the_video_leaves_it_to_the_processor(tmp_pat
         assert len(list(reader.read())) == FPS
     finally:
         reader.close()
+
+
+@pytest.mark.parametrize("size, said, expected", [
+    ((1280, 720), frames.UNSAID, (250, 91, 41)),  # HD that does not say: BT.709, as cameras record it.
+    ((640, 480), frames.UNSAID, (236, 77, 44)),  # Smaller: BT.601.
+    ((1280, 720), 9, (242, 81, 40)),  # BT.2020, as said.
+    ((1280, 720), 6, (236, 77, 44))])  # BT.601, as said.
+def test_colour_is_made_with_the_videos_own_matrix(size, said, expected):
+    av = pytest.importorskip("av")
+    frame = av.VideoFrame(*size, "yuv420p")
+    for plane, value in zip(frame.planes, (120, 90, 200)):
+        plane.update(bytes([value]) * plane.buffer_size)
+    frame.colorspace = said
+    for given in (frame, frame.reformat(format="nv12")):  # As the processor and the graphics card decode it.
+        given.colorspace = said
+        bgr = frames._Decoded(given, 0.0, 0).colour()[0, 0]
+        assert np.abs(bgr[::-1].astype(int) - expected).max() <= 1

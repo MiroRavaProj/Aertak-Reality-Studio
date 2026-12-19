@@ -10,12 +10,12 @@ import uuid
 from pathlib import Path
 
 from aertak import config, presets, region
-from aertak.projects import (ALIGNMENT, BUSY, DONE, FAILED, MODEL, RUNNING, Project, add_photos, add_video,
+from aertak.projects import (ALIGNMENT, BUSY, DONE, FAILED, MODEL, RUNNING, Project, add_photos, add_planned, add_video,
                              inside, photo_files, read_report, recycle, safe_name, sources)
 from aertak.queue import Queue, thumbnail
 from aertak.tools import ALIGN, STEPS, TRAIN
 from engine.survey.photos import is_photo
-from engine.survey.video import AUTO, check_rate, is_video, recordings
+from engine.survey.video import AUTO, SPACINGS, check_colour, check_rate, is_video, recordings
 
 HIDDEN = {"temp", "cache", "_survey", "levels", "web"}
 
@@ -159,20 +159,30 @@ class Library:
     def add_folders(self, project: Project, chunk_id: str, folders: list[str], keep: bool = False,
                     videos: bool | None = None, video_rate: float = AUTO, video_every: int = 0,
                     video_start: float = 0.0, video_end: float = 0.0, video_blur: float = 0.0,
-                    video_repeat: int = 0) -> None:
+                    video_repeat: int = 0, video_photos: int = 0, video_spacing: str = "slide",
+                    video_colour: str = "") -> None:
         """Bring photo folders, photos and videos into a chunk, in the background. ``videos``: whether to use
         those in a folder too (see :func:`sources`); ``video_rate``: photos per second of video,
         0 to follow the camera; ``video_every``: instead, one photo every so many frames (1: all); of each video
         from ``video_start`` to ``video_end`` seconds (0: its end); leaving out photos blurred by more than
-        ``video_blur`` pixels and those that differ from the last by fewer than ``video_repeat`` bits (0: none)."""
+        ``video_blur`` pixels and those that differ from the last by fewer than ``video_repeat`` bits (0: none).
+        ``video_photos``: following the camera, about so many from all videos together (0: as many as it takes);
+        ``video_spacing``: "slide", a photo each time the picture slid so far, or "view", as each adds to the view.
+        ``video_colour``: the videos' colour curve, turned into BT.709 (:data:`engine.survey.colour.CHOICES`); "" for
+        what each file says."""
         chunk = project.chunk(chunk_id)
-        check_rate(video_rate, video_every, video_start, video_end, video_blur, video_repeat)
+        check_rate(video_rate, video_every, video_start, video_end, video_blur, video_repeat, video_photos)
+        if video_spacing not in SPACINGS:
+            raise ValueError(f"the spacing of photos of video: {' or '.join(SPACINGS)}")
+        view = video_spacing == "view"
+        check_colour(video_colour)
         with self.lock:
             if chunk.get("adding"):
                 raise ValueError("photos are already being added")
             if self._aligning(project, chunk["id"]):
                 raise ValueError("wait for the alignment to finish, then add photos")
-            paths = list(dict.fromkeys(Path(f) for f in folders))
+            paths = list(dict.fromkeys(Path(f) for f in folders))  # A DJI drone's .SRT is read beside its video:
+            paths = [p for p in paths if not (p.suffix.lower() == ".srt" and p.is_file())]  # dropped with it, it is.
             for p in paths:
                 if not p.is_dir() and not is_video(p) and not is_photo(p):
                     raise ValueError(f"{p} is not a folder, a photo or a video")
@@ -202,7 +212,7 @@ class Library:
                 entry = add_photos(project, chunk["id"], path, keep, told(path.name), photos)
             else:
                 entry = add_video(project, path, video_rate, told(path.name), video_every, video_start, video_end,
-                                  video_blur, video_repeat)
+                                  video_blur, video_repeat, view, video_photos, video_colour)
             chunk["photos"].append(entry)
 
         def work() -> None:
@@ -216,9 +226,20 @@ class Library:
             try:
                 for folder, photos in picked.items():
                     attempt(add, folder, photos)
+                planned = []  # Videos that share the photos asked for.
                 for path in paths:
                     for source in attempt(sources, path, videos) or ():
-                        attempt(add, source)
+                        if video_photos and is_video(source):
+                            planned.append(source)
+                        else:
+                            attempt(add, source)
+                if len(planned) == 1:
+                    attempt(add, planned[0])
+                elif planned:
+                    entries, failed = add_planned(project, planned, video_photos, told, video_start, video_end,
+                                                  video_blur, video_repeat, view, video_colour)
+                    chunk["photos"] += entries
+                    problems += failed
             except _Closing:
                 problems.append(INTERRUPTED)
             finally:

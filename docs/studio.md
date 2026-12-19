@@ -63,7 +63,10 @@ stretches, and the sharpest frame of each becomes a photo.
   that part of it. **Whole video** uses all of it again.
 - **Let Aertak choose** takes about 2 photos a second where the camera is slow, up to 8 where it moves or turns
   fast, so that each still shows much of what the one before did. **One every N frames** takes the sharpest of each
-  run of N frames; 1 takes every frame. The dialog says about how many photos that gives.
+  run of N frames; 1 takes every frame. The dialog says about how many photos that gives. **About N photos** spaces
+  them as **Let Aertak choose** does, more where the camera moves fast, but so that all the videos added together give
+  about N: the videos are read once to measure them and once more for the photos chosen. 360° videos share their part
+  of N evenly in time.
 - **Leave out blurred photos** (off by default) leaves out a photo whose edges are smeared by more than 8 pixels
   beyond what the camera always leaves, by a fast turn or a bump, and keeps the sharp one nearest to it if there is
   one. Never three in a row. It is off because in a fast turn the blurred photos may be the only ones that tie the
@@ -79,7 +82,17 @@ stretches, and the sharpest frame of each becomes a photo.
 - A folder of videos adds them all, each with a lens of its own. In a folder that also holds photos the videos are
   left out, unless you tick **Also use the videos**.
 - MP4, MOV, M4V, MKV, WebM, AVI, MTS, M2TS, 3GP, WMV and INSV are taken, if the video inside is of a common kind.
-- GPS stored with a video is not read, so the model has no scale or place until you measure a known distance.
+- **GPS**: a DJI drone's subtitle file (`DJI_0001.SRT`, beside `DJI_0001.MP4`, any DJI version), a GoPro's GPS
+  (GPMF) and a CAMM track are read, and each photo gets the position of its own frame, so the model has scale and
+  place as from drone photos. A track is not used when it has fewer than 10 good fixes or all of them within 2 m of
+  each other (a hover, a tripod): the log says why. Without one the model has no scale or place until you measure a
+  known distance. A phone's single starting point is not used. Gimbal angles are not used yet.
+- Each photo also carries the camera's make and model and the time, when the file states them.
+- **Colour**: an HDR video (HLG or PQ, as phones film) says so, and its photos are turned into normal ones without
+  asking. A video in a log profile (DJI D-Log M or D-Log, Apple Log, GoPro GP-Log, Sony S-Log3, Panasonic V-Log, and
+  a few more) looks flat and grey, and seldom says so: choose its curve under **Colour** (`--video-colour` on the
+  command line). The photos are turned from 10 bits where the video has them; the frames are still judged on their
+  brightness as it is. A video that says nothing of its colour matrix is read as BT.709 from 720 lines up.
 - Videos are added in Studio or with the command line, not yet through the web pages.
 
 ## From a 360° video
@@ -97,7 +110,10 @@ camera goes, not where it looks.
   a dark place or a narrow corridor can be refused.
 - What is within about a metre of the camera can be cut or doubled where the two lenses meet. `.insv` files are not
   steadied, and their GPS and motion sensors are not read.
-- GoPro's `.360` and DJI's `.osv` files have to be exported first.
+- **GoPro `.360` files** (MAX, 5.6K and 3K) are read as the camera wrote them: the two tracks of the cube are put
+  together into a panorama, after a check that the faces agree where they meet; otherwise Aertak asks for an export
+  with GoPro Player. No `.360` file was at hand when this was written, so the layout is checked on a real file only by
+  that check. MAX 2 files and DJI's `.osv` have to be exported first.
 - **Let Aertak choose** takes a photo each time the surroundings have shifted by about 4 degrees, at most 4 a second
   and at least one in 4 seconds. Standing still or turning on the spot adds hardly any.
 - To leave out who or what carries the camera, set **Hide below a 360° camera** in the alignment step's advanced settings.
@@ -225,12 +241,17 @@ quality apart from how well it guesses that.
 .\aertak add "Golf" "E:\videos\golf.mp4" --video-rate 3
 .\aertak add "Golf" "E:\videos\golf.mp4" --video-every 10 --video-start 12 --video-end 95
 .\aertak add "Golf" "E:\videos\golf.mp4" --video-blur 8 --video-repeat 6
+.\aertak add "Golf" "E:\videos" --video-photos 400 --video-spacing view
 .\aertak run "Golf" --preset balanced --wait
 .\aertak run "Golf" --step perfgs:quality=quality --step ortho --step dsm
 .\aertak queue | list | show "Golf" | logs "Golf" -f | stop "Golf" | resume "Golf"
 .\aertak export "Golf" D:\out
 .\aertak presets | tools
 ```
+
+`--video-spacing view` spaces the photos by what each adds, not by how far the picture slid: a wobble that comes back
+adds none, and the depth seen walking past near things counts twice. It is not the default yet: it has to show on more
+videos that it places at least as many photos.
 
 Projects made this way, or over the web, go to `D:\Aertak Projects` (changeable in Studio).
 
