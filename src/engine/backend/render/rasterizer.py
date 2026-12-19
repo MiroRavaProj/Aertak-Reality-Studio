@@ -63,7 +63,6 @@ class Rasterizer(ComputePass):
         if config.cluster_cull:
             extra.append(self.CULL_KERNELS)
         super().__init__(commands, kernels, extra_kernels=extra)
-        self._kernels = kernels
         # #50: with depth set, the next frames also render depth (forward_depth.slang) into depth_image:
         # (sum of w_i (d_i - depth_origin), median depth - depth_origin or NO_SURFACE). Off, the colour-only
         # kernel runs as before and nothing is allocated.
@@ -314,7 +313,7 @@ class Rasterizer(ComputePass):
     def _record_depth(self, contextual: IterationContextualVariables) -> None:
         """The forward with depth: forward_depth.slang in place of forward.slang (#50)."""
         if self._depth_kernels is None:
-            self._depth_kernels = self._kernels.load(self.DEPTH_KERNELS)
+            self._depth_kernels = self._library.load(self.DEPTH_KERNELS)
         if self.depth_image is None:
             self.depth_image = self.camera_buffer.device.create_texture(
                 format=spy.Format.rg32_float, width=self.alloc_width, height=self.alloc_height,
