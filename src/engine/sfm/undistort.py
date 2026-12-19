@@ -171,7 +171,8 @@ def undistort_model(model_dir: Path, images: Path, out: Path, max_size: int,
         from engine.data import panoramas as P
         P.write(out / "images", places=places, add=None if face_files else {
             name: P.Source(Path(originals[name]).resolve(), faces[cid]) for name, cid in panoramas})
-        progress(total, total)
+        if not face_files:  # Nothing cut now: the faces are done.
+            progress(total, total)
     if stopped():
         raise RuntimeError("stopped")
     model.cameras_bin = io.write_cameras(cameras)
