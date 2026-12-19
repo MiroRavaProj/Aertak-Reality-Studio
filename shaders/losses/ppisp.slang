@@ -339,8 +339,9 @@ void ppispAdamStep(
     float next;
     if (adagrad != 0u)
     {
+        // AdaGrad's step decays with the visits on its own; 2.5 times Adam's rates puts exposure at 0.1.
         v += g * g;
-        next = p - lr * lr_scale * g / (sqrt(v) + ADAM_EPSILON);
+        next = p - 2.5 * lr * lr_scale * g / (sqrt(v) + ADAM_EPSILON);
     }
     else
     {
