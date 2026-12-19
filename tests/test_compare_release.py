@@ -71,3 +71,18 @@ def test_results_table(tmp_path, after_psnr, word) -> None:
     assert (tmp_path / "results.md").read_text(encoding="utf-8") == text
     assert "# Release benchmark 0.5.3" in text and "| **difference** |" in text and word in text
     assert "| before 0 | 20.0 | 88 | 17.0 | 2,540,000 | 23.820 | 0.7190 | 4,096 |  |" in text
+
+
+def test_progress_shows_each_tenth_of_the_training(tmp_path, capsys) -> None:
+    (tmp_path / "config.json").write_text('{"iters": 3000}', encoding="utf-8")
+    progress = cr.Progress("[run 3/15] paestum seed 1 after")
+    progress.say("training")
+    progress.read(f"[diagnostics] run folder: {tmp_path}\n")
+    for step in range(10, 3001, 10):
+        progress.read(f"iter {step}: train step done. It/s:125.0 total training time:0min 1.0sec\n")
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0] == "[run 3/15] paestum seed 1 after: training"
+    assert "[run 3/15] paestum seed 1 after: step 2400/3000 (80%)" in lines
+    assert len(lines) == 12 and lines[-1].endswith("step 3000/3000 (100%)")
+    cr.Progress().read("iter 10: train step done.\n")         # no label: says nothing
+    assert capsys.readouterr().out == ""

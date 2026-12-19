@@ -373,7 +373,48 @@ class Watch:
 
 # ---------------------------------------------------------------- one run
 
-def run_logged(command: list[str], cwd: Path, env: dict, log: Path, counters: GpuCounters) -> tuple[int, float, Watch]:
+class Progress:
+    """One line per run for whoever follows the benchmark: which run, and how far its training is."""
+
+    STEP = re.compile(r"^iter (\d+): train step done")
+    FOLDER = re.compile(r"^\[diagnostics\] run folder: (.+)$")
+
+    def __init__(self, label: str = "") -> None:
+        self.label = label
+        self.folder: Path | None = None
+        self.total = 0
+        self.shown = -1
+
+    def say(self, what: str) -> None:
+        if self.label:
+            print(f"{self.label}: {what}", flush=True)
+
+    def read(self, line: str) -> None:
+        """The trainer's step lines, shown every 10% of its steps (the total from its config.json)."""
+        if not self.label:
+            return
+        found = self.FOLDER.match(line)
+        if found:
+            self.folder = Path(found[1].strip())
+            return
+        found = self.STEP.match(line)
+        if not found:
+            return
+        step = int(found[1])
+        if not self.total and self.folder is not None:
+            try:
+                self.total = int(json.loads((self.folder / "config.json").read_text(encoding="utf-8"))["iters"])
+            except (OSError, ValueError, KeyError, TypeError):
+                self.total = -1
+        if self.total > 0:
+            tenth = 10 * step // self.total
+            if tenth > self.shown:
+                self.shown = tenth
+                self.say(f"step {step}/{self.total} ({100 * step // self.total}%)")
+
+
+def run_logged(command: list[str], cwd: Path, env: dict, log: Path, counters: GpuCounters,
+               progress: Progress | None = None) -> tuple[int, float, Watch]:
     """Run ``command``, its output to ``log`` and the screen; its exit code, wall time and watch."""
     log.parent.mkdir(parents=True, exist_ok=True)
     start = time.perf_counter()
@@ -384,6 +425,8 @@ def run_logged(command: list[str], cwd: Path, env: dict, log: Path, counters: Gp
         try:
             for line in process.stdout:
                 sink.write(line)
+                if progress is not None:
+                    progress.read(line)
                 if line.startswith(("[run-report]", "[memory]")) or "aligned" in line or "Error" in line:
                     print("    " + line.rstrip(), flush=True)
         except KeyboardInterrupt:
@@ -405,7 +448,7 @@ def environment(c: Checkout, home: Path) -> dict:
 
 
 def one_run(c: Checkout, dataset: str, folder: Path, seed: int, where: Path, api: str, counters: GpuCounters,
-            wait_s: float) -> dict:
+            wait_s: float, progress: Progress | None = None) -> dict:
     """Align ``dataset``, then train (Charlie on its reference scene, the others on this alignment)."""
     done = where / "run.json"
     if done.is_file():
@@ -421,6 +464,8 @@ def one_run(c: Checkout, dataset: str, folder: Path, seed: int, where: Path, api
     record["waited_s"] = round(waited, 1)
     record["shared"] |= not quiet
     align = where / "align"
+    progress = progress or Progress()
+    progress.say("aligning")
     code, wall, watch = run_logged([str(c.python), str(c.folder / "scripts" / "baseline.py"), "align",
                                     str(folder / "photos"), str(align), "--api", api],
                                    where, env, where / "align.log", counters)
@@ -445,7 +490,8 @@ def one_run(c: Checkout, dataset: str, folder: Path, seed: int, where: Path, api
                "--preset", "balanced", "--downsample", "1", "--eval", "1", "--eval-holdout-stride", "8",
                "--seed", str(seed), "--stbn-source", "white", "--stbn-seed", str(seed), "--no-viewer",
                "--run-report", "--save-ply"]
-    code, wall, watch = run_logged(command, train, env, where / "train.log", counters)
+    progress.say("training")
+    code, wall, watch = run_logged(command, train, env, where / "train.log", counters, progress)
     text = (where / "train.log").read_text(encoding="utf-8")
     found = re.search(r"^\[run-report\].*-> (.+)$", text, re.MULTILINE)
     if code or not found:
@@ -627,11 +673,13 @@ def run(a: argparse.Namespace) -> None:
     if a.repeat:
         plan += [(a.seeds[0], dataset, "after", True) for dataset in a.datasets]
     records = []
-    for seed, dataset, side, again in plan:
+    for number, (seed, dataset, side, again) in enumerate(plan, start=1):
         c = sides[side]
         where = out / dataset / f"{side}-seed{seed}{'-again' if again else ''}"
-        print(f"[run] {dataset}, seed {seed}, {side}{' (again)' if again else ''}", flush=True)
-        record = one_run(c, dataset, data[dataset], seed, where, a.api, counters, a.wait_minutes * 60)
+        label = f"[run {number}/{len(plan)}] {dataset} seed {seed} {side}{' again' if again else ''}"
+        print(label, flush=True)
+        record = one_run(c, dataset, data[dataset], seed, where, a.api, counters, a.wait_minutes * 60,
+                         Progress(label))
         record["repeat"] = again
         records.append(record)
         (out / "runs.json").write_text(json.dumps(records, indent=2), encoding="utf-8")
