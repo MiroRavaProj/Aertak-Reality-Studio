@@ -261,7 +261,6 @@ class RasterBackward(ComputePass):
             num_gaussians_counter=self._primitive.active_count.storage,
             camera=self._rasterizer.camera_buffer,
             features_rest=self._sh.features_rest.storage,
-            features_rest_grad=self._sh.features_rest_grad.storage,
             grad_color_r=grads["color_r"].storage,
             grad_color_g=grads["color_g"].storage,
             grad_color_b=grads["color_b"].storage,

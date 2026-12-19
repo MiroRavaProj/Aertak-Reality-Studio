@@ -264,7 +264,8 @@ class TrainingPipeline:
             sh=b.sh, cluster_visible=visible, capacity=capacity,
             width=self.width, height=self.height, regularization=self.regularization_config,
             view_size=self.view_size_config, tracking=b.densification,
-            last_rendered=b.densification.last_rendered, mean_noise=self.mean_noise)
+            last_rendered=b.densification.last_rendered, mean_noise=self.mean_noise,
+            camera=self.rasterizer)
         self.densify_stats = DensifyStatistics(
             commands, kernels, primitive=b.primitive, resources=b.densification,
             gradients=b.gradients, cluster_visible=visible, capacity=capacity,
@@ -462,7 +463,7 @@ class TrainingPipeline:
         if read_stats:
             # Debug: read the gradients before Adam consumes them, then step.
             self.runtime.wait_for_idle()
-            self.colour_grad_stats = (step + 1, colour_gradient_statistics(self, contextual.sh_degree))
+            self.colour_grad_stats = (step + 1, colour_gradient_statistics(self, contextual.sh_degree, camera.view_matrix))
             with self.commands.recording("train_step_adam"):
                 self._record_adam(lrs, contextual, slot, step)
 

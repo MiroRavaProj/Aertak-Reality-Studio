@@ -63,8 +63,11 @@ class AdamOptimizer(ComputePass):
                  view_size: ViewSizeConfig | None = None,
                  tracking: DensificationResources | None = None,
                  last_rendered: spy.Tensor | None = None,
-                 mean_noise: MeanNoiseConfig | None = None) -> None:
+                 mean_noise: MeanNoiseConfig | None = None,
+                 camera=None) -> None:
+        """``camera``: what holds this step's ``camera_buffer`` (the rasterizer); the SH rest step needs it."""
         super().__init__(commands, kernels)
+        self._camera = camera
         self._primitive = primitive
         self._adam = adam
         self._gradients = gradients
@@ -115,10 +118,11 @@ class AdamOptimizer(ComputePass):
         return {"peak_weight": self._cluster_visible.storage}
 
     def record(self, lrs: AdamLRs, sh_degree: int, opacity_reg: float = 0.0,
-               mean_noise: float = 0.0, peak_scale: float = 0.0) -> None:
+               mean_noise: float = 0.0, peak_scale: float = 0.0, gradient_degree: int | None = None) -> None:
         """``opacity_reg``: this step's lambda(t), applied to the splats the backward rendered this step.
         ``mean_noise``: this step's exploration-noise scale (``MeanNoiseConfig.scale_at``), on the same splats;
-        ``peak_scale``: the factor from stored to true peak weights for its peak gate, 0 when not tracked."""
+        ``peak_scale``: the factor from stored to true peak weights for its peak gate, 0 when not tracked.
+        ``gradient_degree``: the SH degree the forward rendered with, when a test steps a different width."""
         self.step_count += 1
         if not self._gates_opacity:
             opacity_reg = 0.0
@@ -135,6 +139,10 @@ class AdamOptimizer(ComputePass):
             count_buf=count.storage,
             dispatch_args=args.storage,
             max_splats=self._capacity)
+        # The SH rest step first: it reads the colour gradient adamStep resets and the mean it moves (#88).
+        if self._sh is not None:
+            self._record_rest(lrs, sh_degree, args, count, bc1, bc2,
+                              sh_degree if gradient_degree is None else gradient_degree)
         with self._marker_group("adam_main"):
             self._dispatch_indirect(self._k.adam, "adam", args,
                 gaussians=self._primitive.values.storage,
@@ -163,15 +171,23 @@ class AdamOptimizer(ComputePass):
                 },
                 pixels_per_step=self._pixels)
 
-        if self._sh is None:
-            return
+    def _record_rest(self, lrs: AdamLRs, sh_degree: int, args, count, bc1: float, bc2: float,
+                     gradient_degree: int) -> None:
+        if self._camera is None:
+            raise RuntimeError("the SH rest step needs this step's camera: build AdamOptimizer with camera=")
+        grads = self._gradients.params
         rest_floats = self._sh.rest_floats
         active_rest = min(sh_rest_coeffs(sh_degree) * 3, rest_floats) if sh_degree else 0
         with self._marker_group("adam_rest"):
             self._dispatch_indirect(self._k.adam_rest, "adam_rest", args,
                 features_rest=self._sh.features_rest.storage,
-                features_rest_grad=self._sh.features_rest_grad.storage,
                 adam_rest=self._sh.adam_rest.storage,
+                gaussians=self._primitive.values.storage,
+                camera=self._camera.camera_buffer,
+                grad_color_r=grads["color_r"].storage,
+                grad_color_g=grads["color_g"].storage,
+                grad_color_b=grads["color_b"].storage,
+                active_sh_degree=gradient_degree,
                 num_gaussians_counter=count.storage,
                 cluster_visible=self._cluster_visible.storage,
                 lr_rest=lrs.sh_rest,

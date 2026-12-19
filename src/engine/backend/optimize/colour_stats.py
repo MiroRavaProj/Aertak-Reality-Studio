@@ -16,7 +16,7 @@ import numpy as np
 import slangpy as spy
 
 from engine.backend.compute.fixed_point import fixed_point_format
-from engine.common.sh import sh_band_of_rest_float, sh_rest_coeffs, unpack_features_rest
+from engine.common.sh import sh_band_of_rest_float, sh_rest_basis, sh_rest_coeffs
 
 if TYPE_CHECKING:
     from engine.backend.compute.gpu import GpuRuntime
@@ -84,8 +84,9 @@ def _read_prefix(runtime: GpuRuntime, storage: spy.Buffer, nbytes: int) -> bytes
     return b"".join(parts)
 
 
-def colour_gradient_statistics(pipeline: TrainingPipeline, sh_degree: int) -> dict[str, Any]:
-    """The statistics of the gradients the coming Adam step will use. The GPU must be idle."""
+def colour_gradient_statistics(pipeline: TrainingPipeline, sh_degree: int, view_matrix: np.ndarray) -> dict[str, Any]:
+    """The statistics of the gradients the coming Adam step will use. The GPU must be idle. The rest gradient
+    is not stored (#88): it is the SH basis of this step's view direction times the colour gradient."""
     runtime = pipeline.runtime
     n = pipeline.primitives.count()
     inv_pixels = 1.0 / max(float(pipeline.width * pipeline.height), 1.0)
@@ -96,9 +97,10 @@ def colour_gradient_statistics(pipeline: TrainingPipeline, sh_degree: int) -> di
     for name in ("color_r", "color_g", "color_b"):
         raw = _read_prefix(runtime, pipeline.buffers.gradients.params[name].storage, n * itemsize)
         colour.append(np.frombuffer(raw, dtype=fmt.dtype).astype(np.float64) / fmt.scale * inv_pixels)
+    colour = np.stack(colour, axis=1) if n else np.zeros((0, 3))
     stats: dict[str, Any] = {
         "splats": n,
-        "colour_grad": magnitude_percentiles(np.stack(colour, axis=1) if n else np.zeros(0)),
+        "colour_grad": magnitude_percentiles(colour if n else np.zeros(0)),
         "colour_range": out_of_range_share(pipeline.primitives.read()["sh0"]),
         "rest_grad": {},
         "rest_value": {},
@@ -108,9 +110,11 @@ def colour_gradient_statistics(pipeline: TrainingPipeline, sh_degree: int) -> di
     if sh is None or sh_degree <= 0 or n == 0:
         return stats
     active = min(sh_rest_coeffs(sh_degree) * 3, sh.rest_floats)
-    grad = unpack_features_rest(
-        np.frombuffer(_read_prefix(runtime, sh.features_rest_grad.storage, n * sh.feat_uints * 4),
-                      dtype=np.uint32), n, sh.rest_floats) * inv_pixels
+    view = np.asarray(view_matrix, np.float64).reshape(4, 4)
+    centre = -view[:3, :3].T @ view[:3, 3]
+    towards = np.asarray(pipeline.primitives.read()["mean"], np.float64) - centre
+    basis = sh_rest_basis(towards / np.maximum(np.linalg.norm(towards, axis=1, keepdims=True), 1e-30), sh_degree)
+    grad = (basis[:, :, None] * (colour / SH_C0)[:, None, :]).reshape(n, -1)[:, :sh.rest_floats]
     values = pipeline.primitives.read_features_rest(n)
     for band, columns in band_columns(active).items():
         stats["rest_grad"][band] = magnitude_percentiles(grad[:, columns])

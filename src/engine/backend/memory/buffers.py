@@ -271,7 +271,6 @@ class SphericalHarmonicsResources:
     rest_floats: int
     feat_uints: int
     features_rest: spy.Tensor
-    features_rest_grad: spy.Tensor
     adam_rest: spy.Tensor
     moment_planes: int
 
@@ -596,7 +595,6 @@ def allocate(
             rest_floats=sh_rest_floats,
             feat_uints=feat_uints,
             features_rest=allocator.uint_buffer("sh.features_rest", max_splats * feat_uints),
-            features_rest_grad=allocator.uint_buffer("sh.features_rest_grad", max_splats * feat_uints),
             # fp32 (or bf16-pair) moments: fp16 underflows the tiny SH v = g^2.
             adam_rest=allocator.uint_buffer("sh.adam_rest", max_splats * moment_planes),
             moment_planes=moment_planes,
@@ -696,7 +694,6 @@ def allocate_viewer(
             rest_floats=sh_rest_floats,
             feat_uints=feat_uints,
             features_rest=allocator.uint_buffer("sh.features_rest", max_splats * feat_uints),
-            features_rest_grad=allocator.uint_buffer("sh.features_rest_grad", 1),
             adam_rest=allocator.uint_buffer("sh.adam_rest", 1),
             moment_planes=0,
         )

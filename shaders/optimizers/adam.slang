@@ -258,6 +258,7 @@ void adamStep(
 
 #include "primitives/gaussian/sh_layout.slang"
 #include "../common/half_pack.slang"
+#include "../primitives/gaussian/sh.slang"  // shRestBasis, cameraCenterWorld
 
 // Guards only a literal zero: SH-rest v is ~1e-12 (g ~ 1e-6), so a larger floor would crush the step.
 static const float SH_V_FLOOR = 1e-15;
@@ -267,8 +268,15 @@ static const float SH_V_FLOOR = 1e-15;
 void adamStepRest(
     uint3 dtid: SV_DispatchThreadID,
     RWStructuredBuffer<uint> features_rest,
-    StructuredBuffer<uint> features_rest_grad,
     RWStructuredBuffer<uint> adam_rest,
+    // The rest gradient is basis(dir) * dL/dc (#88): the pre-update mean, this step's camera and the colour
+    // gradient shBackward masked. Runs before adamStep, which moves the mean and resets grad_color.
+    StructuredBuffer<Gaussian3D> gaussians,
+    StructuredBuffer<CameraData> camera,
+    StructuredBuffer<fixed_t> grad_color_r,
+    StructuredBuffer<fixed_t> grad_color_g,
+    StructuredBuffer<fixed_t> grad_color_b,
+    uniform uint active_sh_degree,
     StructuredBuffer<uint> num_gaussians_counter,
     StructuredBuffer<uint> cluster_visible,
     uniform float lr_rest,
@@ -292,9 +300,14 @@ void adamStepRest(
     uint fu = halfFeatUints(active);     // only the active coeff uints
     uint pbase = idx * halfFeatUints(rest_floats);  // packed features stride
 
+    float3 cam = cameraCenterWorld(camera[0].view_matrix);
+    float basis[SH_REST_COEFFS];
+    shRestBasis(normalize(gaussians[idx].mean - cam), int(active_sh_degree), basis);
+    float3 dc = float3(fromFixed(grad_color_r[idx]), fromFixed(grad_color_g[idx]),
+                       fromFixed(grad_color_b[idx])) * (inv_pixels / SH_C0);
+
     for (uint u = 0u; u < fu; ++u)
     {
-        float2 g_pair = unpackHalf2x(features_rest_grad[pbase + u]);
         float2 p_pair = unpackHalf2x(features_rest[pbase + u]);
         float p_out[2] = { p_pair.x, p_pair.y };
         [unroll]
@@ -302,7 +315,8 @@ void adamStepRest(
         {
             uint s = u * 2u + lane;
             if (s >= active) break;
-            float g = ((lane == 0u) ? g_pair.x : g_pair.y) * inv_pixels;
+            uint ch = s % 3u;
+            float g = basis[s / 3u] * (ch == 0u ? dc.x : (ch == 1u ? dc.y : dc.z));
             if (isnan(g) || isinf(g)) continue;
             float2 mv = loadRestMoments(adam_rest, s, idx, max_splats);
             float m = mv.x;
