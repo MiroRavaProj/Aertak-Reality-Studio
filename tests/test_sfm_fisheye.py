@@ -335,14 +335,16 @@ def test_fisheye_photos_rendered_from_panoramas_align(gpu_device, tmp_path, monk
     """Fisheye photos of a TartanAir trajectory (exact poses) align with the fisheye lens: nearly every
     photo placed, near its true pose, and the lens found."""
     from engine.survey import colmap_io as io
-    truth = synth.render_set(tmp_path / "set", "tartanair", lens, count=24, scene="domestic/House-easy-P000")
+    truth = synth.render_set(tmp_path / "set", "tartanair", lens, every=2, count=24,
+                             scene="infrastructure/Sewerage-easy-P008", looks=("front",))
     lines, sparse = align_set(tmp_path / "set" / "images", tmp_path / "out", monkeypatch)
     model = io.read_model(sparse)
-    assert len(model.names) >= 0.9 * len(truth["photos"]), "\n".join(lines[-40:])
+    assert len(model.names) == len(truth["photos"]), "\n".join(lines[-40:])
     cameras = io.read_cameras(model.cameras_bin)
     assert all(c[1] == ref.MODELS[NAME].id for c in cameras)
     rotation, position, share = similarity_errors(truth, model)
     focal = cameras[0][4][0] / truth["params"][0] - 1
-    assert rotation < 0.5 and share < 0.01 and abs(focal) < 0.02, (rotation, position, share, focal, lines[-40:])
+    # 50 photos of each lens (scratch runs): 0.10 degrees, 0.3 % of the scene and 1 to 2 % of the focal length.
+    assert rotation < 0.3 and share < 0.01 and abs(focal) < 0.04, (rotation, position, share, focal, lines[-40:])
     record = json.loads((sparse / "fisheye.json").read_text(encoding="utf-8"))
     assert abs(record["cameras"]["1"]["theta_max"] - truth["theta_max"]) < math.radians(2)

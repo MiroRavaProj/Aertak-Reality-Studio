@@ -353,7 +353,7 @@ FOCAL_WARN, FOCAL_CHECK = 0.10, 0.20  # Changes from EXIF told in the log, and c
 HELD_ERROR = 1.1  # The held run is kept unless its error is more than so many times the free one's.
 FOCAL_STARTS = {"35mm": "from the EXIF 35 mm value", "focal plane": "from the EXIF focal plane resolution",
                 "exif": "from EXIF", "matches": "from the matches", "guess": "from a guess of 1.2 times the long side",
-                "fisheye": "from the fisheye's field of view (EXIF, else its circle or diagonal, then its matches)"}
+                "fisheye": "from the fisheye's field of view (EXIF, else its circle or diagonal)"}
 
 
 class Adjuster(Protocol):

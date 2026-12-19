@@ -168,11 +168,10 @@ r = f θ (1 + k1 θ² + k2 θ⁴ + k3 θ⁶ + k4 θ⁸)), valid past 90° up to 
 its angle from the axis is, not its depth: a 190° lens sees points slightly behind it.
 
 - **Start.** The focal length is EXIF's (an equidistant lens's focal length is its r / θ), else 180° across the
-  image circle when the corners are dark, else across the diagonal (f = r / (π / 2)), distortion nought. A camera
-  without EXIF then takes the focal length with which most matches of 16 of its pairs (nearest in name order)
-  are verified, from 50° to 120° at its circle or corner, in steps of 5° then 1°: a wrong one bends the
-  directions the more the further from the middle, and the matches there fail. The start stays unless at least
-  100 matches and a tenth more agree with another.
+  image circle when the corners are dark, else across the diagonal (f = r / (π / 2)), distortion nought. The
+  adjustment finds the lens: matches are verified with a fundamental matrix on the directions, which takes up a
+  wrong focal length, so the start need not be close (a search on the matches of a few pairs, tried, moved it by
+  noise only).
 - **Features** are found on five pinhole faces cut from the photo through the start's lens (the front and the
   four sides of a cube, 90° each with a margin, as sharp as the photo's middle), where SIFT sees ordinary
   perspective instead of a picture bent more toward its edge. What the lens does not show is filled smoothly so
@@ -189,6 +188,21 @@ its angle from the axis is, not its depth: a 190° lens sees points slightly beh
 - `cameras.bin` has the `OPENCV_FISHEYE` cameras; `fisheye.json` beside it gives, per camera, the widest angle
   from its axis that its photos show (`theta_max`, radians): where its circle or farthest corner is, or where the
   lens stops widening outward. Its image circle is in the database (`aertak_circles`).
+
+Measured on fisheye photos rendered from panoramas with known poses (`tests/fisheye_synth.py`), 50 photos each,
+from the matches alone (no EXIF, no GPS), after a similarity fit to the truth:
+
+| Set | Placed | Rotation (median) | Position (median, of the scene's size) | Focal length | Widest angle found |
+|---|---|---|---|---|---|
+| TartanAir Sewerage, 190° equidistant, 1200² | 50 | 0.097° | 0.26 % | +2.0 % | 94.6° (95.0°) |
+| TartanAir Sewerage, 150° Kannala–Brandt, 960×720 | 50 | 0.10° | 0.28 % | +1.1 % | 75.1° (75.0°) |
+| Big Sur (real panoramas; truth: their COLMAP model), 190° equidistant, 1200² | 50 | 0.077° | 1.3 % | +7.2 % | 96.0° (95.0°) |
+| TartanAir Sewerage, ordinary 100° lens, 960×720 (for comparison) | 50 | 0.14° | 0.69 % | +1.4 % | |
+
+The focal length and the distortion trade against each other: the image circle's radius they give is within
+4 to 5 px of the true one on the TartanAir sets, 12 px on Big Sur. Two fisheyes back to back on one panorama
+share only a thin rim: aligned as separate photos they join loosely (about 1.7° between the two halves), which a
+two-lens rig will fix.
 
 Not yet: fisheyes mixed with ordinary photos or panoramas in one set, and two-lens rigs.
 

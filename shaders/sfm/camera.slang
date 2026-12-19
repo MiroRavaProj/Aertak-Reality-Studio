@@ -347,26 +347,20 @@ Observation observe(StructuredBuffer<float> params, StructuredBuffer<float> pose
     ob.lever = mul(ob.rotation, x_hi);
     Lens lens = loadLens(params, image_camera[image], model);
     uint face = faces != 0u ? obs_face[o] : 0u;
-    if (model == OPENCV_FISHEYE)
+    // A fisheye sees past each face: its face only says which way the point must be in front (below).
+    uint turn = model == OPENCV_FISHEYE ? 0u : face;
+    if (turn != 0u)
+        p = mul(FACES[face], p);
+    ob.projection = project(lens, model, p);
+    if (turn != 0u)  // Back to the photo's frame: every derivative below starts from dp.
+        ob.projection.dp = mul(ob.projection.dp, FACES[face]);
+    if (model == OPENCV_FISHEYE && !(mul(FACES[face], p).z > MIN_DEPTH))
     {
-        // A fisheye sees past each face: its face only says which way the point must be in front.
-        ob.projection = project(lens, model, p);
-        if (!(mul(FACES[face], p).z > MIN_DEPTH))
-        {
-            ob.projection.valid = false;
-            ob.projection.dp = float2x3(0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
-            [ForceUnroll]
-            for (uint i = 0; i < MAX_PARAMS; i++)
-                ob.projection.dparams[i] = float2(0.0);
-        }
-    }
-    else
-    {
-        if (face != 0u)
-            p = mul(FACES[face], p);
-        ob.projection = project(lens, model, p);
-        if (face != 0u)  // Back to the photo's frame: every derivative below starts from dp.
-            ob.projection.dp = mul(ob.projection.dp, FACES[face]);
+        ob.projection.valid = false;
+        ob.projection.dp = float2x3(0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+        [ForceUnroll]
+        for (uint i = 0; i < MAX_PARAMS; i++)
+            ob.projection.dparams[i] = float2(0.0);
     }
     ob.valid = ob.projection.valid;
     ob.residual = ob.valid ? ob.projection.fm + (lens.c - obs_xy[o]) : float2(0.0);

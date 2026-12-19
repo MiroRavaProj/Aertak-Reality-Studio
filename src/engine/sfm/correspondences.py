@@ -22,7 +22,7 @@ from PIL import Image
 from engine.data.sky import at_points
 from engine.sfm import cube
 from engine.sfm import fisheye as fe
-from engine.sfm.database import MAX_IMAGE_ID, OPENCV, OPENCV_FISHEYE, Database, pair_id
+from engine.sfm.database import OPENCV, OPENCV_FISHEYE, Database, pair_id
 from engine.sfm.features import Features, Sift, SiftOptions
 from engine.sfm.gpu import Gpu
 from engine.sfm.matching import CPU, Matcher, MatchOptions, count_cpu
@@ -74,9 +74,6 @@ _UNIT_MM = {2: 25.4, 3: 10.0, 4: 1.0, 5: 0.001}  # FocalPlaneResolutionUnit: inc
 FOCAL_SOURCES = {"35mm": "from the 35 mm value", "focal plane": "from the focal length and focal plane resolution",
                  "guess": "guessed", "circle": "from its image circle, taken as 180 degrees across",
                  "diagonal": "from its diagonal, taken as 180 degrees across"}
-SEARCH_PAIRS = 16  # Of a fisheye camera without a focal length: those its focal length is chosen by.
-SEARCH_GAIN, SEARCH_MIN = 1.1, 100  # It moves from its start when so many times as many matches, at least so many, agree.
-SEARCH_ANGLES = np.radians(np.arange(50.0, 121.0, 5.0))  # Half its field of view across its reach.
 
 
 def exif_focal(path: Path, width: int, height: int) -> tuple[float, str]:
@@ -434,7 +431,7 @@ class Correspondences:
             todo = sorted({tuple(sorted((a, b), key=ids.get)) for a, b in pairs
                            if a in ids and b in ids and a != b and pair_id(ids[a], ids[b]) not in done},
                           key=lambda pair: (ids[pair[0]], ids[pair[1]]))
-            lenses = self._search_focals(db, todo, ids, scale_of)
+            lenses = self._lenses(db)
             matched = 0
             for part in self._blocks(todo, db, ids):
                 if self.stopped():
@@ -459,81 +456,12 @@ class Correspondences:
                 self.progress(matched, len(todo))
         return time.perf_counter() - started
 
-    def _search_focals(self, db: Database, todo: list[tuple[str, str]], ids: dict[str, int],
-                       scale_of: dict[int, float]) -> dict[int, np.ndarray]:
-        """Each fisheye camera's lens (parameters in stored pixels), by camera. A fisheye camera without
-        a focal length from EXIF and without a verified pair yet takes the one with which most matches
-        of SEARCH_PAIRS of its pairs are verified: matches are verified on directions, which a wrong
-        focal length bends the more the further from the middle they are. The pairs are those nearest in
-        name order, at most two of each photo (frames of a video, photos taken one after the other); the
-        start stays unless clearly more matches agree with another."""
-        rows = db.db.execute("select camera_id, width, height, params, prior_focal_length from cameras "
-                             "where model = ?", (OPENCV_FISHEYE,)).fetchall()
-        lenses = {c: np.frombuffer(blob, np.float64).copy() for c, _, _, blob, _ in rows}
-        if not lenses:
-            return lenses
-        camera_of = db.camera_of()
-        verified = set()
-        for (pid,) in db.db.execute("select pair_id from two_view_geometries"):
-            verified.update((pid // MAX_IMAGE_ID, pid % MAX_IMAGE_ID))
-        for camera, width, height, _, prior in rows:
-            mine = [p for p in todo if camera_of[p[0]] == camera and camera_of[p[1]] == camera]
-            if prior or not mine or any(ids[n] in verified for p in mine for n in p):
-                continue
-            lens = lenses[camera]
-            if camera not in self.circles:
-                known = db.circles().get(camera)
-                self.circles[camera] = fe.Circle(*known) if known else fe.circle_of(_gray(self.images / mine[0][0]))
-            reach = fe.reach(lens, width, height, self.circles[camera])
-            sample, used = [], {}
-            for a, b in sorted(mine, key=lambda p: (abs(ids[p[0]] - ids[p[1]]), ids[p[0]])):
-                if used.get(a, 0) < 2 and used.get(b, 0) < 2:
-                    sample.append((a, b))
-                    used[a], used[b] = used.get(a, 0) + 1, used.get(b, 0) + 1
-                if len(sample) == SEARCH_PAIRS:
-                    break
-            names = sorted({n for p in sample for n in p}, key=ids.get)
-            self._evict(set(names))
-            for n in names:
-                if n not in self.features:
-                    self._load(db, ids[n], n)
-            index = {n: k for k, n in enumerate(names)}
-            features = [self.features[n] for n in names]
-            sizes = np.array([self.sizes[n] for n in names], float).reshape(-1, 2)
-            pairs = np.array([(index[a], index[b]) for a, b in sample])
-            keys = np.array([pair_id(ids[a], ids[b]) for a, b in sample])
-            pixels = np.array([scale_of[camera]] * len(names))
-
-            def verified_with(angle: float) -> int:
-                p = lens.copy()
-                p[:2] = reach / angle
-                results = self.matcher.match(features, sizes, pairs, keys, None, pixels, [p] * len(names))
-                return sum(len(r.inliers) for r in results)
-
-            start = reach / lens[0]
-            first = verified_with(start)
-            counts = np.array([verified_with(a) for a in SEARCH_ANGLES])
-            best = int(np.argmax(counts))
-            fine = SEARCH_ANGLES[best] + np.radians(np.arange(-4.0, 5.0, 1.0))
-            fine = fine[(fine > 0.3) & (fine < np.pi)]
-            near = np.array([verified_with(a) for a in fine])
-            angle, most = float(fine[int(np.argmax(near))]), int(near.max())
-            if most <= counts[best]:
-                angle, most = float(SEARCH_ANGLES[best]), int(counts[best])
-            before = lens[0]
-            if most < max(SEARCH_MIN, SEARCH_GAIN * first):
-                self.log(f"fisheye camera {camera}: focal {before:,.0f} px kept ({first:,} matches of {len(sample)} "
-                         f"pairs verified with it, {most:,} at best with another)")
-                continue
-            lens[:2] = reach / angle
-            db.db.execute("update cameras set params = ? where camera_id = ?", (lens.tobytes(), camera))
-            db.commit()
-            for name in [n for n in self.lenses if camera_of.get(n) == camera]:
-                self.lenses[name] = lens.copy(), self.lenses[name][1]
-            self.log(f"fisheye camera {camera}: focal {before:,.0f} -> {lens[0]:,.0f} px, by the matches of "
-                     f"{len(sample)} pairs ({most:,} verified, {first:,} with the start; "
-                     f"{np.degrees(angle):.0f} degrees at {reach:,.0f} px from the middle)")
-        return lenses
+    def _lenses(self, db: Database) -> dict[int, np.ndarray]:
+        """Each fisheye camera's start lens (parameters in stored pixels), by camera: its matches are
+        verified on the directions it gives. Verification fits a fundamental matrix to those, which takes
+        up a wrong focal length near the middle: the adjustment finds the lens."""
+        return {c: np.frombuffer(blob, np.float64).copy() for c, blob in
+                db.db.execute("select camera_id, params from cameras where model = ?", (OPENCV_FISHEYE,))}
 
     def _blocks(self, todo: list[tuple[str, str]], db: Database, ids: dict[str, int]):
         """Runs of at most BLOCK pairs whose photos' descriptors fit in ``resident`` bytes."""
