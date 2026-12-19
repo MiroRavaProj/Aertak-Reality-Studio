@@ -33,7 +33,8 @@ uint scaledCeil(uint n, uint factor)
 }
 
 // Relocations first, then growth, within the churn limit E = ceil(c N) and the capacity. budget 0 grows by the
-// gradient threshold (every eligible splat over it); else towards min(capacity, ceil(g N)), within E.
+// gradient threshold: as many splats as are over it, the relocations counted first, so the count follows the
+// threshold's and the dead pay for the growth; else towards min(capacity, ceil(g N)), within E.
 [shader("compute")]
 [numthreads(1, 1, 1)]
 void recyclePlan(
@@ -58,7 +59,7 @@ void recyclePlan(
         want = min(target > live ? target - live : 0u, events - relocated);
     }
     else
-        want = plan[PLAN_OVER];
+        want = plan[PLAN_OVER] > relocated ? plan[PLAN_OVER] - relocated : 0u;
     uint room = max_splats > live ? max_splats - live : 0u;
     uint added = min(want, min(room, eligible - relocated));
     plan[PLAN_SOURCES] = relocated + added;

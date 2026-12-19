@@ -32,7 +32,7 @@ PLAN_RELOCATED = 1    # second halves that fill a dead slot
 PLAN_ADDED = 2        # second halves appended at the tail
 PLAN_DEAD = 3         # dead slots found
 PLAN_ELIGIBLE = 4     # live splats that may be drawn
-PLAN_OVER = 5         # eligible splats over the gradient threshold (the growth of "recycle")
+PLAN_OVER = 5         # eligible splats over the gradient threshold (the growth of "recycle", relocations included)
 PLAN_EVENTS = 6       # the churn limit E
 PLAN_WORDS = 8
 
@@ -111,7 +111,7 @@ def plan_tick(*, live: int, dead: int, eligible: int, over: int, capacity: int, 
         target = min(capacity, scaled_ceil(live, budget))
         want = min(max(target - live, 0), events - relocated)
     else:
-        want = over
+        want = max(over - relocated, 0)   # the relocations are the first of the threshold's growth
     added = min(want, max(capacity - live, 0), eligible - relocated)
     return RecyclePlan(sources=relocated + added, relocated=relocated, added=added, dead=dead,
                        eligible=eligible, over=over, events=events)

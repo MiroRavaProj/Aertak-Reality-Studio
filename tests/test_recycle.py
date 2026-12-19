@@ -76,9 +76,12 @@ def test_count_follows_the_budget() -> None:
 
 def test_plan_relocates_first_then_grows_within_limits() -> None:
     churn = rc.to_factor(0.1)                     # 410 / 4096: E = ceil(100.1) = 101 of 1,000
-    # The threshold's growth is not limited by the churn; relocation is.
+    # The threshold's growth is not limited by the churn; relocation is, and the relocations count as growth,
+    # so the count follows the threshold's.
     plan = rc.plan_tick(live=1000, dead=500, eligible=500, over=300, capacity=10_000, churn=churn, budget=0)
-    assert (plan.events, plan.relocated, plan.added, plan.sources) == (101, 101, 300, 401)
+    assert (plan.events, plan.relocated, plan.added, plan.sources) == (101, 101, 199, 300)
+    plan = rc.plan_tick(live=1000, dead=500, eligible=500, over=60, capacity=10_000, churn=churn, budget=0)
+    assert (plan.relocated, plan.added) == (101, 0)
     # Never more sources than eligible splats, never past the capacity.
     plan = rc.plan_tick(live=1000, dead=0, eligible=50, over=300, capacity=10_000, churn=churn, budget=0)
     assert plan.added == 50
