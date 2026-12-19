@@ -182,6 +182,30 @@ solve are not affected.
 The same pinhole camera as COLMAP's undistorter (largest view with no blank pixels), with a remap
 table per camera, run in threads; JPEG quality 98.
 
+## Appearance
+
+After undistortion, while the tiles are planned, each photo's exposure and white balance are solved for
+the whole survey (#78, `engine/survey/appearance.py`). One point has one colour, so in linear light the
+colours one point has in the photos that show it differ only by each photo's gain per channel and the
+lens's cos⁴ falloff. Up to 300 points per photo, spread over the picture and shown by at least three photos,
+are sampled (3 × 3 binomial, sRGB values between 0.06 and 0.93), and the gains are fitted by robust (Huber)
+least squares in stops. The mean over photos of 2^gain is 1 in every channel. The scene keeps no 2D
+observations, so the points a photo shows are found by projecting them, leaving out those more than 2%
+farther than the nearest point in their part of the picture. Photos with fewer than 50 samples take
+their EXIF exposure, scaled by the solved photos taken nearest in time, or no gain, and are flagged.
+
+The result is `appearance-prior.json` beside the scene's `sparse` folder, copied into every tile's scene, and
+one `[appearance]` line in the log with the median residual in stops. Above 0.25 stops the prior is marked
+as not usable. It needs no GPS. If it cannot be solved, the alignment still finishes, without the file.
+
+Solve times on a 32-thread CPU, photos read in up to 16 processes:
+
+| survey | photos | solve | median residual |
+|---|---|---|---|
+| Charlie | 88 | 0.6 s | 0.15 stops |
+| Frana (video) | 648 | 5.5 s | 0.16 stops |
+| Campogalliano (three cameras, dawn to noon) | 928 | 3.8 s | 0.21 stops |
+
 ## Results
 
 RTX 4090, through the Aertak service, photos from DJI drones.
