@@ -739,7 +739,8 @@ def main() -> None:
     c.add_argument("--after", required=True, help="folder of an Aertak checkout, or a git ref")
     c.add_argument("--out", type=Path, required=True, help=r"e.g. D:\Aertak Research\bench\runs\0.5.3")
     c.add_argument("--data", type=Path, default=BENCH / "data")
-    c.add_argument("--datasets", type=lambda s: s.split(","), default=list(DATASETS))
+    c.add_argument("--datasets", type=lambda s: [d for d in s.split(",") if d], default=list(DATASETS),
+                   help="comma-separated; empty (\"\") with --frana for Frana alone")
     c.add_argument("--seeds", type=lambda s: [int(x) for x in s.split(",")], default=[0, 1])
     c.add_argument("--api", default="vulkan", choices=("vulkan", "d3d12", "metal"))
     c.add_argument("--before-python", default="", help="default: the checkout's runtime, else this Python")
