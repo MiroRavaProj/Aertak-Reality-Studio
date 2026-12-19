@@ -2,6 +2,18 @@
 
 Each release's section here is the top of its release page on GitHub.
 
+## 0.5.9
+
+This version is for Windows. The Mac app stays at 0.5.2 for now.
+
+**Better**
+- Photos are taken from a video about twice as fast, and up to six times on a long 1080p video: only the photos kept are written, frames are judged on their brightness alone, and a video larger than 1080p is decoded by the graphics card where it can. Frana's 5-minute walk takes 11 s instead of 62 s. The photos are the same as before, byte for byte, with a fixed rate or a part of the video (#91, #92).
+- The import uses less memory: 1.2 GB instead of 2.3 GB on a 4K video.
+
+**New, off by default**
+- **Leave out blurred photos** in Studio, or `--video-blur PX`, leaves out a photo smeared by a fast turn or a bump and keeps the sharp one nearest to it. It is off because on a hand-held walk the blurred photos of a turn may be the ones that tie it to the rest (#87).
+- **Leave out repeated photos** in Studio, or `--video-repeat BITS`, gives one photo where the camera stands still, for a tripod or a drone that hovers. It is off because on a slow walk it left out photos that held the model together (#89).
+
 ## 0.5.8
 
 This version is for Windows. The Mac app stays at 0.5.2 for now.
