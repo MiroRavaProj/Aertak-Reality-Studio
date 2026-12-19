@@ -14,6 +14,7 @@ from engine.config.config import (
     OPACITY_CONTROLS,
     DeadSplatConfig,
     DensifyConfig,
+    IspConfig,
     LossConfig,
     RasterConfig,
     RegularizationConfig,
@@ -371,6 +372,18 @@ def build_parser() -> argparse.ArgumentParser:
                              "50th/90th/99th percentile of the colour gradients Adam sees, per SH band, "
                              "and the share of base colours outside [0, 1]. Costs a GPU wait each.")
     _shared(parser, "ppisp")
+    _shared(parser, "ppisp_colour")
+    _shared(parser, "ppisp_gauge")
+    parser.add_argument("--ppisp-response", action=argparse.BooleanOptionalAction, default=IspConfig.response,
+                        help="let the per-photo ISP fit a tone response per channel (on by default)")
+    parser.add_argument("--ppisp-chroma-lr", type=float, default=IspConfig.chroma_lr,
+                        help="learning rate of the 8 chroma parameters (with --ppisp-colour chroma)")
+    parser.add_argument("--ppisp-optimizer", choices=IspConfig.OPTIMIZERS, default=IspConfig.optimizer,
+                        help="optimizer of the per-photo ISP: Adam with per-view bias correction, or AdaGrad")
+    parser.add_argument("--appearance-start", choices=("auto", "exif", "off"), default="auto",
+                        help="where each photo's ISP begins: 'auto' = the survey-wide photometric solve "
+                             "(appearance-prior.json next to the scene) when there is one, else the camera's "
+                             "own exposure (EXIF); 'exif' = the camera's exposure only; 'off' = neutral")
     parser.add_argument("--sample-mode", type=str, default="sadgs", choices=["ours", "sadgs"],
                     help="per-iteration train-camera draw. 'ours': "
                          "np.random.default_rng(seed).integers over the name-sorted "

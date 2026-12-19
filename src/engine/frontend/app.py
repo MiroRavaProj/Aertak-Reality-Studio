@@ -443,6 +443,7 @@ class TrainingApplication:
         self._memory_summary = self._report_memory()
         self._training_runtime.artifacts.log_json.write(
             json.dumps({"event": "training_memory", **self._memory_summary}) + "\n")
+        self._write_appearance()
 
         viewer = self._training_runtime.viewer
         pipeline = self._training_runtime.pipeline
@@ -490,6 +491,21 @@ class TrainingApplication:
             # Metrics must finish (or be stopped) before the CLI waits for the window to close.
             viewer.hold_after_training(pipeline)
         return summary
+
+    def _write_appearance(self) -> None:
+        """appearance.json: each training photo's fitted ISP as it was used, kept after training (#75)."""
+        ppisp = self._pipeline.ppisp
+        if ppisp is None:
+            return
+        from engine.frontend.appearance import appearance_record, write_appearance
+        images = self._sceneContext.colmapScene.images
+        record = appearance_record(ppisp, [images[i].image_name for i in ppisp.views])
+        path = write_appearance(record, self.paths.root)
+        self._appearance_summary = record["summary"]
+        s = record["summary"]
+        print(f"[appearance] {len(record['photos'])} photos: exposure spread {s['exposure_std_stops']:.2f} stops "
+              f"({s['exposure_min_stops']:+.2f} to {s['exposure_max_stops']:+.2f}), gauge {record['gauge']}, "
+              f"colour {record['colour']} -> {path}", flush=True)
 
     def _report_memory(self) -> dict:
         """Print and return the run's sort-pair demand, owned GPU bytes and VRAM use."""
@@ -928,6 +944,15 @@ class TrainingApplication:
             )
             psnr = quality.get("psnr_srgb") or 0.0
             count = self._pipeline.primitives.count()
+            brightness = run_report_module.canonical_brightness(
+                self._pipeline, sceneContext.colmapScene, sceneContext.train_indices, self._targets.srgb,
+                checkpoint=self._training_runtime.viewer.checkpoint)
+            quality["canonical_brightness"] = brightness
+            quality["appearance"] = getattr(self, "_appearance_summary", None)
+            if "luminance_difference" in brightness:
+                print(f"[appearance] the canonical model against its training photos: luminance "
+                      f"{100 * brightness['luminance_difference']:+.2f}%, chromaticity "
+                      f"{brightness['chromaticity_distance']:.4f} apart", flush=True)
             if quality.get("detail_kept") is not None:
                 print(f"[quality] held-out PSNR {psnr:.2f} dB, SSIM {quality['ssim_srgb']:.4f}, "
                       f"detail kept {100 * quality['detail_kept']:.0f}%, GMSD {quality['gmsd']:.4f} "

@@ -14,9 +14,32 @@ from engine.backend.compute.gpu import CommandRecorder
 from engine.backend.compute.kernels import KernelLibrary
 from engine.backend.compute.passes import ComputePass
 from engine.backend.memory.buffers import PPISP_PARAMS, PpispResources
+from engine.config.config import IspConfig
 
 _START_STEP = 100
 _WARMUP_STEPS = 100
+# Steps between exact recomputations of the running means (float rounding of the sparse updates).
+_RECENTRE_EVERY = 256
+_WHITE_BALANCE_LR = 0.02
+_RESPONSE_LR = 0.002
+
+
+def gauge_code(config: IspConfig) -> int:
+    return 1 if config.gauge == "gain" else 0
+
+
+def colour_code(config: IspConfig) -> int:
+    return 1 if config.colour == "chroma" else 0
+
+
+def centred(params: np.ndarray, anchor: np.ndarray | None, gauge: str) -> np.ndarray:
+    """Per-view parameters (views, 12) as the ISP uses them: minus the views' mean (exposure in the gain
+    gauge: minus log2 of the mean gain), plus the anchor."""
+    p = np.asarray(params, np.float64)
+    out = p - p.mean(axis=0)
+    if gauge == "gain":
+        out[:, 0] = p[:, 0] - np.log2(np.mean(np.exp2(p[:, 0])))
+    return out + (0.0 if anchor is None else np.asarray(anchor, np.float64))
 
 
 class Ppisp(ComputePass):
@@ -26,24 +49,53 @@ class Ppisp(ComputePass):
         "forward": ("losses/ppisp.slang", "ppispForward"),
         "backward": ("losses/ppisp.slang", "ppispBackward"),
         "adam": ("losses/ppisp.slang", "ppispAdamStep"),
+        "recentre": ("losses/ppisp.slang", "ppispRecentre"),
     }
 
     def __init__(self, commands: CommandRecorder, kernels: KernelLibrary, *,
                  resources: PpispResources, width: int, height: int,
-                 views: Sequence[int]) -> None:
+                 views: Sequence[int], config: IspConfig | None = None) -> None:
         super().__init__(commands, kernels)
         self._r = resources
+        self.config = config or IspConfig()
+        self._gauge = gauge_code(self.config)
+        self._colour = colour_code(self.config)
         self._gradient_dtype = fixed_point_format(kernels.session).dtype
         self._slots = {index: slot for slot, index in enumerate(views)}
         self._visits = [0] * len(views)
         self._threads = [width, height, 1]
         self._frame_dim = spy.uint2(width, height)
         self._inv_pixels = 1.0 / (width * height)
+        self._start = np.zeros((len(views), PPISP_PARAMS), np.float32)
+        self._anchor = np.zeros(PPISP_PARAMS, np.float32)
+
+    @property
+    def views(self) -> list[int]:
+        """The training view of each slot."""
+        return list(self._slots)
+
+    def set_start(self, start: np.ndarray | None = None, anchor: np.ndarray | None = None) -> None:
+        """Where each view's parameters begin (views, 12), e.g. from the camera's exposure or a survey-wide
+        solve, and the anchor its centred values are moved to; then :meth:`reset`."""
+        n = len(self._slots)
+        self._start = (np.zeros((n, PPISP_PARAMS), np.float32) if start is None
+                       else np.asarray(start, np.float32).reshape(n, PPISP_PARAMS))
+        self._anchor = (np.zeros(PPISP_PARAMS, np.float32) if anchor is None
+                        else np.asarray(anchor, np.float32).reshape(PPISP_PARAMS))
+        self.reset()
+
+    def initial_params(self) -> np.ndarray:
+        """The parameter buffer's first contents: the starts, their running mean, the anchor."""
+        start = self._start.astype(np.float64)
+        mean = start.mean(axis=0) if len(start) else np.zeros(PPISP_PARAMS)
+        if self._gauge and len(start):
+            mean[0] = np.mean(np.exp2(start[:, 0]))
+        return np.concatenate([start, mean[None], self._anchor[None].astype(np.float64)]).astype(np.float32)
 
     def reset(self) -> None:
         r = self._r
-        for buffer, dtype in ((r.params, np.float32), (r.moments, np.float32),
-                              (r.gradients, self._gradient_dtype)):
+        r.params.storage.copy_from_numpy(self.initial_params().ravel())
+        for buffer, dtype in ((r.moments, np.float32), (r.gradients, self._gradient_dtype)):
             buffer.storage.copy_from_numpy(np.zeros(tuple(buffer.shape), dtype=dtype))
         self._visits = [0] * len(self._slots)
 
@@ -58,7 +110,8 @@ class Ppisp(ComputePass):
         self._dispatch(self._k.forward, "ppisp_forward",
             thread_count=self._threads,
             output_image=output, ppisp_image=r.image, params=r.params.storage,
-            frame_dim=self._frame_dim, view_slot=slot, num_views=len(self._slots))
+            frame_dim=self._frame_dim, view_slot=slot, num_views=len(self._slots),
+            gauge=self._gauge, colour_model=self._colour)
         return r.image
 
     def record_backward(self, output: spy.Texture, gradient: spy.Texture, slot: int) -> None:
@@ -67,10 +120,10 @@ class Ppisp(ComputePass):
             thread_count=self._threads,
             output_image=output, image_gradient=gradient, params=r.params.storage,
             gradients=r.gradients.storage, frame_dim=self._frame_dim,
-            view_slot=slot, num_views=len(self._slots))
+            view_slot=slot, num_views=len(self._slots), gauge=self._gauge, colour_model=self._colour)
 
     def record_step(self, slot: int, step: int, *, update: bool) -> None:
-        r = self._r
+        r, c = self._r, self.config
         visits = self._visits[slot] + 1
         # Delay the ISP until the splats have begun to fit geometry and opacity.
         warmup = min(1.0, (step - _START_STEP + 1) / _WARMUP_STEPS) if update else 0.0
@@ -78,8 +131,25 @@ class Ppisp(ComputePass):
             thread_count=[PPISP_PARAMS, 1, 1],
             params=r.params.storage, moments=r.moments.storage, gradients=r.gradients.storage,
             view_slot=slot, num_views=len(self._slots), inv_pixels=self._inv_pixels,
-            lr_scale=warmup, visit=visits)
+            lr_scale=warmup, visit=visits, gauge=self._gauge,
+            lr_chroma=c.chroma_lr if c.colour == "chroma" else _WHITE_BALANCE_LR,
+            lr_response=_RESPONSE_LR if c.response else 0.0,
+            adagrad=int(c.optimizer == "adagrad"), colour_model=self._colour)
+        if update and step % _RECENTRE_EVERY == 0:
+            self._dispatch(self._k.recentre, "ppisp_recentre", thread_count=[PPISP_PARAMS, 1, 1],
+                           params=r.params.storage, num_views=len(self._slots), gauge=self._gauge)
         if update:
             def commit() -> None:
                 self._visits[slot] = visits
             self.commands.after_submit(commit)
+
+    def read_params(self) -> np.ndarray:
+        """The raw parameter rows (views + 2, 12): views, running mean, anchor. Waits for the GPU."""
+        return self._r.params.storage.to_numpy().view(np.float32).reshape(-1, PPISP_PARAMS).copy()
+
+    def appearance(self) -> dict:
+        """Each training view's fitted parameters, centred as the ISP uses them, and its visit count."""
+        rows = self.read_params()
+        n = len(self._slots)
+        used = centred(rows[:n], rows[n + 1], self.config.gauge)
+        return {"params": used, "visits": list(self._visits), "views": self.views}

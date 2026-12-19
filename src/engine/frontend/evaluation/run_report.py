@@ -255,6 +255,45 @@ def evaluate_test_views(
     return per_view, summary
 
 
+_LUMA = np.array([0.2126, 0.7152, 0.0722])
+
+
+def canonical_brightness(pipeline: "TrainingPipeline", scene, view_indices: Sequence[int],
+                         targets_srgb: Sequence[np.ndarray], *, most: int = 24,
+                         checkpoint: Checkpoint = uninterrupted) -> dict:
+    """How the canonical model's brightness and colour compare with the photos' own (#75): mean linear
+    luminance and mean chromaticity of canonical renders of up to ``most`` training views, against the photos,
+    over pixels both cover (the model drawn, the photo neither sky nor ignored)."""
+    from engine.common.isp import decode_srgb
+
+    picked = [view_indices[i] for i in np.linspace(0, len(view_indices) - 1, min(most, len(view_indices)),
+                                                   dtype=int)] if len(view_indices) else []
+    render_sum, photo_sum = np.zeros(3), np.zeros(3)
+    pixels = 0
+    for cam_i in picked:
+        checkpoint()
+        pipeline.render(scene.images[cam_i].camera)
+        image = pipeline.read_output_image()
+        target = targets_srgb[cam_i]
+        keep = image[..., 3] > 0.5
+        if target.shape[-1] == 4:
+            keep &= target[..., 3] > 0.75
+        if not keep.any():
+            continue
+        render_sum += decode_srgb(np.clip(image[..., :3][keep], 0.0, 1.0).astype(np.float64)).sum(0)
+        photo_sum += decode_srgb(target[..., :3][keep].astype(np.float64)).sum(0)
+        pixels += int(keep.sum())
+    if not pixels or photo_sum @ _LUMA <= 0 or render_sum.sum() <= 0:
+        return {"views": len(picked), "pixels": pixels}
+    luminance = float((render_sum @ _LUMA) / (photo_sum @ _LUMA) - 1.0)
+    chroma_render, chroma_photo = render_sum[:2] / render_sum.sum(), photo_sum[:2] / photo_sum.sum()
+    return {"views": len(picked), "pixels": pixels,
+            # Render over photo, minus one: -0.06 is a model 6% darker than its photos in linear light.
+            "luminance_difference": luminance,
+            "chromaticity_difference": [float(v) for v in chroma_render - chroma_photo],
+            "chromaticity_distance": float(np.linalg.norm(chroma_render - chroma_photo))}
+
+
 CORRECTED_KEYS = ("psnr_cc", "ssim_cc", "gmsd_cc", "detail_kept_cc", "lpips_cc",
                   "psnr_isp", "ssim_isp", "gmsd_isp", "detail_kept_isp")
 

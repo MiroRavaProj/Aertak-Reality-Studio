@@ -36,7 +36,7 @@ ETA_ACCUM_COMPONENTS = ("n_high", "n_low", "max_x", "max_y", "max_z")
 
 # Full-resolution indoor training can exceed 15.5M splat/tile pairs in one view.
 DEFAULT_MAX_SORT_PAIRS = 16_776_960
-PPISP_PARAMS = 6
+PPISP_PARAMS = 12  # shaders/losses/ppisp.slang and engine/common/isp.py
 PPISP_GRADIENT_SHARDS = 64
 # A view distance no camera has set yet (common/view_size.slang).
 VIEW_DISTANCE_UNSEEN = 0xFFFFFFFF
@@ -511,7 +511,8 @@ def allocate(
     if ppisp_view_count:
         ppisp = PpispResources(
             image=allocator.tex(spy.Format.rgba32_float, "ppisp_image"),
-            params=allocator.typed_buffer("ppisp.params", "float", (ppisp_view_count + 1) * PPISP_PARAMS),
+            # One row per view, then the running mean and the anchor.
+            params=allocator.typed_buffer("ppisp.params", "float", (ppisp_view_count + 2) * PPISP_PARAMS),
             moments=allocator.typed_buffer("ppisp.moments", "float", ppisp_view_count * PPISP_PARAMS * 2),
             gradients=allocator.fixed_buffer("ppisp.gradients", PPISP_GRADIENT_SHARDS * PPISP_PARAMS),
         )

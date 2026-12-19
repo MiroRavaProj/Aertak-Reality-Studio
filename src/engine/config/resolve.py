@@ -13,6 +13,7 @@ from engine.config.config import (
     AppearanceConfig,
     DeadSplatConfig,
     DensifyConfig,
+    IspConfig,
     LossConfig,
     RasterConfig,
     RegularizationConfig,
@@ -68,6 +69,7 @@ class RunConfig:
     # Scale and rotation LR multipliers at the first and the last step.
     scale_rotation_lr_decay: tuple[float, float]
     ppisp: bool = False
+    isp: IspConfig = IspConfig()
     view_size: ViewSizeConfig = ViewSizeConfig()
     dead_splats: DeadSplatConfig = DeadSplatConfig()
 
@@ -127,9 +129,20 @@ class RunConfig:
                                    else args.position_lr_max_steps),
             scale_rotation_lr_decay=scale_rotation_lr_decay,
             ppisp=args.ppisp,
+            isp=_isp(args),
             view_size=_view_size(args),
             dead_splats=_dead_splats(args),
         )
+
+
+def _isp(args: argparse.Namespace) -> IspConfig:
+    """The per-photo ISP (#75); arguments a caller does not have read as the defaults."""
+    d = IspConfig()
+    return IspConfig(gauge=str(getattr(args, "ppisp_gauge", d.gauge)),
+                     colour=str(getattr(args, "ppisp_colour", d.colour)),
+                     response=bool(getattr(args, "ppisp_response", d.response)),
+                     chroma_lr=float(getattr(args, "ppisp_chroma_lr", d.chroma_lr)),
+                     optimizer=str(getattr(args, "ppisp_optimizer", d.optimizer)))
 
 
 def _view_size(args: argparse.Namespace) -> ViewSizeConfig:
