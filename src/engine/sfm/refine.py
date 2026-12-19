@@ -21,7 +21,8 @@ from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import connected_components
 
 from engine.sfm import bundle
-from engine.sfm.reference import bogus_cameras, model_info
+from engine.sfm.cube import ROTATIONS
+from engine.sfm.reference import bogus_cameras, is_fisheye, model_info
 from engine.sfm.survey import similarity
 from engine.sfm.tracks import Tracks
 
@@ -85,7 +86,7 @@ class Refinement:
         self.focal_prior = tuple(focal_prior)
         self.component = components(tracks.num_images, tracks.pair_images)
         self.known = np.zeros(len(self.state.params), bool)  # Cameras with nothing to refine: panoramas.
-        if tracks.face_of is not None:
+        if tracks.face_of is not None and not is_fisheye(self.state.model):  # A fisheye's faces share its lens.
             cubes = np.zeros(tracks.num_images, bool)
             cubes[tracks.view_image[tracks.view_face > 0]] = True
             self.known[self.state.image_camera[cubes]] = True
@@ -242,12 +243,16 @@ def refine(tracks: Tracks, focal: bool, principal: bool, extra: bool, options: O
 
 def squared_errors(tracks: Tracks, keypoints: np.ndarray, xyz: np.ndarray) -> np.ndarray:
     """COLMAP's squared reprojection errors in pixels (inf where the point is behind)."""
-    from engine.sfm.reference import project
+    from engine.sfm.reference import is_fisheye, project
     s = tracks.state
     images, views = tracks.image_of[keypoints], tracks.view_of[keypoints]
     rotations, translations = tracks.view_poses()
     camera = np.einsum("nij,nj->ni", rotations[views], xyz) + translations[views]
+    ahead = camera[:, 2] > np.finfo(np.float64).eps
+    if is_fisheye(s.model) and tracks.face_of is not None:  # Its views keep the photo's lens.
+        camera = np.einsum("nji,nj->ni", ROTATIONS[tracks.view_face[views]], camera)
     pixels, valid = project(s.model, s.params[s.image_camera[images]], camera)[:2]
+    valid &= ahead
     errors = ((pixels - tracks.xy[keypoints]) ** 2).sum(1)
     return np.where(valid, errors, np.inf)
 

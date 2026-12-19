@@ -9,6 +9,12 @@ SETTINGS = (
                   "photo at 1,600 pixels, features and matching in about half the time, for large surveys "
                   "and videos with plenty of texture. Balanced: 6,000 to 9,000 at 2,000 pixels. High: "
                   "8,192 at 2,400 pixels, for sets with little texture or overlap; slower."),
+    Setting("lens", "Lens", "ordinary", choices=("ordinary", "fisheye"), names=("Ordinary", "Fisheye"),
+            about="The lens the photos were taken through. Fisheye: a lens that sees 120 to 200 degrees "
+                  "across, its picture bent more the further from the middle, whole or as an image circle "
+                  "with dark corners; the photos are aligned as they are, the lens's own focal length and "
+                  "distortion found from them. 360 degree panoramas are recognized either way, but cannot "
+                  "be aligned together with fisheye photos yet."),
     Setting("image_size", "Training photo size", 1600, minimum=800, maximum=6000, advanced=True,
             about="Longest side, in pixels, of the photos the model trains on."),
     Setting("video_stride", "Use every Nth video frame", 2, minimum=1, maximum=50, advanced=True),
@@ -30,7 +36,7 @@ SETTINGS = (
                   "OpenCV's essential matrix with RANSAC, on the processor. From the rays: all pairs at "
                   "once on the graphics card, faster, but on video frames of flat ground more pairs "
                   "come out wrong."),
-    Setting("lens", "Lens in training", "remove", choices=("remove", "keep"), advanced=True,
+    Setting("training_lens", "Lens in training", "remove", choices=("remove", "keep"), advanced=True,
             names=("Remove it (undistort)", "Keep it"),
             about="Remove it: the photos are undistorted to a pinhole camera, cropped to the largest "
                   "rectangle without blank pixels. Keep it: each camera keeps the distortion the alignment "

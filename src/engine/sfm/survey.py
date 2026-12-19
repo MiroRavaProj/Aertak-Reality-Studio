@@ -5,7 +5,10 @@ surveys and the steps of one group, around any ``Adjuster`` (``engine.sfm.align`
 only numpy, scipy and OpenCV.
 
 A panorama is one photo: its keypoints are kept in pixels of their face (``faces``, see
-:mod:`engine.sfm.cube`), and its camera, known exactly, is never refined.
+:mod:`engine.sfm.cube`), and its camera, known exactly, is never refined. A fisheye (OPENCV_FISHEYE)
+keeps its keypoints in its own pixels and its lens is refined, but each keypoint also has the face of
+the cube its direction falls on: the triangulation sees each face as a view of its own, in front of
+which its points must lie, as a panorama's. Fisheyes are aligned with fisheyes only.
 
 Every pixel here is a pixel of the image the features were found in, whatever the size of the
 stored photos: keypoints, focal lengths, centres and sizes are divided by each camera's pixel scale
@@ -29,6 +32,17 @@ import numpy as np
 from PIL import Image
 
 from engine.sfm import cube
+from engine.sfm.reference import FISHEYE, MODELS
+
+FISHEYE_ID = MODELS[FISHEYE].id
+
+
+
+def is_fisheye(sv, photo: int) -> bool:
+    """Whether a photo of a survey (or of what stands in for one) was taken through a fisheye lens."""
+    fisheyes = getattr(sv, "fisheyes", None)
+    return fisheyes is not None and bool(fisheyes[sv.cameras[photo]])
+
 
 OBS_PER_PHOTO = 1100
 MIN_OBS_PER_PHOTO = 150
@@ -37,6 +51,7 @@ MIN_MATCHES = 15
 MIN_PHOTOS = 8
 FULL_LENS_PHOTOS = 20
 RATIONAL_TERMS = 9
+FISHEYE_TERMS = 8  # All of OPENCV_FISHEYE's: f, c, k1..k4.
 MAX_CENTRE_SHIFT = 0.1
 OVERLAP = 0.3
 
@@ -76,8 +91,8 @@ class Survey:
         db = sqlite3.connect(f"file:{Path(job['database']).as_posix()}?mode=ro", uri=True)
         rows = {name: (i, c) for i, name, c in db.execute("select image_id, name, camera_id from images")}
         at = {rows[name][0]: k for k, name in enumerate(self.names)}
-        cams = {c: (w, h, np.frombuffer(p), prior, model == cube.CUBE) for c, w, h, p, prior, model in
-                db.execute("select camera_id, width, height, params, prior_focal_length, model from cameras")}
+        cams = {c: (w, h, np.frombuffer(p), prior, model == cube.CUBE, model == FISHEYE_ID) for c, w, h, p, prior, model
+                in db.execute("select camera_id, width, height, params, prior_focal_length, model from cameras")}
         try:
             scales = dict(db.execute("select camera_id, pixel_scale from aertak_extraction"))
         except sqlite3.OperationalError:  # A database from before it was recorded: features found as stored.
@@ -88,6 +103,16 @@ class Survey:
         self.sizes = np.array([(cams[c][1], cams[c][0]) for c in cam_of])
         self.params = np.stack([cams[c][2] for c in ids])
         self.cubes = np.array([cams[c][4] for c in ids], bool)
+        self.fisheyes = np.array([cams[c][5] for c in ids], bool)
+        try:  # Of fisheyes that show one, in stored pixels.
+            circles = {c: (x, y, r) for c, x, y, r in db.execute("select camera_id, cx, cy, radius from aertak_circles")}
+        except sqlite3.OperationalError:
+            circles = {}
+        self.circles = [circles.get(c) for c in ids]
+        if self.fisheyes.any() and not self.fisheyes.all():
+            raise SystemExit("fisheye photos cannot be aligned together with ordinary photos or panoramas yet: "
+                             "align them apart")
+        self.model = FISHEYE if self.fisheyes.any() else "OPENCV"
         whole = self.cubes[self.cameras]
         self.sizes[whole] = self.sizes[whole] // (cube.ROWS, cube.COLUMNS)  # Of a face, not of the sheet.
         self.pixel = np.array([float(scales.get(c, 1.0)) for c in ids])
@@ -119,6 +144,8 @@ class Survey:
         self.faces: list[np.ndarray | None] = [None] * n
         for k in np.flatnonzero(whole):
             self.kp[k], self.faces[k] = cube.from_sheet(self.kp[k], int(self.sizes[k][0]))
+        for k in np.flatnonzero(self.fisheyes[self.cameras]):  # The faces of the start's lens: views to triangulate in.
+            self.faces[k] = cube.face_of(self.bearings(k))
         if not self.pairs:
             raise SystemExit("the photos share too few matches")
         self.pairs.sort(key=lambda p: p[:2])
@@ -129,7 +156,7 @@ class Survey:
         self.pairs = [(i, j, np.stack([new[i][m[:, 0]], new[j][m[:, 1]]], 1)) for i, j, m in self.pairs]
         self.kp = [k[u] for k, u in zip(self.kp, used)]
         self.faces = [None if f is None else f[u] for f, u in zip(self.faces, used)]
-        self.known = np.array([bool(cams[c][3]) and not cams[c][4] for c in ids])  # Focal lengths from EXIF.
+        self.known = np.array([bool(cams[c][3]) and not cams[c][4] for c in ids])  # Focal lengths from EXIF (or given).
         self.exif = self.params[:, 0].copy()
         self.found: dict[int, float] = {}  # Focal lengths found by focal.estimate.
         self.camera_ids = ids
@@ -141,7 +168,7 @@ class Survey:
         of each in stored pixels, None where the matches do not tell it (see focal.estimate)."""
         from engine.sfm.focal import estimate
         out = []
-        for c in np.flatnonzero(~known):
+        for c in np.flatnonzero(~known & ~self.fisheyes):  # A fisheye's comes from its field of view.
             photos = self.cameras == c
             f, how = estimate(self.kp, self.pairs, photos, self.params[c, 2:4], float(max(self.sizes[photos][0])))
             out.append((float(self.params[c, 0] * self.pixel[c]), None if f is None else f * self.pixel[c], how))
@@ -181,7 +208,10 @@ class Survey:
 
     def bearings(self, photo: int) -> np.ndarray:
         """Directions (n, 3) of a photo's keypoints in its own frame, of no particular length."""
-        from engine.sfm.reference import full_params
+        from engine.sfm.reference import fisheye_rays, full_params
+        if is_fisheye(self, photo):
+            params = np.repeat(self.params[self.cameras[photo]][None, :8], len(self.kp[photo]), 0)
+            return fisheye_rays(params, self.kp[photo])[0]
         f, c, _ = full_params("OPENCV", self.params[self.cameras[photo]][None, :8])
         ahead = np.column_stack([(self.kp[photo] - c[0]) / f[0], np.ones(len(self.kp[photo]))])
         face = self.faces[photo]
@@ -242,7 +272,7 @@ class Survey:
         poses[:, :3, :3] = np.transpose(rot, (0, 2, 1))
         poses[:, :3, 3] = pos
         self.kept = np.concatenate([np.flatnonzero(k) + self.offset[i] for i, k in zip(photos, keep)])
-        return dict(names=tuple(self.names[i] for i in photos), sizes=self.sizes[photos],
+        return dict(names=tuple(self.names[i] for i in photos), sizes=self.sizes[photos], model=self.model,
                     groups=cameras, params=params, poses=poses,
                     keypoints=[self.kp[i][k] for i, k in zip(photos, keep)], verified=verified,
                     faces=[None if self.faces[i] is None else self.faces[i][k] for i, k in zip(photos, keep)])
@@ -303,7 +333,7 @@ def colours(sv: Survey, keypoints: np.ndarray, root: Path) -> np.ndarray:
         h, w = img.shape[:2]
         across, down = xy[at].T
         wide, high = sv.sizes[i][1], sv.sizes[i][0]
-        if sv.faces[i] is not None:  # Back onto the sheet.
+        if sv.cubes[sv.cameras[i]]:  # Back onto the sheet.
             face = sv.faces[i][keypoints[at] - sv.offset[i]]
             across, down = across + face % cube.COLUMNS * wide, down + face // cube.COLUMNS * high
             wide, high = wide * cube.COLUMNS, high * cube.ROWS
@@ -322,7 +352,8 @@ HELD_SIGMA = 1e-3  # A focal held at its EXIF value.
 FOCAL_WARN, FOCAL_CHECK = 0.10, 0.20  # Changes from EXIF told in the log, and checked by holding it.
 HELD_ERROR = 1.1  # The held run is kept unless its error is more than so many times the free one's.
 FOCAL_STARTS = {"35mm": "from the EXIF 35 mm value", "focal plane": "from the EXIF focal plane resolution",
-                "exif": "from EXIF", "matches": "from the matches", "guess": "from a guess of 1.2 times the long side"}
+                "exif": "from EXIF", "matches": "from the matches", "guess": "from a guess of 1.2 times the long side",
+                "fisheye": "from the fisheye's field of view (EXIF, else its circle or diagonal)"}
 
 
 class Adjuster(Protocol):
@@ -433,6 +464,15 @@ def run_group(sv: Survey, photos: np.ndarray, gpu: Adjuster, job: dict,
     say(f"{len(xyz):,} points from {obs:,} observations, {err:.2f} px, {time.time() - t:.0f} s")
     sizes = np.array([sv.stored_sizes[np.flatnonzero(sv.cameras == c)[0]][::-1] for c in which])
     report = focal_report(sv, full, which, Path(job["images"]))
+    stored = sv.stored(full[which], which)
+    seen = np.full(len(which), np.nan)  # How far from its axis each fisheye camera sees, in radians.
+    for k, c in enumerate(which):
+        if sv.fisheyes[c]:
+            from engine.sfm.fisheye import Circle, theta_max
+            circle = sv.circles[c]
+            seen[k] = theta_max(stored[k], *sizes[k], None if circle is None else Circle(*circle))
+            say(f"lens of {sv.camera_name(int(c))}: k {', '.join(f'{v:+.4f}' for v in stored[k, 4:8])}, "
+                f"sees up to {np.degrees(seen[k]):.1f} degrees from its axis")
     for entry in report:
         change = f" ({entry['change']:+.1%} from EXIF)" if entry["change"] is not None else ""
         say(f"focal length of {entry['camera']}: {entry['found']:,.1f} px{change}, started "
@@ -440,7 +480,8 @@ def run_group(sv: Survey, photos: np.ndarray, gpu: Adjuster, job: dict,
         if entry["change"] is not None and abs(entry["change"]) > FOCAL_WARN:
             say(f"warning: the focal length of {entry['camera']} moved {entry['change']:+.0%} from its EXIF value")
     return dict(names=np.array([sv.names[i] for i in photos]), rotations=rot[photos], centres=pos[photos],
-                camera=cams, params=sv.stored(full[which], which), cubes=sv.cubes[which], sizes=sizes, points=xyz,
+                camera=cams, params=stored, cubes=sv.cubes[which], fisheyes=sv.fisheyes[which],
+                theta_max=seen, sizes=sizes, points=xyz,
                 colours=rgb, error=err, focal=report,
                 adjusted=dict(photos=photos, rot=rot, pos=pos, params=full, used=used, at=at))
 
@@ -460,7 +501,7 @@ def focal_report(sv: Survey, params: np.ndarray, which: np.ndarray, images: Path
             continue
         scale, found = float(sv.pixel[c]), float(params[c, 0])
         exif = float(sv.exif[c]) * scale if sv.known[c] else None
-        source = "matches" if int(c) in sv.found else "guess"
+        source = "matches" if int(c) in sv.found else "fisheye" if sv.fisheyes[c] else "guess"
         if exif is not None:
             w, h = sv.stored_sizes[np.flatnonzero(sv.cameras == c)[0]][::-1]
             first = sv.names[np.flatnonzero(sv.cameras == c)[0]]

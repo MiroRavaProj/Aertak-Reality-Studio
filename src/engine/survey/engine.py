@@ -82,6 +82,10 @@ class SurveyOptions:
     pair_poses: str = "opencv"  # photos without GPS: their pairs' poses by "opencv" on the processor, or from "rays" on the GPU (#86)
     pairs_by: str = "content"  # photos without GPS: "content" (#79), or "look-alike" (the window and VLAD before it)
     keep_lens: bool = False  # cameras keep their lens and training draws through it, instead of undistorting (#54)
+    lens: str = "ordinary"  # LENSES: "fisheye" for photos taken through a fisheye lens, OPENCV_FISHEYE cameras (#55)
+
+
+LENSES = ("ordinary", "fisheye")
 
 
 class SurveyEngine(threading.Thread):
@@ -95,6 +99,8 @@ class SurveyEngine(threading.Thread):
         self.work = self.out / "_survey"
         keep = Path(options.cache) if options.cache else self.work
         keep.mkdir(parents=True, exist_ok=True)
+        if options.lens not in LENSES:
+            raise ValueError(f"no lens {options.lens!r}: one of {', '.join(LENSES)}")
         if options.align_quality not in QUALITY:
             raise ValueError(f"no alignment quality {options.align_quality!r}: one of {', '.join(QUALITY)}")
         self.quality = QUALITY[options.align_quality]
@@ -105,7 +111,8 @@ class SurveyEngine(threading.Thread):
         self.scene = self.work / "scene"
         quality = "" if options.align_quality == DEFAULT_QUALITY else f"-{options.align_quality}"
         self.database = keep / ("database" + quality + ("-sky" if options.sky else "")
-                                + (f"-below{options.hide_below:g}" if options.hide_below > 0 else "") + ".db")
+                                + (f"-below{options.hide_below:g}" if options.hide_below > 0 else "")
+                                + ("-fisheye" if options.lens == "fisheye" else "") + ".db")
         self.adjuster = K.Aligner(self.work, self.images, self.database, self.log,
                                    options.chunk_photos, options.memory_gb, options.backend,
                                    options.cg_precision)
@@ -216,7 +223,8 @@ class SurveyEngine(threading.Thread):
         found = Correspondences(gpu, self.database, self.images, progress=self._counted,
                                 stopped=self._cancel.is_set, sky=sky,
                                 panoramas={n for n in names if self.photos.photos[n].panorama},
-                                hide_below=self.opts.hide_below, quality=self.quality, log=self.log)
+                                hide_below=self.opts.hide_below, quality=self.quality, log=self.log,
+                                fisheyes=self._fisheyes(names))
         self.log(f"features: {self.quality.describe()} ({self.opts.align_quality})")
         self.log({"dp4a": "nearest neighbours on the GPU (DP4A)",
                   "bytes": "nearest neighbours on the GPU (bytes by hand: faster than DP4A here)",
@@ -360,6 +368,21 @@ class SurveyEngine(threading.Thread):
                      + f"{len(more):,} more pairs between them")
             self.pair_count += len(more)
             found.match(sorted(more))
+
+    def _fisheyes(self, names: list[str]) -> set[str]:
+        """The photos taken through a fisheye lens: all but the panoramas with the fisheye lens. With the
+        ordinary lens, a hint when the first photos' EXIF names a fisheye lens."""
+        photos = self.photos.photos
+        if self.opts.lens == "fisheye":
+            fisheyes = {n for n in names if not photos[n].panorama}
+            self.log(f"{len(fisheyes):,} photos taken through a fisheye lens")
+            return fisheyes
+        from engine.sfm.fisheye import says_fisheye
+        named = [n for n in names[:20] if not photos[n].panorama and says_fisheye(photos[n].path)]
+        if named:
+            self.log(f"{len(named)} of the first photos name a fisheye lens ({named[0]}): if they were taken "
+                     "through one, align them with the fisheye lens")
+        return set()
 
     def _unlocated(self, names: list[str]) -> set[str]:
         """Those of ``names`` whose GPS is not known or, in a frame of their own, not used."""

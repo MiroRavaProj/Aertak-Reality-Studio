@@ -18,6 +18,7 @@ from engine.backend.compute.memory import free_bytes
 from engine.sfm import survey as S
 from engine.sfm.bundle import MAX_DENSE
 from engine.sfm.gpu import Gpu
+from engine.sfm.reference import FISHEYE
 from engine.sfm.refine import Options, bogus_images, configure, refine, squared_errors
 from engine.sfm.state import SceneState
 from engine.sfm.tracks import Tracks
@@ -71,7 +72,9 @@ class SlangAdjuster:
         if self.stopped():
             raise S.Stopped("stopped")
         params = np.asarray(scene["params"], np.float64)
-        model = {8: "OPENCV", 12: "FULL_OPENCV"}[params.shape[1]]
+        model = scene.get("model", "OPENCV")
+        if model != FISHEYE:
+            model = {8: "OPENCV", 12: "FULL_OPENCV"}[params.shape[1]]
         poses = np.asarray(scene["poses"], np.float64)
         rotations = np.transpose(poses[:, :3, :3], (0, 2, 1))
         translations = -np.einsum("nij,nj->ni", rotations, poses[:, :3, 3])
@@ -117,11 +120,14 @@ class SlangAdjuster:
             size = 6 * len(photos) + k.size
             iterative = self.solver == "iterative" or size > min(self.direct_max, MAX_DENSE)
             self.solved_by = "conjugate gradients" if iterative else "dense Cholesky"
-            if centre and lens and k.shape[1] == 8:
+            fisheye = sv.model == FISHEYE
+            if centre and lens and k.shape[1] == 8 and not fisheye:
                 k = np.hstack([k, np.zeros((len(k), 4))])
             tracks = self.build(sv.scene(photos, chosen, r, p, k, cams), opts)
             lens = lens and not sv.cubes[used].all()  # Panoramas have no lens to refine.
-            if not refine(tracks, lens, lens and centre, lens, self._options(opts), S.RATIONAL_TERMS,
+            # A fisheye's k3 and k4, as FULL_OPENCV's further terms, only with enough photos to tell them.
+            limit = (S.FISHEYE_TERMS if centre else S.FISHEYE_TERMS - 2) if fisheye else S.RATIONAL_TERMS
+            if not refine(tracks, lens, lens and centre, lens, self._options(opts), limit,
                           focal_prior if lens else ()):
                 raise RuntimeError("no points left after the adjustment")
             s = tracks.state
