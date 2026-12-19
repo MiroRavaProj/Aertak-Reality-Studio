@@ -621,7 +621,10 @@ class TrainingApplication:
         regularization = getattr(self._config, "regularization", None)
         tracking = tracking_buffers(getattr(self._config, "dead_splats", None),
                                     regularization.opacity_weight if regularization is not None else 0.0,
-                                    getattr(self._config, "view_size", None))
+                                    getattr(self._config, "view_size", None),
+                                    getattr(self._config, "mean_noise", None))
+        # The split chain keeps the 3D gradients in buffers; the fused step (#94) does not.
+        tracking["geometry_gradients"] = not getattr(self._config, "fused_step", False)
 
         def cost(capacity: int) -> int:
             shape = {"max_splats": capacity, "width": scene.width,
@@ -820,6 +823,10 @@ class TrainingApplication:
             queue_limiter=queue_limiter,
             dead_splats=config.dead_splats,
             epoch_steps=len(scene.train_indices),
+            recycle=config.recycle,
+            densify_ticks=TrainingSchedule(config.schedule).densify_ticks() if config.recycle.recycles else (),
+            initial_count=scene.initial_gaussian_count,
+            optimization_steps=config.schedule.optimization_steps,
         )
 
         self.runtime = TrainingRuntime(
@@ -1072,6 +1079,7 @@ class TrainingLoop:
         self.densify_mode = config.densify_mode
         self.densify_config = config.densify
         self.dead_splats = config.dead_splats
+        self.mean_noise = config.mean_noise
         self.regularization = config.regularization
         self.ppisp_enabled = config.ppisp
         self.target_textures = target_textures
@@ -1254,6 +1262,8 @@ class TrainingLoop:
                 contextual_stbn=self._stbn_variables(camera_index),
                 ppisp_view_index=camera_index if self.ppisp_enabled else None,
                 opacity_reg=self._opacity_reg(self.training_step),
+                mean_noise=self.mean_noise.scale_at(self.training_step, self.learning_rates.mean_ratio(
+                    learning_rates, short=self.args.lr_recipe == LearningRateRecipe.SHORT)),
             ),
         )
 
@@ -1388,8 +1398,10 @@ class TrainingLoop:
                 and self.args.densify_from < training_step <= self.args.densify_to)
 
     def _tracks_peak(self, training_step: int) -> bool:
-        """The dead-splat test's peak (#68) is read on densify ticks only: tracked in their window."""
-        return self.dead_splats.tracks_peak and self._in_densify_window(training_step)
+        """The dead-splat test's peak (#68) is read on densify ticks only: tracked in their window. The
+        exploration noise's peak gate (#72) reads it on every step it moves splats."""
+        return ((self.dead_splats.tracks_peak and self._in_densify_window(training_step))
+                or (self.mean_noise.peak_gate and self.mean_noise.active(training_step)))
 
     def _tracks_rendered(self, training_step: int) -> bool:
         return self.dead_splats.enabled and self._in_densify_window(training_step)

@@ -44,6 +44,7 @@ MIN_PARALLAX = np.radians(1.0)  # widest angle between a point's rays for it to 
 MIN_JOIN = 6  # pairs between two parts that must agree to join them,
 JOIN_SHARE = 0.2  # and their share of all the pairs between them: fewer agree by chance
 JOIN_DEGREES = 3.0  # how far a joining pair's direction may be off
+SEAM_SHARE = 0.5  # a joined part's pairs across the seam must fit at least this share as often as those inside (#86)
 TRIANGLE_DEGREES = 5.0  # three pairs' rotations must close within this around a triangle,
 TRIANGLE_SHARE = 0.5  # in at least this share of the triangles a pair is in, or it is dropped (#86)
 ROTATION_ONLY = np.radians(1.0)  # median angle between a pair's rays, turned, under which it only turns
@@ -62,10 +63,18 @@ class Edge:
     rotation_only: bool = False  # taken from one place: its direction is noise (#86)
 
 
+def _ray_parallax(a: np.ndarray, b: np.ndarray, R: np.ndarray) -> float:
+    """:func:`parallax` of unit directions."""
+    if not len(a):
+        return float("inf")
+    return float(np.median(np.arccos(np.clip(np.einsum("na,na->n", a @ R.T, b), -1, 1))))
+
+
 def _poses_from_rays(sv, pairs: list, gpu, say: Callable[[str], None]) -> list[Edge]:
-    """The poses of pairs with a panorama (:mod:`engine.sfm.rays`), all at once on the GPU; on the
-    processor's cores without one, or when it cannot."""
+    """The poses of pairs from the directions of their matches (:mod:`engine.sfm.rays`), all at once on
+    the GPU; on the processor's cores without one, or when it cannot."""
     scale = sv.params[sv.cameras, 0]
+    whole = np.array([f is not None for f in sv.faces], bool)
     rays = {}
     for k in {k for i, j, _ in pairs for k in (i, j)}:
         d = sv.bearings(int(k))
@@ -75,21 +84,35 @@ def _poses_from_rays(sv, pairs: list, gpu, say: Callable[[str], None]) -> list[E
         try:
             found = PairPoses(gpu.commands, gpu.kernels).find(rays, pairs, scale, EPIPOLAR_PX)
         except RuntimeError as error:
-            say(f"the graphics card could not place the pairs of panoramas ({error}): using the processor")
+            say(f"the graphics card could not find the pairs' poses ({error}): using the processor")
     if found is None:
         found = poses_on_the_processor([(rays[i][m[:, 0]], rays[j][m[:, 1]], EPIPOLAR_PX, (scale[i], scale[j]))
                                         for i, j, m in pairs])
-    return [Edge(i, j, *pose[:2], int(pose[2].sum()), m[pose[2]]) for (i, j, m), pose in zip(pairs, found)
-            if pose[2].sum() >= MIN_INLIERS]
+    edges = []
+    for (i, j, m), (R, t, fit) in zip(pairs, found):
+        if fit.sum() < MIN_INLIERS:
+            continue
+        only = (not (whole[i] or whole[j])
+                and _ray_parallax(rays[i][m[fit, 0]], rays[j][m[fit, 1]], R) < ROTATION_ONLY)
+        edges.append(Edge(i, j, R, t, int(fit.sum()), m[fit], only))
+    return edges
 
 
 def relative_poses(sv, photos: np.ndarray, stopped: Callable[[], bool] = lambda: False, gpu=None,
-                   say: Callable[[str], None] = print) -> list[Edge]:
-    """The essential matrix of each verified pair (five points, RANSAC) and its pose; with a
-    panorama, from rays (:func:`_poses_from_rays`)."""
+                   say: Callable[[str], None] = print, route: str | None = None) -> list[Edge]:
+    """The pose of each verified pair. ``route`` "opencv" (the default): the essential matrix (five
+    points, RANSAC) on the processor's threads, pairs with a panorama from rays; "rays": all of them
+    from the directions of their matches (:func:`_poses_from_rays`), on the GPU when there is one (#86).
+    The rays are several times faster on the GPU and as close on most sets, but on video frames of
+    flat ground some pairs fall into a wrong pose that RANSAC avoids: OpenCV stays the default."""
     member = np.zeros(len(sv.names), bool)
     member[photos] = True
     pairs = [(i, j, m) for i, j, m in sv.pairs if member[i] and member[j] and len(m) >= MIN_INLIERS]
+    if route == "rays":
+        edges = _poses_from_rays(sv, pairs, gpu, say) if pairs else []
+        if stopped():
+            raise RuntimeError("stopped")
+        return edges
     whole = np.array([f is not None for f in sv.faces], bool)
     around = [p for p in pairs if whole[p[0]] or whole[p[1]]]
     pairs = [p for p in pairs if not (whole[p[0]] or whole[p[1]])]
@@ -602,17 +625,49 @@ def join(main: dict[int, np.ndarray], part: dict[int, np.ndarray], R: np.ndarray
     return float(x[0]), turn, x[1:]
 
 
+def _fitting(edges: list[Edge], pos: dict[int, np.ndarray], R: np.ndarray) -> np.ndarray:
+    """Which of ``edges`` (both photos at ``pos``, R their rotations) the poses fit: the rotation within
+    MAX_ROTATION_ERROR, and for a pair taken from two places the direction within JOIN_DEGREES."""
+    if not edges:
+        return np.zeros(0, bool)
+    i, j = np.array([e.i for e in edges]), np.array([e.j for e in edges])
+    turn = _log(np.einsum("nab,ncb,ndc->nad", R[j], R[i], np.stack([e.rotation for e in edges])))
+    ok = np.degrees(np.linalg.norm(turn, axis=1)) <= MAX_ROTATION_ERROR
+    d = np.einsum("nab,nb->na", R[j], np.array([pos[a] for a in i]) - np.array([pos[b] for b in j]))
+    d /= np.maximum(np.linalg.norm(d, axis=1, keepdims=True), 1e-300)
+    toward = np.einsum("na,na->n", d, np.stack([e.direction for e in edges])) >= np.cos(np.radians(JOIN_DEGREES))
+    return ok & (toward | np.array([e.rotation_only for e in edges]))
+
+
+def seam_shares(main: dict[int, np.ndarray], part: dict[int, np.ndarray], R: np.ndarray, edges: list[Edge],
+                fit: tuple[float, np.ndarray, np.ndarray]) -> tuple[float, float, int]:
+    """(seam, inner, pairs across): with ``part`` joined into ``main`` by ``fit`` (see :func:`join`), the
+    share of the pairs across the seam that the joined poses fit, the share of the pairs inside the two
+    that fit, and how many cross the seam (#86). A right join fits its seam about as well as its parts."""
+    scale, turn, shift = fit
+    pos = dict(main)
+    turned = R.copy()
+    for p, c in part.items():
+        pos[p] = scale * turn @ c + shift
+        turned[p] = R[p] @ turn.T
+    across = [e for e in edges if (e.i in main and e.j in part) or (e.i in part and e.j in main)]
+    inner = [e for e in edges if (e.i in main and e.j in main) or (e.i in part and e.j in part)]
+    seam, within = _fitting(across, pos, turned), _fitting(inner, pos, turned)
+    return (float(seam.mean()) if len(seam) else 0.0, float(within.mean()) if len(within) else 0.0, len(across))
+
+
 def place_all(sv, group: np.ndarray, R: np.ndarray, edges: list[Edge], kept: np.ndarray,
-              seed: int = 0) -> tuple[np.ndarray, np.ndarray, np.ndarray, str]:
+              seed: int = 0, seam: bool = True) -> tuple[np.ndarray, np.ndarray, np.ndarray, str]:
     """(photos, rotations, centres, what was done) of the photos of ``group`` the tracks place: a consistent
     core and the photos placed from its points; then the same for the photos left, each such
     part joined to the first through the pairs between them (also those rotation averaging set
     aside: it averages over all, so a weakly linked part's pairs disagree with it), and a last
-    round of placing from all of them."""
+    round of placing from all of them. With ``seam``, a part is joined only if the pairs across the
+    seam fit the joined poses at least SEAM_SHARE as often as the pairs inside the parts (#86)."""
     tracks = pose_tracks(sv, edges, kept)
     turned = R.copy()
     main: dict[int, np.ndarray] = {}
-    rest, parts, apart = group, 0, 0
+    rest, parts, apart, broken = group, 0, 0, 0
     while len(rest) >= MIN_CORE:
         found = (consistent_positions(sv, rest, R, tracks, seed)
                  or seed_positions(sv, rest, R, tracks, edges, kept, seed))
@@ -625,6 +680,10 @@ def place_all(sv, group: np.ndarray, R: np.ndarray, edges: list[Edge], kept: np.
             main = part
             continue
         fit = join(main, part, R, edges)
+        if fit is not None and seam:
+            across, inner, _ = seam_shares(main, part, R, edges, fit)
+            if across < SEAM_SHARE * inner:
+                fit, broken = None, broken + 1
         if fit is None:
             apart += len(part)
             continue
@@ -640,7 +699,9 @@ def place_all(sv, group: np.ndarray, R: np.ndarray, edges: list[Edge], kept: np.
     joined = f", {parts} more part{'s' if parts != 1 else ''} joined" if parts else ""
     left = len(group) - len(photos)
     done = (f"positions of {len(photos):,} photos from the tracks and the points they see{joined}"
-            + (f"; {left:,} left out" + (f" ({apart:,} in parts with too few pairs to the rest)" if apart else "")
+            + (f"; {left:,} left out" + (f" ({apart:,} in parts with too few pairs to the rest"
+                                          + (f", {broken} part{'s' if broken != 1 else ''} whose seam did not hold"
+                                             if broken else "") + ")" if apart else "")
                if left else ""))
     return photos, turned[photos], centres, done
 
@@ -708,14 +769,15 @@ def place_among(sv, group: np.ndarray, R: np.ndarray, edges: list[Edge], kept: n
 
 def start(sv, gps: np.ndarray | None = None, say: Callable[[str], None] = print,
           stopped: Callable[[], bool] = lambda: False, gpu=None,
-          frames: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+          frames: np.ndarray | None = None, route: str | None = None) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """(rotations, centres, registered) of every photo of ``sv``; the centres are the GPS ones
     when given, else in an arbitrary frame and scale. Photos whose GPS is NaN are placed among
-    the others (:func:`place_among`). ``frames``: (video, frame) of each photo, video -1 for none."""
+    the others (:func:`place_among`). ``frames``: (video, frame) of each photo, video -1 for none.
+    ``route``: how the pairs' poses are found (:func:`relative_poses`)."""
     n = len(sv.names)
     rot, pos, registered = np.tile(np.eye(3), (n, 1, 1)), np.zeros((n, 3)), np.zeros(n, bool)
     for photos in sv.groups:
-        edges = relative_poses(sv, photos, stopped, gpu, say)
+        edges = relative_poses(sv, photos, stopped, gpu, say, route)
         if len(edges) < len(photos) - 1:
             say(f"{len(edges)} pairs give a relative pose for {len(photos)} photos")
         if not edges:

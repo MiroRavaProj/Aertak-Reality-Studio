@@ -100,9 +100,25 @@ their mean is 100 units, about what a survey in metres gives. Training is not in
 
 Relative poses need the focal length. Where EXIF lacks it (video frames), it is the length at which
 most pairs' fundamental matrices make valid essential matrices. It counts only when random halves
-of the photos agree on it, and not below 0.35 image widths (wider than 110 degrees). Else (flat ground
-seen straight down, too little motion) the start is 1.2 image widths, and the log says so. Parts placed apart are joined only when at least
-a fifth of the pairs between them agree.
+of the photos agree on it, and not below 0.35 image widths (wider than 110 degrees). Where that vote
+abstains, all the camera's pairs are fitted at once (view-graph calibration: each pair's F with the two
+focal lengths must give an essential matrix with two equal singular values, Cauchy-weighted, Levenberg-
+Marquardt in log focal from ten starts), and the result counts when four of six random halves of the
+photos land within 1.2 times of it (Charlie without EXIF: 0.717 widths against 0.695 after adjustment,
+where the vote abstains). Else (flat ground seen straight down, too little motion) the start is 1.2
+image widths, and the log says so.
+
+Parts placed apart are joined only when at least a fifth of the pairs between them agree, and then
+only if the joined poses fit the pairs across the seam at least half as often as the pairs inside the
+two parts (rotation within 5°, direction within 3°). A part that joins on a few pairs that agree by
+chance fails the seam; its photos are left for PnP. On a phone video, a 13-photo part joined on 41
+pairs of which 12 % fit, against 50 % inside; it was 0.7 of the model's spread from where the final
+model put it.
+
+The pairs' poses come from OpenCV's five-point RANSAC. The advanced setting `pair_poses = "rays"` finds them
+on the graphics card from the matched rays, as for panoramas: several times faster and closer on
+ordinary sets, but on video frames of flat ground more pairs fall into a wrong pose (200 frames of a
+landslide: start error p90 5.05 against 0.98), so it is not the default.
 
 ## 360° panoramas
 

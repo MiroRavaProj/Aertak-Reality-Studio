@@ -33,6 +33,8 @@ def shader_defines(spec: ShaderSpecialization) -> dict[str, str] | None:
         defines["STBN_MAX_TILE_PIXELS"] = f"{pixels_per_tile(spec.stbn_staged_fraction)}u"
     if spec.adam_bf16:
         defines["ADAM_MOMENTS_BF16"] = "1"
+    if spec.adam_sh8:
+        defines["ADAM_MOMENTS_SH8"] = "1"
     if spec.splat_kernel is not SplatKernel.GAUSSIAN:
         defines["SPLAT_KERNEL"] = str(list(SplatKernel).index(spec.splat_kernel))
     if spec.splat_profile_power != 1.0:
@@ -106,6 +108,8 @@ def create_pipeline(*, device: spy.Device, gpu_lock: Any, scene: SceneContext,
         densify_mode=config.densify_mode,
         slang_session=slang_session,
         dead_splats=config.dead_splats,
+        mean_noise=config.mean_noise,
+        fused_step=config.fused_step,
         # The peak's half-life is one epoch: the training photos at batch size 1 (a tile's own, on large scenes).
         peak_half_life=len(scene.train_indices),
         **capacity_override,

@@ -2,6 +2,8 @@
 
 // Adam moment storage: float32, or bf16 under ADAM_MOMENTS_BF16 (one uint: m low half, v high half).
 // bf16 keeps float32's exponent range, so the ~1e-12 SH-rest v stays representable (fp16 underflows).
+// ADAM_MOMENTS_SH8 (with ADAM_MOMENTS_BF16 for the other moments) stores the SH-rest moments in 8 bits
+// each, two coefficients per word (#98): see the codec below.
 
 #ifndef TRAINER_ADAM_PRECISION_SLANG
 #define TRAINER_ADAM_PRECISION_SLANG
@@ -12,11 +14,30 @@ static const uint SH_MOMENT_WORDS = 1u;
 static const uint SH_MOMENT_WORDS = 2u;
 #endif
 
-// One SH-rest coefficient's moments; the host sizes adam_rest from this struct's reflected stride.
+// One SH-rest coefficient's moments; the host sizes adam_rest from this struct's reflected stride
+// (under ADAM_MOMENTS_SH8 it sizes it from restMomentPlanes, two coefficients per word).
 struct ShRestMoments
 {
     uint words[SH_MOMENT_WORDS];
 };
+
+#if defined(ADAM_MOMENTS_SH8)
+// Two coefficients' 8-bit moments; the host finds this type and sizes adam_rest by restMomentPlanes.
+struct ShRestMomentPair
+{
+    uint word;
+};
+#endif
+
+// The word planes of adam_rest: SoA, max_splats words each.
+uint restMomentPlanes(uint rest_floats)
+{
+#if defined(ADAM_MOMENTS_SH8)
+    return (rest_floats + 1u) / 2u;
+#else
+    return rest_floats * SH_MOMENT_WORDS;
+#endif
+}
 
 uint adamRoundingSeed(uint idx, uint step)
 {
@@ -88,6 +109,54 @@ void storeRestMoments(RWStructuredBuffer<uint> adam_rest, uint s, uint idx, uint
     adam_rest[(s * 2u) * max_splats + idx] = asuint(mv.x);
     adam_rest[(s * 2u + 1u) * max_splats + idx] = asuint(mv.y);
 #endif
+}
+
+// The 8-bit SH-rest moments (#98). Per coefficient, with r = sqrt(v):
+//   l = log2(r + R0) in 255 steps from log2(R0) (code 0: r = 0) up to r = 1, the largest a per-pixel
+//       colour gradient reaches; 0.128 octaves (9 % of r) a step;
+//   u = m / (r + eps), Adam's step direction, |u| <= (1 - beta1) / sqrt(1 - beta2) = 3.16, in signed
+//       steps of SH8_U_MAX / 127.
+// Each code is the cell's own: no block bounds, so densification moves and zeroes words as for bf16, and an
+// all-zero word is a fresh moment (m = v = 0). Both codes round stochastically from the seeded stream, as
+// bf16 does: v's 0.1 % per-step change is far below a step. u is taken against the coded r, so the decoded
+// m carries only u's error.
+static const float SH8_R0 = 1e-8 / 64.0;
+static const float SH8_L_LO = -32.5754247;              // log2(SH8_R0)
+static const float SH8_L_STEP = -SH8_L_LO / 255.0;      // up to log2(1 + R0) ~ 0
+static const float SH8_U_MAX = 4.0;
+static const float SH8_EPS = 1e-8;                      // Adam's epsilon (adam_scalar)
+
+float rngUnit(inout uint rng)
+{
+    return float(nextRoundingNoise(rng) >> 8u) * (1.0 / 16777216.0);
+}
+
+float sh8DecodeR(uint lc)
+{
+    return lc == 0u ? 0.0 : max(exp2(SH8_L_LO + float(lc) * SH8_L_STEP) - SH8_R0, 0.0);
+}
+
+// One cell's (u, l) byte pair from the low 16 bits of `bits`, to (m, v).
+float2 sh8Decode(uint bits)
+{
+    int uc = int(bits << 24u) >> 24;   // signed byte
+    float r = sh8DecodeR((bits >> 8u) & 0xFFu);
+    return float2(float(uc) * (SH8_U_MAX / 127.0) * (r + SH8_EPS), r * r);
+}
+
+// (m, v) to the byte pair (u low, l high). Non-finite input stores a fresh moment.
+uint sh8Encode(float2 mv, inout uint rng)
+{
+    // Before any min/max: GPU max(NaN, 0) returns 0, which would turn a NaN v into a valid r of 0.
+    if (isnan(mv.x) || isinf(mv.x) || isnan(mv.y) || isinf(mv.y))
+        return 0u;
+    float r = sqrt(max(mv.y, 0.0));
+    float l = log2(r + SH8_R0);
+    float lx = clamp((l - SH8_L_LO) / SH8_L_STEP + rngUnit(rng), 0.0, 255.0);
+    uint lc = min(uint(lx), 255u);
+    float ux = clamp(mv.x / (sh8DecodeR(lc) + SH8_EPS) * (127.0 / SH8_U_MAX) + rngUnit(rng), -127.0, 128.0);
+    int uc = clamp(int(floor(ux)), -127, 127);
+    return (uint(uc) & 0xFFu) | (lc << 8u);
 }
 
 #endif // TRAINER_ADAM_PRECISION_SLANG
