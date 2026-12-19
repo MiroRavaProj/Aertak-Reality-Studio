@@ -58,6 +58,28 @@ void scanBlock(
     if (lid == 0u) block_sums[gid.x] = total;
 }
 
+// scanBlock over one buffer: Direct3D 12 may not bind a buffer for reading and writing in one dispatch.
+[shader("compute")]
+[numthreads(SCAN_BLOCK_SIZE, 1, 1)]
+void scanBlockInPlace(
+    uint3 gid: SV_GroupID,
+    uint lid: SV_GroupIndex,
+    RWStructuredBuffer<uint> buf,
+    RWStructuredBuffer<uint> block_sums,
+    uniform uint n)
+{
+    uint global_idx = gid.x * SCAN_BLOCK_SIZE + lid;
+    uint block_start = gid.x * SCAN_BLOCK_SIZE;
+    uint block_count = min(SCAN_BLOCK_SIZE, (n > block_start) ? (n - block_start) : 0u);
+
+    _scan_lds[lid] = (global_idx < n) ? buf[global_idx] : 0u;
+
+    uint total = _scan_lds_inplace(lid, block_count);
+
+    if (global_idx < n) buf[global_idx] = _scan_lds[lid];
+    if (lid == 0u) block_sums[gid.x] = total;
+}
+
 // Single workgroup: scans num_blocks <= SCAN_MAX_BLOCKS block sums in place.
 [shader("compute")]
 [numthreads(SCAN_BLOCK_SIZE, 1, 1)]

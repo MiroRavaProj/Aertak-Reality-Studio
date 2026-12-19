@@ -42,6 +42,7 @@ class StructureDensifier(Densifier):
         "decide_actions": ("densify/decide_actions_structure.slang", "decideActionsStructure"),
         "rank_families": (_RANK, "rankFamilies"),
         "choose_cutoff": (_RANK, "chooseCutoff"),
+        "count_growth": (_SPLIT, "countStructureGrowth"),
         "split": (_SPLIT, "splitAnisotropic"),
         "split_sh": (_SPLIT, "splitAnisotropicSH"),
     }
@@ -159,7 +160,14 @@ class StructureDensifier(Densifier):
                     thread_count=[1, 1, 1], **common)
                 self._dispatch_indirect(k.rank_families, "admit_family_upgrades", r.dispatch_args, apply=1, **args)
 
-            # One cooperative workgroup per selected parent; children go to the tail.
+            # Tail slots by a scan of each parent's growth, after ranking changed the factors.
+            factors = dict(split_factor_x=split.split_factor_x.storage,
+                           split_factor_y=split.split_factor_y.storage,
+                           split_factor_z=split.split_factor_z.storage)
+            tail_offsets = self._reserve_tail_slots(k.count_growth, "count_growth_structure",
+                                                    action=r.actions.storage, **factors)
+
+            # One cooperative workgroup per selected parent; children go to their tail slots.
             self._dispatch(k.prepare_split, "structure_split_prepare_args",
                 thread_count=[1, 1, 1],
                 count_buf=selected_count.storage,
@@ -168,11 +176,9 @@ class StructureDensifier(Densifier):
             split_kwargs = dict(
                 gaussians=primitive.values.storage,
                 adam_state=adam.state.storage,
-                num_gaussians_counter=primitive.active_count.storage,
+                tail_offsets=tail_offsets.storage,
                 action=r.actions.storage,
-                split_factor_x=split.split_factor_x.storage,
-                split_factor_y=split.split_factor_y.storage,
-                split_factor_z=split.split_factor_z.storage,
+                **factors,
                 pre_count_buf=r.pre_count.storage,
                 selected_parents=r.valid_mask.storage,
                 selected_count=selected_count.storage,
@@ -184,7 +190,6 @@ class StructureDensifier(Densifier):
                                     rest_floats=sh.rest_floats)
             self._dispatch_indirect(k.split_sh if sh is not None else k.split,
                 "split_anisotropic", r.dispatch_args, **split_kwargs)
-            self._snapshot_count(primitive.active_count, r.post_count)
 
             # Prune: the selected-parent scratch becomes the keep mask, then compact in place.
             self._build_prune_mask()
