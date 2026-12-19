@@ -173,17 +173,21 @@ bool lensTrusts<L : ILens>(float3 mean_vs, LensCoefficients c)
     return dot(x, x) <= c.r2_max;
 }
 
+// The largest singular value of a map with Gram matrix [a b; b d].
+float largestSingular(float a, float b, float d)
+{
+    float mid = 0.5 * (a + d);
+    return sqrt(mid + sqrt(max(0.25 * (a - d) * (a - d) + b * b, 0.0)));
+}
+
 // The lens's largest local magnification at x: a pixel there covers 1 / (f sigma_max(D)) of the
 // normalised plane (the Mip 3D filter's sampling rate).
 float lensMagnification<L : ILens>(float2 x, LensCoefficients c)
 {
     if (L.kIsIdentity) return 1.0;
     float2x2 D = lensJacobian<L>(x, c);
-    float a = D[0][0] * D[0][0] + D[1][0] * D[1][0];
-    float b = D[0][0] * D[0][1] + D[1][0] * D[1][1];
-    float d = D[0][1] * D[0][1] + D[1][1] * D[1][1];
-    float mid = 0.5 * (a + d);
-    return sqrt(mid + sqrt(max(0.25 * (a - d) * (a - d) + b * b, 0.0)));
+    return largestSingular(D[0][0] * D[0][0] + D[1][0] * D[1][0], D[0][0] * D[0][1] + D[1][0] * D[1][1],
+                           D[0][1] * D[0][1] + D[1][1] * D[1][1]);
 }
 
 // The distance at which the lens samples the splat at view-space p as finely as a pinhole at that depth:
@@ -193,11 +197,7 @@ float lensSampleDepth<L : ILens>(float3 p, LensCoefficients c)
     if (L.kIsIdentity) return p.z;
     if (L.kPerspective) return p.z / lensMagnification<L>(p.xy / p.z, c);
     float2x3 J = fisheyeJacobian(p, c);
-    float a = dot(J[0], J[0]);
-    float b = dot(J[0], J[1]);
-    float d = dot(J[1], J[1]);
-    float mid = 0.5 * (a + d);
-    return rsqrt(max(mid + sqrt(max(0.25 * (a - d) * (a - d) + b * b, 0.0)), 1e-30));
+    return 1.0 / max(largestSingular(dot(J[0], J[0]), dot(J[0], J[1]), dot(J[1], J[1])), 1e-15);
 }
 
 // Whether a box can be seen by a fisheye: its bounding sphere's angle from the axis, less its angular

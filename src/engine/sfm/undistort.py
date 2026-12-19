@@ -28,7 +28,7 @@ from engine.sfm.cutting import Cut, cut_all
 from engine.survey import colmap_io as io
 
 MODEL_NAMES = {0: "SIMPLE_PINHOLE", 1: "PINHOLE", 2: "SIMPLE_RADIAL", 3: "RADIAL", 4: "OPENCV",
-               6: "FULL_OPENCV"}
+               5: "OPENCV_FISHEYE", 6: "FULL_OPENCV"}
 PINHOLE = 1
 OPENCV_FISHEYE = 5
 FULL_OPENCV = 6
@@ -203,22 +203,6 @@ def undistort_model(model_dir: Path, images: Path, out: Path, max_size: int,
             faces[cid] = size = cube.face_size(width, max_size if max_size > 0 else width)
             cameras.append((cid, PINHOLE, size, size, (size / 2, size / 2, size / 2, size / 2)))
             continue
-        if mid == OPENCV_FISHEYE:
-            members = names_of.get(cid, [])
-            if members and all(n in sources for n in members):
-                files = {n: Path(sources[n]) for n in members}
-                sw, sh = photo_size(files[members[0]])
-                params = (params[0] * sw / w, params[1] * sh / h, params[2] * sw / w, params[3] * sh / h,
-                          *params[4:8])
-                w, h = sw, sh
-            else:
-                files = {n: images / n for n in members}
-            target = capped(Pinhole(w, h, *params[:4]), max_size)
-            sx, sy = target.width / w, target.height / h
-            kept = (params[0] * sx, params[1] * sy, params[2] * sx, params[3] * sy, *params[4:8])
-            plans[cid] = ("OPENCV_FISHEYE", params, None, (target.width, target.height), files)
-            cameras.append((cid, OPENCV_FISHEYE, target.width, target.height, tuple(float(v) for v in kept)))
-            continue
         name = MODEL_NAMES.get(mid)
         if name is None:
             raise ValueError(f"camera model {mid} cannot be undistorted")
@@ -231,12 +215,17 @@ def undistort_model(model_dir: Path, images: Path, out: Path, max_size: int,
         else:
             files = {n: images / n for n in members}
         lens = has_lens(name, params)
-        if lens and keep_lens:
+        if mid == OPENCV_FISHEYE or (lens and keep_lens):
+            # The lens kept: the pictures are only reduced, the camera scaled with them.
             target = capped(Pinhole(w, h, *_focal_centre(name, params)), max_size)
-            f, c, k = (a[0] for a in ref.full_params(name, np.asarray(params, float)[None]))
-            kept = scaled_params("FULL_OPENCV", (*f, *c, *k), target.width / w, target.height / h)
+            sx, sy = target.width / w, target.height / h
+            if mid == OPENCV_FISHEYE:
+                kept_model, kept = OPENCV_FISHEYE, scaled_params(name, params, sx, sy)
+            else:
+                f, c, k = (a[0] for a in ref.full_params(name, np.asarray(params, float)[None]))
+                kept_model, kept = FULL_OPENCV, scaled_params("FULL_OPENCV", (*f, *c, *k), sx, sy)
             plans[cid] = (name, params, None, (target.width, target.height), files)
-            cameras.append((cid, FULL_OPENCV, target.width, target.height, kept))
+            cameras.append((cid, kept_model, target.width, target.height, kept))
             continue
         # The full view at the photo's resolution; the training camera is it reduced to the training
         # size, so that the picture is one area filter of the full-resolution remap.

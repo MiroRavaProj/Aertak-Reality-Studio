@@ -207,9 +207,16 @@ def held_out_score(model_ply: Path, scene: Path, api: str) -> dict:
     return {"views": len(test), "psnr": float(np.mean(psnrs)), "ssim": float(np.mean(ssims))}
 
 
+def train_with_model(scene: Path, out: Path, api: str, extra: tuple[str, ...] = ()) -> tuple[dict, Path]:
+    """:func:`train` with the model saved: its report and its PLY."""
+    import os
+    os.environ["AERTAK_RUN_DIR"] = str(out / "runs")
+    report = train(scene, out, api, ("--save-ply", *extra))
+    return report, sorted((out / "runs").rglob("output.ply"), key=lambda p: p.stat().st_mtime)[-1]
+
+
 def lenses(model: Path, photos: Path, out: Path, api: str, size: int = 1600) -> dict:
     """The lens kept against removed on one alignment, scored on the same pictures (module docstring)."""
-    import os
     import shutil
 
     from engine.sfm.undistort import undistort_model
@@ -223,13 +230,11 @@ def lenses(model: Path, photos: Path, out: Path, api: str, size: int = 1600) -> 
             (scene / "sparse").rename(scene / "sparse-0")
             (scene / "sparse").mkdir()
             (scene / "sparse-0").rename(scene / "sparse" / "0")
-        os.environ["AERTAK_RUN_DIR"] = str(out / kind / "runs")
-        report = train(scene, out / kind, api, ("--save-ply",))
+        report, ply = train_with_model(scene, out / kind, api)
         result[kind] = {"own": {k: report["quality"].get(k) for k in ("psnr_srgb", "ssim_srgb")},
-                        "train_s": report.get("timing", {}).get("train_active_s")}
+                        "train_s": report.get("timing", {}).get("train_active_s"), "ply": ply}
     for kind in ("remove", "keep"):
-        ply = sorted((out / kind / "runs").rglob("output.ply"), key=lambda p: p.stat().st_mtime)[-1]
-        result[kind]["on_removed"] = held_out_score(ply, out / "remove" / "scene", api)
+        result[kind]["on_removed"] = held_out_score(result[kind].pop("ply"), out / "remove" / "scene", api)
     (out / "lenses.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
     return result
 
@@ -292,7 +297,6 @@ def fisheye_faces(scene: Path, out: Path, size_scale: float = 1.0) -> Path:
 
 def faces(scene: Path, out: Path, api: str) -> dict:
     """The fisheye trained as it is against five pinhole faces of it (module docstring)."""
-    import os
     import shutil
     result: dict = {**setup(api), "scene": str(scene)}
     face_scene = out / "faces" / "scene"
@@ -300,15 +304,12 @@ def faces(scene: Path, out: Path, api: str) -> dict:
         shutil.rmtree(face_scene, ignore_errors=True)
         fisheye_faces(scene, face_scene)
     runs = {}
-    for kind, where, extra in (("fisheye", scene, ("--save-ply",)), ("faces", face_scene, ("--save-ply", "--eval", "0"))):
-        os.environ["AERTAK_RUN_DIR"] = str(out / kind / "runs")
-        report = train(where, out / kind, api, extra)
+    for kind, where, extra in (("fisheye", scene, ()), ("faces", face_scene, ("--eval", "0"))):
+        report, ply = train_with_model(where, out / kind, api, extra)
         runs[kind] = {"views": len(list((where / "images").iterdir())),
                       "train_s": report.get("timing", {}).get("train_active_s"),
-                      "splats": report.get("model", {}).get("n_gaussians")}
-    for kind in runs:
-        ply = sorted((out / kind / "runs").rglob("output.ply"), key=lambda p: p.stat().st_mtime)[-1]
-        runs[kind]["on_held_out_fisheyes"] = held_out_score(ply, scene, api)
+                      "splats": report.get("model", {}).get("n_gaussians"),
+                      "on_held_out_fisheyes": held_out_score(ply, scene, api)}
     result.update(runs)
     (out / "faces.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
     return result

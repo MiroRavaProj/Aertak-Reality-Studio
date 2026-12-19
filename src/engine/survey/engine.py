@@ -598,7 +598,7 @@ class SurveyEngine(threading.Thread):
         originals = {n: p.path for n, p in self.photos.photos.items() if p.panorama}
         # The training pictures come from the photos themselves, not from the reduced copies (#53).
         sources = {n: p.path for n, p in self.photos.photos.items() if not p.panorama}
-        parts, angles = [], {}
+        parts, angles, numbered = [], {}, 0
         for k, (d, fit) in enumerate(models):
             out = self.work / f"undist_{k}"
             shutil.rmtree(out, ignore_errors=True)
@@ -606,12 +606,12 @@ class SurveyEngine(threading.Thread):
                             originals, gpu, self.log, sources=sources, keep_lens=self.opts.keep_lens)
             model = io.read_model(out / "sparse")
             # The fisheyes' widest angles (#55), numbered as io.merge numbers the cameras.
-            first = len(parts) and sum(len(io.read_cameras(m.cameras_bin)) for m in parts)
+            own = [c for c, *_ in io.read_cameras(model.cameras_bin)]
             lenses = out / "sparse" / "fisheye.json"
             if lenses.is_file():
                 for cid, record in json.loads(lenses.read_text(encoding="utf-8"))["cameras"].items():
-                    own = [c for c, *_ in io.read_cameras(model.cameras_bin)]
-                    angles[str(int(cid) if len(models) == 1 else first + own.index(int(cid)) + 1)] = record
+                    angles[str(int(cid) if len(models) == 1 else numbered + own.index(int(cid)) + 1)] = record
+            numbered += len(own)
             inliers = {n for n, ok in zip(io.read_model(d).names, fit.inliers) if ok}
             keep = np.array([cube.split_name(n)[0] in inliers for n in model.names])
             model = io.subset(model, keep)
