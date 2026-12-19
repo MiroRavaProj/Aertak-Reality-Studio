@@ -130,3 +130,72 @@ def photo_params(record: dict, name: str) -> np.ndarray | None:
             values[:len(row)] = row
             return values
     return None
+
+
+# ---------------------------------------------------------------- where each photo's ISP begins (#75, #78)
+
+EXIF_REACH = 2.0  # Stops around the median: an HDR or strongly tone-mapped photo's EXIF says little.
+
+
+def params_for_gains(stops: np.ndarray, colour: str) -> np.ndarray:
+    """The 12 ISP parameters of a per-channel gain in stops (exposure and white balance, no tone change).
+    In the chroma model the exposure is the mean gain, which the homography's kept intensity leaves to it."""
+    g = np.asarray(stops, np.float64).reshape(3)
+    params = np.zeros(isp.PARAMS)
+    if colour == isp.CHROMA_MODEL:
+        params[isp.EXPOSURE] = np.log2(np.mean(np.exp2(g)))
+        params[isp.CHROMA] = isp.latents_for_gains(g)
+    else:
+        params[isp.EXPOSURE] = g.mean()
+        params[1], params[2] = g[0] - g.mean(), g[2] - g.mean()
+    return params
+
+
+def _anchor(start: np.ndarray, gauge: str) -> np.ndarray:
+    """The mean of the starts in the ISP's gauge: with it as the anchor, every photo begins exactly at its
+    start, and the canonical model keeps the appearance the starts average to."""
+    anchor = start.mean(axis=0)
+    if gauge == "gain" and len(start):
+        anchor[isp.EXPOSURE] = np.log2(np.mean(np.exp2(start[:, isp.EXPOSURE])))
+    return anchor
+
+
+def start_params(scene_dir: Path, image_dir: Path, names: list[str], mode: str, colour: str, gauge: str,
+                 log=print) -> tuple[np.ndarray | None, np.ndarray | None, str]:
+    """Where the ISP of each of ``names`` begins, the anchor of its centred values, and where they came from.
+
+    ``mode`` "auto": the survey-wide photometric solve (``appearance-prior.json`` beside the scene, written by
+    the alignment and copied into each tile, or solved now from the scene's points), when it is good enough;
+    it anchors the run, so a tile keeps the survey's appearance (#78). Else, as "exif", the cameras' own
+    exposures (#75), centred and clamped to ``EXIF_REACH`` stops around their median. "off": neutral."""
+    from engine.survey import appearance as survey
+    if mode == "off" or not names:
+        return None, None, "neutral"
+    if mode == "auto":
+        path = Path(scene_dir) / survey.PRIOR_FILE
+        prior = survey.read(path)
+        how = "the survey's photometric solve"
+        if prior is None and (Path(scene_dir) / "sparse").is_dir():
+            try:
+                prior = survey.solve(scene_dir)
+                how = "a photometric solve of the scene"
+            except Exception as error:                   # noqa: BLE001 - the EXIF start remains
+                log(f"[appearance] no photometric solve: {type(error).__name__}: {error}")
+        if prior is not None and prior.usable:
+            known = sum(n in prior.photos for n in names)
+            if known:
+                start = np.stack([params_for_gains(g, colour) for g in prior.gains(names)])
+                return start, _anchor(start, gauge), (
+                    f"{how}, {known} of {len(names)} photos (median residual {prior.residual_stops:.3f} stops)")
+        elif prior is not None:
+            log(f"[appearance] {prior.summary()}")
+    exposures = np.array([survey.exif_exposure(Path(image_dir) / n) for n in names], dtype=object)
+    known = np.array([e is not None for e in exposures])
+    if not known.any():
+        return None, None, "neutral (no EXIF exposure)"
+    values = np.array([float(e) if e is not None else np.nan for e in exposures])
+    median = float(np.nanmedian(values))
+    centred = np.where(known, np.clip(values - median, -EXIF_REACH, EXIF_REACH), 0.0)
+    start = np.zeros((len(names), isp.PARAMS))
+    start[:, isp.EXPOSURE] = centred
+    return start, None, f"the cameras' exposures, {int(known.sum())} of {len(names)} photos"

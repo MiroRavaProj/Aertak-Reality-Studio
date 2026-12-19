@@ -611,6 +611,23 @@ class TrainingApplication:
         self._pipeline.mip_filter.set_cameras(
             [scene.colmapScene.images[i].camera for i in scene.train_indices])
         self._pipeline.colour_grad_stats_at = parse_step_list(getattr(self.args, "colour_grad_stats", ""))
+        self._start_appearance(scene)
+
+    def _start_appearance(self, scene: SceneContext) -> None:
+        """Where each photo's ISP begins: the survey-wide solve, or the cameras' exposures (#75, #78)."""
+        ppisp = getattr(self._pipeline, "ppisp", None)
+        mode = str(getattr(self.args, "appearance_start", "off"))
+        if ppisp is None or mode == "off":
+            return
+        from engine.frontend.appearance import start_params
+        images = scene.colmapScene.images
+        started = time.perf_counter()
+        start, anchor, how = start_params(Path(self.args.scene), Path(scene.colmapScene.image_dir),
+                                          [images[i].image_name for i in ppisp.views], mode,
+                                          ppisp.config.colour, ppisp.config.gauge)
+        if start is not None:
+            ppisp.set_start(start, anchor)
+        print(f"[appearance] the photos' ISP starts from {how} ({time.perf_counter() - started:.1f} s)", flush=True)
 
     def _grows_only_inside(self, points: dict) -> bool:
         """Whether splats around the region stay as they are: detail in them would be left out in the end.
