@@ -951,8 +951,21 @@ class Viewer:
         """Render ``camera`` offscreen at width x height: an (h, w, 3) float RGB image over
         black, or (h, w, 4) premultiplied RGBA with ``alpha`` (None without a model).
         Holds the render lock; the window redraws after."""
+        out = self._render_offscreen(camera, width, height, alpha, None)
+        return None if out is None else out[0]
+
+    def render_depth(self, camera, width: int, height: int, depth_origin: float = 0.0,
+                     ) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
+        """As :meth:`render_image` with alpha, and the view depth of each pixel (#50): (rgba, expected,
+        median), the depths (h, w) float64 in scene units, NaN where nothing was drawn (expected) or
+        nothing hid half the light (median). ``depth_origin`` is subtracted in the shader and added back,
+        so a camera far above the model keeps its precision."""
+        return self._render_offscreen(camera, width, height, True, float(depth_origin))
+
+    def _render_offscreen(self, camera, width: int, height: int, alpha: bool, depth_origin: float | None):
         if not self._has_data:
             return None
+        depth = None
         with self._render_lock:
             if width > self.width or height > self.height:
                 self._grow_frame(max(width, self.width), max(height, self.height))
@@ -966,17 +979,23 @@ class Viewer:
                     shown = self._shown_count()
                     if shown < self._splat_count:
                         counter.copy_from_numpy(np.array([shown], dtype=np.uint32))
+                    raster = self._pipeline.rasterizer
+                    raster.depth, raster.depth_origin = depth_origin is not None, depth_origin or 0.0
                     try:
                         self._pipeline.rasterize(camera)
                         self.runtime.wait_for_idle()
                     finally:
+                        raster.depth = False
                         if shown < self._splat_count:
                             counter.copy_from_numpy(np.array([self._splat_count], dtype=np.uint32))
                     img = self._pipeline.read_output_image()[:height, :width, :4 if alpha else 3].copy()
+                    if depth_origin is not None:
+                        depth = self._pipeline.read_depth_image()
                 if not self._check_sort_overflow():
                     break
         self.invalidate_scene()
-        return np.clip(img, 0.0, 1.0)
+        img = np.clip(img, 0.0, 1.0)
+        return (img,) if depth is None else (img, *depth)
 
     def preview_points(self, initial_points: dict) -> int:
         means = np.asarray(initial_points["means"], dtype=np.float32)
