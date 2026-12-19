@@ -41,6 +41,7 @@ void projectionBackward(
     StructuredBuffer<float> filter_3D,
     uniform uint mip_enabled,
     uniform float kernel_size,
+    uniform float position_unit,
     // Cluster-cull mask: seeded all-ones when disabled.
     StructuredBuffer<uint> cluster_visible,
     uniform uint max_splats)
@@ -110,9 +111,11 @@ void projectionBackward(
         grad_mean2d, dp_cov2d.d, 0.0, 0.0, dp_comp.d);
 
     // Sole writer, so a plain store; later regularization/Adam dispatches InterlockedAdd on top.
-    grad_mean_x[gid] = toFixed(dp_model.d.mean.x);
-    grad_mean_y[gid] = toFixed(dp_model.d.mean.y);
-    grad_mean_z[gid] = toFixed(dp_model.d.mean.z);
+    // The mean's gradient is stored per position_unit (scene_extent), not per world unit: its fixed-point
+    // resolution and Adam's epsilon then mean the same at any scale of the scene (#105).
+    grad_mean_x[gid] = toFixed(dp_model.d.mean.x * position_unit);
+    grad_mean_y[gid] = toFixed(dp_model.d.mean.y * position_unit);
+    grad_mean_z[gid] = toFixed(dp_model.d.mean.z * position_unit);
     grad_log_scale_x[gid] = toFixed(dp_model.d.log_scale.x);
     grad_log_scale_y[gid] = toFixed(dp_model.d.log_scale.y);
     grad_log_scale_z[gid] = toFixed(dp_model.d.log_scale.z);

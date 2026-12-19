@@ -8,6 +8,7 @@ from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
 from engine.config.config import (
+    NEAR_PER_EXTENT,
     AdamLRs,
     AppearanceConfig,
     DensifyConfig,
@@ -77,7 +78,8 @@ class RunConfig:
             densify_mode=mode,
             schedule=schedule,
             raster=RasterConfig(
-                z_near_cull=args.z_near_cull,
+                z_near_cull=(args.z_near_cull if getattr(args, "z_near_cull", None) is not None
+                             else NEAR_PER_EXTENT * scene_extent),
                 cluster_cull=args.cluster_cull,
                 mip_enabled=args.mip_splatting,
                 kernel_size=(args.mip_kernel_size if args.mip_splatting

@@ -34,6 +34,9 @@ class MipFilter(ComputePass):
         self.cameras: spy.Buffer | None = None
         self.num_cameras = 0
         self.filter_coef = 0.0
+        # Cameras nearer to a splat than this don't set its filter. 0.2 is Mip-Splatting's value for
+        # its normalised scenes; a training sets it from the scene extent (#105).
+        self.min_depth = 0.2
 
     def set_cameras(self, cameras: list[Camera]) -> None:
         """Upload the training cameras and the sqrt(0.2) / max_focal coefficient."""
@@ -80,6 +83,7 @@ class MipFilter(ComputePass):
                 filter_3D=primitive.filter_3d.storage,
                 num_cameras=self.num_cameras,
                 filter_coef=self.filter_coef,
+                min_depth=float(self.min_depth),
                 max_splats=self._capacity)
 
     def compute(self) -> None:

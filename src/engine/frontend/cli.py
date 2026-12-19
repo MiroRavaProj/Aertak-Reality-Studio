@@ -155,9 +155,9 @@ def build_parser() -> argparse.ArgumentParser:
     _shared(parser, "max_splats")
     _shared(parser, "final_splat_fraction")
     parser.add_argument("--max-sort-pairs", type=int, help="Training renderer's splat–tile pair capacity; defaults to a budget derived from --max-splats.")
-    parser.add_argument("--z-near-cull", type=float, default=RasterConfig.z_near_cull,
-                    help="view-space depth floor for bin cull; raise for scenes "
-                         "where points can land near a camera pose (e.g. 0.2)")
+    parser.add_argument("--z-near-cull", type=float, default=None,
+                    help="view-space depth floor for bin cull, in scene units (default: 1e-4 of the scene "
+                         "extent); raise for scenes where points can land near a camera pose (e.g. 0.2)")
     parser.add_argument("--profile-every", type=int, default=0,
                     help="profile one full step every N iters (0 to disable)")
     parser.add_argument("--morton-every", type=int, default=0,

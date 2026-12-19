@@ -71,7 +71,7 @@ EXPECTED_DEFAULTS = {
     "max_splats": 2_600_000,
     "max_sort_pairs": None,
     "final_splat_fraction": 1.0,
-    "z_near_cull": 0.01,
+    "z_near_cull": None,   # 1e-4 of the scene extent (#105)
     "profile_every": 0,
     "morton_every": 0,
     "cluster_cull": True,

@@ -72,7 +72,8 @@ void backwardRasterize(
     RWStructuredBuffer<fixed_t> grad_color_g,
     RWStructuredBuffer<fixed_t> grad_color_b,
     RWStructuredBuffer<fixed_t> grad_2d_x_iter,
-    RWStructuredBuffer<fixed_t> grad_2d_y_iter)
+    RWStructuredBuffer<fixed_t> grad_2d_y_iter,
+    uniform float position_unit)
 {
     initWaveLanes();
     uint2 pixel = dtid.xy;
@@ -252,9 +253,9 @@ void backwardRasterize(
                 0.0, 0.3, 0u,
                 sum_dp_mean_2d, sum_dp_cov2d, 0.0, 0.0, 0.0);
 
-            gs_atomic[6]  = dp_mean.d.x;
-            gs_atomic[7]  = dp_mean.d.y;
-            gs_atomic[8]  = dp_mean.d.z;
+            gs_atomic[6]  = dp_mean.d.x * position_unit;   // per position_unit, as projection_backward
+            gs_atomic[7]  = dp_mean.d.y * position_unit;   // per position_unit, as projection_backward
+            gs_atomic[8]  = dp_mean.d.z * position_unit;   // per position_unit, as projection_backward
             gs_atomic[9]  = dp_log_scale.d.x;
             gs_atomic[10] = dp_log_scale.d.y;
             gs_atomic[11] = dp_log_scale.d.z;

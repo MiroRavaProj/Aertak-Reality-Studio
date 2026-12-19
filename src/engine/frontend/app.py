@@ -31,6 +31,7 @@ from engine.backend.render.pipeline import (
     estimate_pipeline_largest_buffer,
 )
 from engine.config.config import (
+    MIP_MIN_DEPTH_PER_EXTENT,
     DensificationProperties,
     IterationContextualVariables,
     StbnVariables,
@@ -771,6 +772,10 @@ class TrainingApplication:
         reporter.write_header()
 
         config = self._config
+        # Mean gradients per scene extent, as the position learning rate below is (#105).
+        self._pipeline.backward.position_unit = float(scene.extent)
+        if self._pipeline.mip_filter is not None:
+            self._pipeline.mip_filter.min_depth = MIP_MIN_DEPTH_PER_EXTENT * float(scene.extent)
         self.learning_rate_schedule = LearningRateSchedule(
             base=config.base_lrs,
             extent=scene.extent,
@@ -851,7 +856,7 @@ class TrainingApplication:
                 "grow_scale3d": self.args.grow_scale3d,
             },
             "max_splats": self.args.max_splats,
-            "z_near_cull": self.args.z_near_cull,
+            "z_near_cull": resolved.raster.z_near_cull,
             "backend": self.args.backend,
             "seed": self.args.seed,
             "sample_mode": self.args.sample_mode,

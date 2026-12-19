@@ -86,6 +86,9 @@ class RasterBackward(ComputePass):
         self.per_bucket = per_bucket
         self._stbn_compacted = stbn_compacted
         self._pixel_phase = 0   # rotates the visited pixel subset (BACKWARD_PIXEL_STRIDE > 1)
+        # The unit the mean's gradient is stored in: the scene extent while training, so that its fixed-point
+        # resolution and Adam's epsilon mean the same at any scale of the scene (#105). 1 is world units.
+        self.position_unit = 1.0
 
     def tracks_screen_gradient(self, contextual: IterationContextualVariables) -> bool:
         """Whether this step writes the per-step screen gradient (the per-pixel backward always does)."""
@@ -209,6 +212,7 @@ class RasterBackward(ComputePass):
             filter_3D=self._primitive.filter_3d.storage,
             mip_enabled=1 if config.mip_enabled else 0,
             kernel_size=config.kernel_size,
+            position_unit=float(self.position_unit),
             cluster_visible=self._raster.cluster_visible.storage,
             max_splats=self._capacity)
 
@@ -228,7 +232,8 @@ class RasterBackward(ComputePass):
             dL_dC_texture=self._image_gradient,
             **self._gradients.param_kwargs(),
             grad_2d_x_iter=self._gradients.screen_x.storage,
-            grad_2d_y_iter=self._gradients.screen_y.storage)
+            grad_2d_y_iter=self._gradients.screen_y.storage,
+            position_unit=float(self.position_unit))
 
     def _record_sh(self, sh_degree: int) -> None:
         grads = self._gradients.params
@@ -247,5 +252,6 @@ class RasterBackward(ComputePass):
             grad_mean_z=grads["mean_z"].storage,
             cluster_visible=self._raster.cluster_visible.storage,
             active_sh_degree=sh_degree,
+            position_unit=float(self.position_unit),
             rest_floats=self._sh.rest_floats,
             max_splats=self._capacity)

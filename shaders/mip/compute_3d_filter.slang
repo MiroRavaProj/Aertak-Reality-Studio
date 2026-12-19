@@ -59,6 +59,7 @@ void computeMip3DFilter(
     RWStructuredBuffer<float> filter_3D,     // [max_splats], output
     uniform uint num_cameras,
     uniform float filter_coef,               // sqrt(0.2) / max_focal
+    uniform float min_depth,                 // cameras nearer than this are skipped; scales with the scene
     uniform uint max_splats)
 {
     initWaveLanes();
@@ -85,7 +86,7 @@ void computeMip3DFilter(
         float clip_w;
         projectMeanToPixel(mean, cam.view_matrix, cam.proj_matrix, cam.image_size, vs, px, clip_w);
         float z = vs.z;
-        if (z <= 0.2)
+        if (z <= min_depth)
             continue;
 
         // In-screen test with Mip-Splatting's 1.15x margin.

@@ -12,6 +12,11 @@ from engine.config.config_types import DensificationMode, SplatKernel
 
 QUALITY_STEPS = 3500
 
+# Training lengths near a camera, per unit of scene extent, so that a model trains the same at any
+# scale (#105). Chosen to match the old absolute values (0.01 and 0.2) at an extent of 100.
+NEAR_PER_EXTENT = 1e-4             # near plane and bin cull
+MIP_MIN_DEPTH_PER_EXTENT = 2e-3    # cameras nearer than this don't set a splat's 3D filter
+
 
 @dataclass(frozen=True)
 class RasterConfig:

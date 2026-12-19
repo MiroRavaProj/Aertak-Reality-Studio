@@ -8,6 +8,7 @@ from pathlib import Path
 
 import numpy as np
 
+from engine.config.config import NEAR_PER_EXTENT
 from engine.data.dataset import Camera
 
 _SH_C0 = 0.28209479177387814
@@ -340,7 +341,7 @@ def load_colmap(
         proj = _projection_matrix(
             fx=cam["fx"] * sx, fy=cam["fy"] * sy,
             cx=cam["cx"] * sx, cy=cam["cy"] * sy,
-            width=width, height=height, z_far=z_far,
+            width=width, height=height, z_near=NEAR_PER_EXTENT * scene_extent, z_far=z_far,
         )
         camera = Camera(
             view_matrix=view.astype(np.float32),
