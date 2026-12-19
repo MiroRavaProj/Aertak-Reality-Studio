@@ -147,10 +147,11 @@ float2 sh8Decode(uint bits)
 // (m, v) to the byte pair (u low, l high). Non-finite input stores a fresh moment.
 uint sh8Encode(float2 mv, inout uint rng)
 {
+    // Before any min/max: GPU max(NaN, 0) returns 0, which would turn a NaN v into a valid r of 0.
+    if (isnan(mv.x) || isinf(mv.x) || isnan(mv.y) || isinf(mv.y))
+        return 0u;
     float r = sqrt(max(mv.y, 0.0));
     float l = log2(r + SH8_R0);
-    if (isnan(l) || isinf(l) || isnan(mv.x) || isinf(mv.x))
-        return 0u;
     float lx = clamp((l - SH8_L_LO) / SH8_L_STEP + rngUnit(rng), 0.0, 255.0);
     uint lc = min(uint(lx), 255u);
     float ux = clamp(mv.x / (sh8DecodeR(lc) + SH8_EPS) * (127.0 / SH8_U_MAX) + rngUnit(rng), -127.0, 128.0);
