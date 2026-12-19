@@ -42,6 +42,7 @@ from engine.config.config import (
 from engine.config.config_types import DensificationMode, LearningRateRecipe
 from engine.config.resolve import RunConfig, shader_specialization
 from engine.config.validation import validate_training_config
+from engine.data.distortion import image_circle
 from engine.data.parallel import map_ordered
 from engine.data.targets import TargetDataset
 from engine.frontend.cli import parse_args
@@ -311,6 +312,12 @@ class TrainingApplication:
             if mask is not None:
                 packed = packed.copy()
                 packed[~mask, 3] = 0
+        # A fisheye sees only its image circle: the rest of the picture is not the scene (#55).
+        circle = (image_circle(self._sceneContext.colmapScene.images[index].camera, packed.shape[1],
+                               packed.shape[0]) if self.args.w_alpha <= 0 else None)
+        if circle is not None:
+            packed = packed.copy()
+            packed[~circle, 3] = 0
         return packed
 
     def _find_sky(self) -> None:

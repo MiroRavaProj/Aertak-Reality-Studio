@@ -1,8 +1,9 @@
 # Copyright (c) 2026 Electronic Arts Inc. All rights reserved.
 
-"""Training draws through the camera's lens (#54).
+"""Training draws through the camera's lens (#54, the fisheye #55).
 
-The lens kernels are the projecting kernels compiled with ``LENS_OPENCV``; pinhole cameras keep the
+The lens kernels are the projecting kernels compiled with ``TRAIN_LENS_OPENCV`` (or
+``TRAIN_LENS_FISHEYE``); pinhole cameras keep the
 kernels they had. These tests check the shared camera layout, the lens maths against the alignment's
 float64 reference, that a lens with no coefficients draws and trains as the pinhole does, and that a
 barrel lens draws what a pinhole picture resampled through the same lens shows.
@@ -22,7 +23,7 @@ from engine.backend.render.pipeline import TrainingPipeline
 from engine.config.config import RasterConfig
 from engine.data.colmap import _projection_matrix
 from engine.data.dataset import Camera, simple_camera
-from engine.data.distortion import Lens, lens_of
+from engine.data.distortion import Lens, fisheye_lens, fisheye_theta_d, lens_of
 from engine.sfm import reference as ref
 
 pytestmark = pytest.mark.gpu
@@ -194,3 +195,113 @@ def test_splats_past_the_trust_radius_are_not_drawn(gpu_device) -> None:
                   opacities=np.float32([0.9, 0.9]), color_logits=np.zeros((2, 3), np.float32))
     alone = dict(splats, **{k: v[:1] for k, v in splats.items()})
     np.testing.assert_array_equal(_render(gpu_device, camera, False, splats), _render(gpu_device, camera, False, alone))
+
+
+FISHEYE_K = (0.03, -0.012, 0.002, -0.0003)
+
+
+def test_the_fisheye_projects_by_angle_past_90_degrees(gpu_device) -> None:
+    module = _module(gpu_device)
+    rng = np.random.default_rng(8)
+    directions = rng.normal(size=(96, 3))
+    directions[:, 2] = np.abs(directions[:, 2]) * np.sign(rng.uniform(-0.3, 1, 96))    # some behind the lens
+    p = (directions / np.linalg.norm(directions, axis=1, keepdims=True) * rng.uniform(0.5, 5, (96, 1)))
+    p = p[np.arctan2(np.hypot(p[:, 0], p[:, 1]), p[:, 2]) < 2.0]
+    k = np.tile(np.float32(FISHEYE_K), (len(p), 1))
+    tensors = [spy.Tensor.from_numpy(gpu_device, a) for a in (p.astype(np.float32), k)]
+    got = module.fisheyeProject(*tensors).to_numpy()
+
+    def project(q):
+        rho = np.hypot(q[:, 0], q[:, 1])
+        return fisheye_theta_d(np.arctan2(rho, q[:, 2]), FISHEYE_K)[:, None] * q[:, :2] / rho[:, None]
+
+    np.testing.assert_allclose(got, project(p), rtol=2e-5, atol=2e-6)
+    for row in range(2):
+        jac = module.fisheyeJacobianRow(*tensors, row).to_numpy()
+        for axis in range(3):
+            step = np.zeros(3)
+            step[axis] = 1e-6
+            fd = (project(p + step) - project(p - step))[:, row] / 2e-6
+            np.testing.assert_allclose(jac[:, axis], fd, rtol=2e-3, atol=2e-4)
+
+
+def _fisheye_camera(theta_max: float, focal: float = 30.0) -> Camera:
+    base = simple_camera(W, H, eye=(0.0, 0.0, -3.0), target=(0.0, 0.0, 0.0))
+    proj = _projection_matrix(focal, focal, W / 2, H / 2, W, H, 0.01, 100.0)
+    return Camera(base.view_matrix, proj, (W, H),
+                  lens=fisheye_lens([focal, focal, W / 2, H / 2, 0.0, 0.0, 0.0, 0.0], W, H, theta_max))
+
+
+def _dots(camera: Camera, degrees) -> tuple[dict, np.ndarray]:
+    """Small splats 3 away from the camera at ``degrees`` from its axis, in its x-z plane, and the pixel
+    the equidistant fisheye puts each at."""
+    view = np.asarray(camera.view_matrix, np.float64)
+    eye = -view[:3, :3].T @ view[:3, 3]
+    angles = np.radians(np.asarray(degrees, np.float64))
+    local = np.column_stack([3 * np.sin(angles), np.zeros_like(angles), 3 * np.cos(angles)])
+    means = eye + local @ view[:3, :3]
+    proj = np.asarray(camera.proj_matrix, np.float64)
+    w, h = camera.image_size
+    pixels = np.column_stack([(proj[0, 0] * angles * np.sign(local[:, 0]) + proj[0, 2]) * 0.5 * w + 0.5 * w,
+                              np.full_like(angles, (proj[1, 2] * 0.5 + 0.5) * h)])
+    n = len(angles)
+    splats = dict(means=means.astype(np.float32), log_scales=np.log(np.full((n, 3), 0.01, np.float32)),
+                  rot_quats=np.tile(np.float32([[1, 0, 0, 0]]), (n, 1)), opacities=np.full(n, 0.9, np.float32),
+                  color_logits=np.zeros((n, 3), np.float32))
+    return splats, pixels
+
+
+def test_the_fisheye_draws_splats_beside_and_behind_its_lens_where_it_sees_them(gpu_device) -> None:
+    camera = _fisheye_camera(np.radians(110))
+    splats, pixels = _dots(camera, [80.0, -100.0])
+    alpha = _render(gpu_device, camera, False, splats)[..., 3]
+    ys, xs = np.mgrid[0:H, 0:W] + 0.5
+    for pixel in pixels:
+        near = np.hypot(xs - pixel[0], ys - pixel[1]) < 6
+        assert alpha[near].sum() > 0.3, pixel
+        centre = np.array([(xs * alpha)[near].sum(), (ys * alpha)[near].sum()]) / alpha[near].sum()
+        np.testing.assert_allclose(centre, pixel, atol=0.35)
+    assert alpha[np.hypot(xs[..., None] - pixels[:, 0], ys[..., None] - pixels[:, 1]).min(-1) >= 6].max() < 1e-3
+
+
+def test_the_fisheye_leaves_out_splats_past_theta_max(gpu_device) -> None:
+    camera = _fisheye_camera(np.radians(100))
+    splats, _ = _dots(camera, [40.0, 105.0])
+    alone = {k: v[:1] for k, v in splats.items()}
+    np.testing.assert_array_equal(_render(gpu_device, camera, False, splats), _render(gpu_device, camera, False, alone))
+
+
+def _around(n: int = 200, seed: int = 9) -> dict:
+    """Splats all around the fisheye camera at (0, 0, -3), behind it too."""
+    rng = np.random.default_rng(seed)
+    d = rng.normal(size=(n, 3))
+    means = (d / np.linalg.norm(d, axis=1, keepdims=True) * rng.uniform(1.0, 4.0, (n, 1)) + [0, 0, -3])
+    return dict(means=means.astype(np.float32), log_scales=np.log(rng.uniform(0.05, 0.2, (n, 3))).astype(np.float32),
+                rot_quats=np.tile(np.float32([[1, 0, 0, 0]]), (n, 1)), opacities=rng.uniform(0.4, 0.9, n).astype(np.float32),
+                color_logits=rng.normal(0, 1, (n, 3)).astype(np.float32))
+
+
+def test_the_fisheye_cone_cull_keeps_what_the_fisheye_sees(gpu_device) -> None:
+    camera = _fisheye_camera(np.radians(120))
+    splats = _around()
+    on = _render(gpu_device, camera, True, splats)
+    assert on[..., 3].max() > 0.5
+    np.testing.assert_array_equal(on, _render(gpu_device, camera, False, splats))
+
+
+@pytest.mark.parametrize("fused", [False, True], ids=["split", "fused"])
+def test_a_fisheye_camera_trains(gpu_device, fused) -> None:
+    camera = _fisheye_camera(np.radians(100))
+    target = np.random.default_rng(4).uniform(0, 1, (H, W, 3)).astype(np.float32)
+    pipeline = TestPipeline(device=gpu_device, width=W, height=H, max_splats=256, fused_step=fused)
+    pipeline.set_gaussians(**_around())
+    before = pipeline.primitives.read()
+    for _ in range(3):
+        pipeline.targets.set_image(target)
+        pipeline.train_step(camera)
+    pipeline.runtime.wait_for_idle()
+    assert pipeline.rasterizer.lens == 2
+    after = pipeline.primitives.read()
+    for name in after.dtype.names:
+        assert np.isfinite(after[name][:200]).all(), name
+    assert not np.array_equal(after["mean"][:200], before["mean"][:200])

@@ -76,7 +76,7 @@ class StructureDensifier(Densifier):
 
     def accumulate_scores(self, structure_tensor: spy.Texture, camera: spy.Buffer,
                           pass_idx: int, opacity_threshold: float = 0.05,
-                          per_view_grad_thresh: float = 0.0, lens: bool = False) -> None:
+                          per_view_grad_thresh: float = 0.0, lens: int = 0) -> None:
         """Fold this view's eta sample into the accumulators. ``lens``: the camera keeps its lens (#54).
 
         Must run after the backward and before the statistics accumulation clears the screen

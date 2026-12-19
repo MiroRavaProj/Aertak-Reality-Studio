@@ -110,8 +110,11 @@ void scoreStructureAware(
     LensCoefficients lens = lensOf(cam);
     projectMeanThroughLens<CameraLens>(g.mean, cam.view_matrix, cam.proj_matrix, frame_dim, lens,
                                        mean_vs, mean_px, clip_w);
-    if (mean_vs.z <= 0.0) return;   // behind camera; no observation this view
-    if (clip_w <= 0.0) return;      // behind clip plane
+    if (CameraLens.kPerspective)
+    {
+        if (mean_vs.z <= 0.0) return;   // behind camera; no observation this view
+        if (clip_w <= 0.0) return;      // behind clip plane
+    }
     if (!lensTrusts<CameraLens>(mean_vs, lens)) return;
 
     float3x3 J = projectionJacobianThroughLens<CameraLens>(mean_vs, cam.proj_matrix, frame_dim, lens);

@@ -15,6 +15,14 @@ LENS_OPENCV = 1
 LENS_FISHEYE = 2
 
 
+def lens_kind(camera) -> int:
+    """Which kernels draw ``camera``: LENS_PINHOLE, LENS_OPENCV or LENS_FISHEYE."""
+    lens = getattr(camera, "lens", None)
+    if lens is None:
+        return LENS_PINHOLE
+    return LENS_FISHEYE if lens.model == "fisheye" else LENS_OPENCV
+
+
 def pack_camera(camera: Camera, lens_exponent: float = 0.0) -> np.ndarray:
     """The camera as the shaders read it: ``CAMERA_FLOATS`` float32 values (the lens model as uint bits)."""
     data = np.zeros(CAMERA_FLOATS, dtype=np.float32)

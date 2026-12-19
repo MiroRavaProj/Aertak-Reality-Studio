@@ -19,7 +19,7 @@ from engine.backend.memory.buffers import (
 )
 from engine.common.lens import COS4_SRGB_EXPONENT
 from engine.config.config import IterationContextualVariables, RasterConfig
-from engine.backend.render.camera_data import CAMERA_BYTES, pack_camera
+from engine.backend.render.camera_data import CAMERA_BYTES, lens_kind, pack_camera
 from engine.data.dataset import Camera
 
 
@@ -69,7 +69,7 @@ class Rasterizer(ComputePass):
         self._sort = sort
         self._depth_sort = RadixSort(commands, kernels, raster.depth_sort)
         self.config = config
-        self.lens = False   # whether the uploaded camera keeps its lens (#54)
+        self.lens = 0   # the uploaded camera's lens kind (camera_data.lens_kind; 0 the pinhole)
         self.natural_vignetting: float = 0.0  # Existing False/True map to flat/full strength.
         self.clip_box: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None
         self.max_log_scale: float | None = None  # The viewer hides splats larger than this.
@@ -152,7 +152,7 @@ class Rasterizer(ComputePass):
         data = pack_camera(camera, COS4_SRGB_EXPONENT * self.natural_vignetting)
         self.camera_buffer.copy_from_numpy(np.ascontiguousarray(data.view(np.uint8)))
         # A camera that keeps its lens runs the lens kernels (#54).
-        self.lens = camera.lens is not None
+        self.lens = lens_kind(camera)
 
     def record(self, camera: Camera, contextual: IterationContextualVariables) -> None:
         self.upload_camera(camera)

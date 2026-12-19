@@ -11,7 +11,7 @@ from engine.backend.compute.gpu import CommandRecorder
 from engine.backend.compute.kernels import KernelLibrary
 from engine.backend.compute.passes import ComputePass
 from engine.backend.memory.buffers import MipResources, PrimitiveStorage
-from engine.backend.render.camera_data import CAMERA_FLOATS, pack_camera
+from engine.backend.render.camera_data import CAMERA_FLOATS, lens_kind, pack_camera
 from engine.data.dataset import Camera
 
 
@@ -33,7 +33,7 @@ class MipFilter(ComputePass):
         self._capacity = capacity
         self.cameras: spy.Buffer | None = None
         self.num_cameras = 0
-        self.lens = False
+        self.lens = 0
         self.filter_coef = 0.0
         # Cameras nearer to a splat than this don't set its filter. 0.2 is Mip-Splatting's value for
         # its normalised scenes; a training sets it from the scene extent (#105).
@@ -57,7 +57,8 @@ class MipFilter(ComputePass):
         self.cameras = buffer
         self.num_cameras = len(cameras)
         # One camera with a lens: every camera goes through the lens kernel; a pinhole is its identity (#54).
-        self.lens = any(camera.lens is not None for camera in cameras)
+        # A fisheye scene has fisheyes only (the aligner does not mix them).
+        self.lens = max((lens_kind(camera) for camera in cameras), default=0)
         self.filter_coef = float(np.sqrt(0.2) / max(max_focal, 1e-8))
 
     def record(self) -> None:

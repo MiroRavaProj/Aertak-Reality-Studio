@@ -4,9 +4,12 @@
 // mean m projects to pixel = F d(m.xy / m.z) + c, and EWA linearises the whole map at the mean,
 // J = F D(x) P(m) with D = dd/dx. The pinhole is the identity and leaves every pinhole kernel as it was.
 //
-// Kernels see the lens as `CameraLens`: PinholeLens, or OpenCVLens when the session defines TRAIN_LENS_OPENCV.
-// The Python side compiles the kernels that project splats a second time with that define and picks them
-// for cameras that keep their lens (engine.backend.compute.kernels.KernelLibrary.lens).
+// A fisheye (#55) projects by the angle from its axis instead, m = theta_d(theta) / rho * p.xy, so that
+// points beside and behind the lens's plane project; its depth is the range |p|.
+//
+// Kernels see the lens as `CameraLens`: PinholeLens, OpenCVLens when the session defines TRAIN_LENS_OPENCV,
+// FisheyeLens when it defines TRAIN_LENS_FISHEYE. The Python side compiles the kernels that project splats
+// again with that define and picks them per camera (engine.backend.compute.kernels.KernelLibrary.lens).
 
 #ifndef TRAINER_LENS_SLANG
 #define TRAINER_LENS_SLANG
@@ -18,7 +21,7 @@ struct LensCoefficients
     float3 k_num;          // k1 k2 k3
     float3 k_den;          // k4 k5 k6
     float2 p;              // p1 p2
-    float r2_max;          // trust radius squared: past it the polynomial folds back
+    float r2_max;          // trust radius squared: past it the polynomial folds back (fisheye: theta_max)
     float2 half_extent;    // undistorted half width and height of the picture
 };
 
@@ -47,22 +50,31 @@ LensCoefficients lensOf(CameraData cam)
 interface ILens
 {
     static const bool kIsIdentity;
-    // Distorted normalised coordinates of undistorted x.
+    // Perspective lenses divide by z first and distort x = p.xy / p.z; the fisheye projects by angle.
+    static const bool kPerspective;
+    // Distorted normalised coordinates of undistorted x (perspective lenses).
     [Differentiable]
     static float2 distort(float2 x, no_diff LensCoefficients c);
+    // Distorted normalised coordinates of the view-space point p.
+    [Differentiable]
+    static float2 projectDirection(float3 p, no_diff LensCoefficients c);
 }
 
 struct PinholeLens : ILens
 {
     static const bool kIsIdentity = true;
+    static const bool kPerspective = true;
     [Differentiable]
     static float2 distort(float2 x, no_diff LensCoefficients c) { return x; }
+    [Differentiable]
+    static float2 projectDirection(float3 p, no_diff LensCoefficients c) { return p.xy / p.z; }
 }
 
 // COLMAP's OPENCV and FULL_OPENCV (rational radial, tangential); the radial-only models zero-extended into it.
 struct OpenCVLens : ILens
 {
     static const bool kIsIdentity = false;
+    static const bool kPerspective = true;
     [Differentiable]
     static float2 distort(float2 x, no_diff LensCoefficients c)
     {
@@ -72,6 +84,30 @@ struct OpenCVLens : ILens
         float2 t = float2(2.0 * c.p.x * x.x * x.y + c.p.y * (r2 + 2.0 * x.x * x.x),
                           c.p.x * (r2 + 2.0 * x.y * x.y) + 2.0 * c.p.y * x.x * x.y);
         return x * (num / den) + t;
+    }
+    [Differentiable]
+    static float2 projectDirection(float3 p, no_diff LensCoefficients c) { return distort(p.xy / p.z, c); }
+}
+
+// COLMAP's OPENCV_FISHEYE (Kannala-Brandt): theta_d = theta (1 + k1 theta^2 + k2 theta^4 + k3 theta^6 +
+// k4 theta^8), k1..k3 in k_num, k4 in k_den.x, theta_max in r2_max (#55).
+struct FisheyeLens : ILens
+{
+    static const bool kIsIdentity = false;
+    static const bool kPerspective = false;
+    [Differentiable]
+    static float2 distort(float2 x, no_diff LensCoefficients c) { return projectDirection(float3(x, 1.0), c); }
+    [Differentiable]
+    static float2 projectDirection(float3 p, no_diff LensCoefficients c)
+    {
+        float rho2 = dot(p.xy, p.xy);
+        float rho = sqrt(max(rho2, 1e-30));
+        float theta = atan2(rho, p.z);
+        float t2 = theta * theta;
+        float theta_d = theta * (1.0 + t2 * (c.k_num.x + t2 * (c.k_num.y + t2 * (c.k_num.z + t2 * c.k_den.x))));
+        // On the axis theta_d / rho tends to 1 / z: the pinhole.
+        float scale = rho2 > 1e-12 * p.z * p.z ? theta_d / rho : 1.0 / p.z;
+        return scale * p.xy;
     }
 }
 
@@ -85,10 +121,31 @@ float2x2 lensJacobian<L : ILens>(float2 x, no_diff LensCoefficients c)
                     dx.y, dy.y);
 }
 
-// Whether the splat whose view-space mean is mean_vs is inside the radius where the lens is a lens.
+// dm/dp of projectDirection (rows: output, columns: input) from three forward-mode passes.
+[Differentiable]
+float2x3 directionJacobian<L : ILens>(float3 p, no_diff LensCoefficients c)
+{
+    float2 dx = fwd_diff(L.projectDirection)(diffPair(p, float3(1.0, 0.0, 0.0)), c).d;
+    float2 dy = fwd_diff(L.projectDirection)(diffPair(p, float3(0.0, 1.0, 0.0)), c).d;
+    float2 dz = fwd_diff(L.projectDirection)(diffPair(p, float3(0.0, 0.0, 1.0)), c).d;
+    return float2x3(dx.x, dy.x, dz.x,
+                    dx.y, dy.y, dz.y);
+}
+
+// Depth for sorting and the near cull: z for perspective lenses, the range for a fisheye.
+[Differentiable]
+float lensDepth<L : ILens>(float3 p)
+{
+    if (L.kPerspective) return p.z;
+    return length(p);
+}
+
+// Whether the splat whose view-space mean is mean_vs is inside the radius where the lens is a lens
+// (a fisheye: within theta_max of its axis).
 bool lensTrusts<L : ILens>(float3 mean_vs, LensCoefficients c)
 {
     if (L.kIsIdentity) return true;
+    if (!L.kPerspective) return atan2(length(mean_vs.xy), mean_vs.z) <= c.r2_max;
     float2 x = mean_vs.xy / mean_vs.z;
     return dot(x, x) <= c.r2_max;
 }
@@ -106,6 +163,31 @@ float lensMagnification<L : ILens>(float2 x, LensCoefficients c)
     return sqrt(mid + sqrt(max(0.25 * (a - d) * (a - d) + b * b, 0.0)));
 }
 
+// The distance at which the lens samples the splat at view-space p as finely as a pinhole at that depth:
+// z for the pinhole, z over the local magnification for a lens (the Mip 3D filter's sampling rate).
+float lensSampleDepth<L : ILens>(float3 p, LensCoefficients c)
+{
+    if (L.kIsIdentity) return p.z;
+    if (L.kPerspective) return p.z / lensMagnification<L>(p.xy / p.z, c);
+    float2x3 J = directionJacobian<L>(p, c);
+    float a = dot(J[0], J[0]);
+    float b = dot(J[0], J[1]);
+    float d = dot(J[1], J[1]);
+    float mid = 0.5 * (a + d);
+    return rsqrt(max(mid + sqrt(max(0.25 * (a - d) * (a - d) + b * b, 0.0)), 1e-30));
+}
+
+// Whether a box can be seen by a fisheye: its bounding sphere's angle from the axis, less its angular
+// radius, is within theta_max (the cluster cull's cone, #55).
+bool coneSeesBox(float4x4 view, float3 bmin, float3 bmax, float theta_max)
+{
+    float3 centre = mul(view, float4(0.5 * (bmin + bmax), 1.0)).xyz;
+    float radius = 0.5 * length(bmax - bmin);
+    float dist = length(centre);
+    if (dist <= radius) return true;
+    return atan2(length(centre.xy), centre.z) - asin(radius / dist) <= theta_max;
+}
+
 // The pinhole projection that encloses everything the lens sees: the cluster cull's frustum.
 float4x4 lensCullProjection<L : ILens>(CameraData cam)
 {
@@ -121,6 +203,8 @@ float4x4 lensCullProjection<L : ILens>(CameraData cam)
 
 #if defined(TRAIN_LENS_OPENCV)
 typealias CameraLens = OpenCVLens;
+#elif defined(TRAIN_LENS_FISHEYE)
+typealias CameraLens = FisheyeLens;
 #else
 typealias CameraLens = PinholeLens;
 #endif

@@ -49,16 +49,18 @@ class ComputePass:
         self._k = kernels.load(specs)
         self._library = kernels
         self._specs = specs
-        self._k_lens: SimpleNamespace | None = None
+        self._k_lens: dict[int, SimpleNamespace] = {}
 
-    def _kernels(self, lens: bool) -> SimpleNamespace:
-        """This pass's kernels; with ``lens``, those of ``LENS_KERNELS`` built for a camera with a lens."""
-        if not lens:
+    def _kernels(self, lens: int) -> SimpleNamespace:
+        """This pass's kernels; for a camera's ``lens`` kind (camera_data.lens_kind, 0 the pinhole), those
+        of ``LENS_KERNELS`` built for that lens."""
+        kind = int(lens)
+        if not kind:
             return self._k
-        if self._k_lens is None:
+        if kind not in self._k_lens:
             names = {name: self._specs[name] for name in self.LENS_KERNELS if name in self._specs}
-            self._k_lens = SimpleNamespace(**{**vars(self._k), **vars(self._library.lens().load(names))})
-        return self._k_lens
+            self._k_lens[kind] = SimpleNamespace(**{**vars(self._k), **vars(self._library.lens(kind).load(names))})
+        return self._k_lens[kind]
 
     @property
     def commands(self) -> CommandRecorder:

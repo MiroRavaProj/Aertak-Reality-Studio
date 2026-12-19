@@ -52,3 +52,23 @@ float4 opencvJacobian(float2 x, float3 k_num, float3 k_den, float2 p)
     float2x2 D = lensJacobian<OpenCVLens>(x, _coefficients(k_num, k_den, p));
     return float4(D[0][0], D[0][1], D[1][0], D[1][1]);
 }
+
+// The fisheye of #55: k1..k3 in k_num, k4 in k_den.x.
+LensCoefficients _fisheye(float4 k)
+{
+    LensCoefficients c = _coefficients(k.xyz, float3(k.w, 0.0, 0.0), float2(0.0, 0.0));
+    c.r2_max = 3.14;
+    return c;
+}
+
+float2 fisheyeProject(float3 p, float4 k)
+{
+    return FisheyeLens.projectDirection(p, _fisheye(k));
+}
+
+// Row ``row`` of dm/dp.
+float3 fisheyeJacobianRow(float3 p, float4 k, uint row)
+{
+    float2x3 J = directionJacobian<FisheyeLens>(p, _fisheye(k));
+    return row == 0u ? J[0] : J[1];
+}

@@ -10,7 +10,7 @@ import numpy as np
 
 from engine.config.config import KNN_FLOOR_PER_EXTENT_SQ, NEAR_PER_EXTENT
 from engine.data.dataset import Camera
-from engine.data.distortion import LENS_MODELS, lens_of
+from engine.data.distortion import FISHEYE_MODELS, LENS_MODELS, lens_of
 from engine.sfm import reference as ref
 
 _SH_C0 = 0.28209479177387814
@@ -59,6 +59,10 @@ def _camera_record(model: str, width: int, height: int, params) -> dict:
         fx = fy = f_
     elif model == "PINHOLE":
         fx, fy, cx, cy = params
+    elif model in FISHEYE_MODELS:
+        if len(params) != 8:
+            raise ValueError(f"COLMAP camera model {model} has 8 parameters, not {len(params)}")
+        fx, fy, cx, cy = params[:4]
     elif model in LENS_MODELS:
         info = ref.model_info(model)
         if len(params) != info.num_params:
@@ -168,6 +172,20 @@ def _find_sparse_dir(scene_dir: Path) -> tuple[Path | None, str]:
     return None, ""
 
 
+def _fisheye_angles(sparse_dir: Path) -> dict[int, float]:
+    """The widest angle each fisheye camera's photos show, from the aligner's ``fisheye.json`` beside the
+    model (#55); empty without one."""
+    path = Path(sparse_dir) / "fisheye.json"
+    if not path.is_file():
+        return {}
+    import json
+    try:
+        cameras = json.loads(path.read_text(encoding="utf-8")).get("cameras", {})
+        return {int(k): float(v["theta_max"]) for k, v in cameras.items()}
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return {}
+
+
 def _parse_cameras_bin(path: Path) -> dict[int, dict]:
     """As :func:`_parse_cameras`; models that training cannot draw yet are skipped."""
     cameras: dict[int, dict] = {}
@@ -180,7 +198,7 @@ def _parse_cameras_bin(path: Path) -> dict[int, dict]:
                 raise ValueError(f"unknown COLMAP camera model id {model_id}")
             params = struct.unpack(f"<{count}d", f.read(count * 8))
             model = _MODEL_NAMES[model_id]
-            if model in ("SIMPLE_PINHOLE", "PINHOLE") or model in LENS_MODELS:
+            if model in ("SIMPLE_PINHOLE", "PINHOLE") or model in LENS_MODELS or model in FISHEYE_MODELS:
                 cameras[cam_id] = _camera_record(model, int(w), int(h), params)
     return cameras
 
@@ -341,7 +359,8 @@ def load_colmap(
 
     image_entries: list[ColmapImageEntry] = []
     # A camera that kept its lens is drawn through it (#54); normalised coordinates hold at every size.
-    lenses = {cam_id: lens_of(cam["model"], cam["params"], cam["width"], cam["height"])
+    seen = _fisheye_angles(sparse_dir)
+    lenses = {cam_id: lens_of(cam["model"], cam["params"], cam["width"], cam["height"], seen.get(cam_id))
               for cam_id, cam in cams.items()}
     if any(lens is not None for lens in lenses.values()):
         print(f"[colmap] {sum(lens is not None for lens in lenses.values())} of {len(cams)} cameras keep their "

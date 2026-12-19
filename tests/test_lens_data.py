@@ -122,7 +122,8 @@ def test_the_binary_reader_reads_every_model_with_its_own_parameter_count(tmp_pa
     path = tmp_path / "cameras.bin"
     path.write_bytes(data)
     cameras = _parse_cameras_bin(path)
-    assert sorted(cameras) == [1, 3, 4]                  # the fisheye waits for #55
+    assert sorted(cameras) == [1, 2, 3, 4]
+    assert cameras[2]["model"] == "OPENCV_FISHEYE" and cameras[2]["params"][4] == 0.1
     assert cameras[1]["model"] == "OPENCV" and cameras[1]["params"][4] == -0.1
     assert cameras[3]["model"] == "FULL_OPENCV" and cameras[3]["params"][-3] == 0.01
     assert cameras[4] == {"model": "PINHOLE", "width": 640, "height": 480, "fx": 500.0, "fy": 501.0,
@@ -165,3 +166,43 @@ def test_the_image_circle_is_the_pixels_inside_theta_max() -> None:
     y, x = np.mgrid[0:400, 0:400] + 0.5
     inside = np.hypot(x - 200, y - 200) <= 100 * np.pi / 2
     assert (mask != inside).sum() <= 4
+
+
+def test_a_fisheye_scene_loads_with_its_lens_and_angle(tmp_path) -> None:
+    import json
+    _write_model(tmp_path, "1 OPENCV_FISHEYE 400 300 120 121 200 150 0.02 -0.01 0.003 -0.0005")
+    loaded = load_colmap(tmp_path).images[0].camera
+    assert loaded.lens.model == "fisheye" and loaded.lens.k[:4] == pytest.approx(FISHEYE_K)
+    assert loaded.proj_matrix[0, 0] == pytest.approx(2 * 120 / 400)
+    # Without the aligner's record: as far as the picture's corner reaches (250 px at about 120 px per
+    # radian), here past where this lens folds, so the fold.
+    from engine.data.distortion import fisheye_fold
+    assert loaded.lens.theta_max == pytest.approx(fisheye_fold(FISHEYE_K))
+    (tmp_path / "sparse" / "0" / "fisheye.json").write_text(
+        json.dumps({"cameras": {"1": {"theta_max": 1.5, "degrees": 85.9}}}))
+    assert load_colmap(tmp_path).images[0].camera.lens.theta_max == pytest.approx(1.5)
+
+
+def test_an_equidistant_fisheye_always_keeps_its_lens() -> None:
+    from engine.data.distortion import lens_of
+    lens = lens_of("OPENCV_FISHEYE", [100.0, 100.0, 200.0, 150.0, 0.0, 0.0, 0.0, 0.0], 400, 300)
+    assert lens is not None and lens.model == "fisheye"
+
+
+def test_the_image_circle_follows_the_camera() -> None:
+    from engine.backend.render.camera_data import LENS_FISHEYE, pack_camera
+    from engine.data.colmap import _projection_matrix
+    from engine.data.dataset import Camera
+    from engine.data.distortion import fisheye_lens, image_circle
+    proj = _projection_matrix(100.0, 100.0, 200.0, 150.0, 400, 300, 0.01, 100.0)
+    camera = Camera(np.eye(4, dtype=np.float32), proj, (400, 300),
+                    lens=fisheye_lens([100.0, 100.0, 200.0, 150.0, 0.0, 0.0, 0.0, 0.0], 400, 300, np.pi / 2))
+    mask = image_circle(camera, 400, 300)
+    y, x = np.mgrid[0:300, 0:400] + 0.5
+    assert (mask != (np.hypot(x - 200, y - 150) <= 100 * np.pi / 2)).sum() <= 4
+    half = image_circle(camera, 200, 150)                  # the same circle at half the size
+    assert abs(int(half.sum()) * 4 - int(mask.sum())) < 0.02 * mask.sum()
+    assert image_circle(Camera(np.eye(4, dtype=np.float32), proj, (400, 300)), 400, 300) is None
+    packed = pack_camera(camera)
+    assert packed[35:36].view(np.uint32)[0] == LENS_FISHEYE
+    assert packed[36:40].tolist() == pytest.approx([0.0, 0.0, 0.0, np.pi / 2])

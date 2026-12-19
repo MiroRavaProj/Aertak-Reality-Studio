@@ -13,6 +13,7 @@ threads: the photos' JPEG decoding and encoding is CPU work either way, and a GP
 full readback per photo."""
 from __future__ import annotations
 
+import shutil
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
@@ -29,6 +30,7 @@ from engine.survey import colmap_io as io
 MODEL_NAMES = {0: "SIMPLE_PINHOLE", 1: "PINHOLE", 2: "SIMPLE_RADIAL", 3: "RADIAL", 4: "OPENCV",
                6: "FULL_OPENCV"}
 PINHOLE = 1
+OPENCV_FISHEYE = 5
 FULL_OPENCV = 6
 JPEG_QUALITY = 95
 # Full colour resolution: a 4:2:0 file halves it, and the splats would learn the loss (#53).
@@ -186,7 +188,9 @@ def undistort_model(model_dir: Path, images: Path, out: Path, max_size: int,
     whose photos all have one is made from them at their resolution, the model's intrinsics
     scaled to it, instead of from the reduced copies in ``images`` (#53). ``keep_lens``: a camera
     with a lens keeps it, written as FULL_OPENCV, and its pictures are only reduced: training draws
-    through the lens on every pixel the photo has (#54). Panorama faces stay pinholes."""
+    through the lens on every pixel the photo has (#54). A fisheye always keeps its lens, past 90
+    degrees no pinhole holds it (#55), with the aligner's ``fisheye.json`` beside the model. Panorama
+    faces stay pinholes."""
     model = io.read_model(model_dir)
     sources = sources or {}
     cameras, faces, plans = [], {}, {}
@@ -198,6 +202,22 @@ def undistort_model(model_dir: Path, images: Path, out: Path, max_size: int,
             width = cube.width_of(originals[model.names[model.camera_ids.index(cid)]])
             faces[cid] = size = cube.face_size(width, max_size if max_size > 0 else width)
             cameras.append((cid, PINHOLE, size, size, (size / 2, size / 2, size / 2, size / 2)))
+            continue
+        if mid == OPENCV_FISHEYE:
+            members = names_of.get(cid, [])
+            if members and all(n in sources for n in members):
+                files = {n: Path(sources[n]) for n in members}
+                sw, sh = photo_size(files[members[0]])
+                params = (params[0] * sw / w, params[1] * sh / h, params[2] * sw / w, params[3] * sh / h,
+                          *params[4:8])
+                w, h = sw, sh
+            else:
+                files = {n: images / n for n in members}
+            target = capped(Pinhole(w, h, *params[:4]), max_size)
+            sx, sy = target.width / w, target.height / h
+            kept = (params[0] * sx, params[1] * sy, params[2] * sx, params[3] * sy, *params[4:8])
+            plans[cid] = ("OPENCV_FISHEYE", params, None, (target.width, target.height), files)
+            cameras.append((cid, OPENCV_FISHEYE, target.width, target.height, tuple(float(v) for v in kept)))
             continue
         name = MODEL_NAMES.get(mid)
         if name is None:
@@ -259,4 +279,7 @@ def undistort_model(model_dir: Path, images: Path, out: Path, max_size: int,
     if faces:
         model = _into_faces(model, set(faces))
     io.write_model(model, out / "sparse")
+    if (Path(model_dir) / "fisheye.json").is_file():
+        # Angles from the axis: the same at any picture size.
+        shutil.copyfile(Path(model_dir) / "fisheye.json", out / "sparse" / "fisheye.json")
     return model

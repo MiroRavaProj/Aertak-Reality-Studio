@@ -87,7 +87,7 @@ void computeMip3DFilter(
         LensCoefficients lens = lensOf(cam);
         projectMeanThroughLens<CameraLens>(mean, cam.view_matrix, cam.proj_matrix, cam.image_size, lens,
                                            vs, px, clip_w);
-        float z = vs.z;
+        float z = lensDepth<CameraLens>(vs);
         if (z <= min_depth)
             continue;
         if (!lensTrusts<CameraLens>(vs, lens))
@@ -103,7 +103,7 @@ void computeMip3DFilter(
             continue;
 
         // A lens magnifies the picture locally: its pixels sample the splat more finely (#54).
-        min_z = min(min_z, z / lensMagnification<CameraLens>(vs.xy / z, lens));
+        min_z = min(min_z, lensSampleDepth<CameraLens>(vs, lens));
         any_valid = true;
     }
 

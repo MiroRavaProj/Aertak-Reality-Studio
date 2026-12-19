@@ -22,7 +22,7 @@ class KernelLibrary:
         self.device = device
         self.session = device.slang_session if session is None else session
         self._kernels: dict[tuple[str, str], spy.ComputeKernel] = {}
-        self._lens: KernelLibrary | None = None
+        self._lens: dict[int, KernelLibrary] = {}
 
     def kernel(self, path: str, entry: str) -> spy.ComputeKernel:
         key = (path, entry)
@@ -31,12 +31,13 @@ class KernelLibrary:
             self._kernels[key] = self.device.create_compute_kernel(program)
         return self._kernels[key]
 
-    def lens(self) -> KernelLibrary:
-        """The same kernels with ``LENS_OPENCV`` defined: they draw through a camera's OpenCV lens (#54).
-        Their own session, made the first time; every pinhole kernel stays as it is."""
-        if self._lens is None:
-            self._lens = KernelLibrary(self.device, derived_session(self.device, self.session, {"TRAIN_LENS_OPENCV": "1"}))
-        return self._lens
+    def lens(self, kind: int = 1) -> KernelLibrary:
+        """The same kernels built for a camera's lens: kind 1 OpenCV (#54), 2 fisheye (#55). Their own
+        session, made the first time; every pinhole kernel stays as it is."""
+        if kind not in self._lens:
+            define = {1: "TRAIN_LENS_OPENCV", 2: "TRAIN_LENS_FISHEYE"}[kind]
+            self._lens[kind] = KernelLibrary(self.device, derived_session(self.device, self.session, {define: "1"}))
+        return self._lens[kind]
 
     def load(self, specs: KernelSpecs) -> SimpleNamespace:
         return SimpleNamespace(**{name: self.kernel(path, entry)

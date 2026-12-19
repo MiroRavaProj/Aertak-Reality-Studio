@@ -123,13 +123,19 @@ void cullClustersFrustum(
     uint c = dtid.x;
     if (c >= num_clusters) return;
 
+    float3 bmin = cluster_aabb_min[c].xyz;
+    float3 bmax = cluster_aabb_max[c].xyz;
+    if (!CameraLens.kPerspective)
+    {
+        // A fisheye sees a cone, past 90 degrees too (#55).
+        cluster_visible[c] = coneSeesBox(camera[0].view_matrix, bmin, bmax, camera[0].k_radial.w) ? 1u : 0u;
+        return;
+    }
+
     // Row-major matrices: mul(proj, view) maps world -> clip.
     // A lens sees past the pinhole field: the frustum encloses its undistorted field (#54).
     float4x4 mvp = mul(lensCullProjection<CameraLens>(camera[0]), camera[0].view_matrix);
     float4 planes[6];
     extractFrustumPlanes(mvp, planes);
-
-    float3 bmin = cluster_aabb_min[c].xyz;
-    float3 bmax = cluster_aabb_max[c].xyz;
     cluster_visible[c] = aabbInFrustum(bmin, bmax, planes) ? 1u : 0u;
 }

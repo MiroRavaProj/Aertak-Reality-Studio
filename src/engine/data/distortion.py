@@ -12,6 +12,7 @@ size its camera is trained at.
 
 from __future__ import annotations
 
+import functools
 from dataclasses import dataclass
 
 import numpy as np
@@ -89,9 +90,12 @@ def trust_radius2(k8) -> float:
     return lo * lo
 
 
-def lens_of(model: str, params, width: int, height: int) -> Lens | None:
+def lens_of(model: str, params, width: int, height: int, theta_max: float | None = None) -> Lens | None:
     """The lens of a COLMAP camera with ``params`` at ``width`` x ``height``; None for a pinhole or a
-    lens with every coefficient zero (it is a pinhole)."""
+    lens with every coefficient zero (it is a pinhole). A fisheye always has one; ``theta_max``, the widest
+    angle its photos show (the aligner's fisheye.json), else that of the picture's furthest corner."""
+    if model in FISHEYE_MODELS:
+        return fisheye_lens(params, width, height, theta_max)
     k8 = coefficients(model, params)
     if k8 is None or not any(k8):
         return None
@@ -174,3 +178,38 @@ def fisheye_mask(k4, theta_max: float, fx: float, fy: float, cx: float, cy: floa
     radius = np.hypot(u[None, :], v[:, None])
     theta, ok = fisheye_theta(radius, k4, theta_max)
     return ok & (theta <= theta_max)
+
+
+def fisheye_lens(params, width: int, height: int, theta_max: float | None = None) -> Lens:
+    """The lens of an OPENCV_FISHEYE camera (fx fy cx cy k1 k2 k3 k4), trusted up to ``theta_max``, the fold
+    and :data:`LARGEST_ANGLE`, whichever is first; by default up to the picture's furthest corner."""
+    fx, fy, cx, cy, *k = (float(v) for v in params)
+    fold = fisheye_fold(k)
+    if theta_max is None or not np.isfinite(theta_max):
+        corner = max(np.hypot((x - cx) / fx, (y - cy) / fy) for x in (0, width) for y in (0, height))
+        theta, ok = fisheye_theta(np.array([corner]), k, fold)
+        theta_max = float(theta[0]) if ok[0] else fold
+    return Lens(k=(k[0], k[1], k[2], k[3], 0.0, 0.0), p=(0.0, 0.0), r2_max=0.0, half_extent=(0.0, 0.0),
+                model="fisheye", theta_max=float(min(theta_max, fold, LARGEST_ANGLE)))
+
+
+@functools.lru_cache(maxsize=16)
+def _circle(k: tuple, theta_max: float, fx: float, fy: float, cx: float, cy: float, width: int,
+            height: int) -> np.ndarray:
+    mask = fisheye_mask(k, theta_max, fx, fy, cx, cy, width, height)
+    mask.setflags(write=False)
+    return mask
+
+
+def image_circle(camera, width: int, height: int) -> np.ndarray | None:
+    """(height, width) bool of a fisheye camera's picture: the pixels inside its theta_max, the only ones
+    it sees (#55); None for any other camera, or when the circle holds the whole picture."""
+    lens = getattr(camera, "lens", None)
+    if lens is None or lens.model != "fisheye":
+        return None
+    proj = np.asarray(camera.proj_matrix, np.float64)
+    fx, fy = proj[0, 0] * width / 2, proj[1, 1] * height / 2
+    cx, cy = (proj[0, 2] + 1) * width / 2, (proj[1, 2] + 1) * height / 2
+    mask = _circle(tuple(float(v) for v in lens.k[:4]), float(lens.theta_max), float(fx), float(fy),
+                   float(cx), float(cy), int(width), int(height))
+    return None if mask.all() else mask

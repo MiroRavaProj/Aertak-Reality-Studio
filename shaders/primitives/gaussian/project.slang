@@ -74,7 +74,7 @@ void projectMeanThroughLens<L : ILens>(
     mean_vs = mul(world_to_view, float4(mean, 1.0)).xyz;
     float4 mean_clip = mul(view_to_clip, float4(mean_vs, 1.0));
     clip_w = mean_clip.w;
-    float2 d = L.distort(mean_vs.xy / mean_vs.z, lens);
+    float2 d = L.projectDirection(mean_vs, lens);
     float2 ndc = float2(view_to_clip[0][0], view_to_clip[1][1]) * d + float2(view_to_clip[0][2], view_to_clip[1][2]);
     mean_2d = (ndc * 0.5 + 0.5) * frame_dim;
 }
@@ -92,6 +92,12 @@ float3x3 projectionJacobianThroughLens<L : ILens>(
         return projectionJacobian(mean_vs, view_to_clip, frame_dim);
     float fx = view_to_clip[0][0] * frame_dim.x * 0.5;
     float fy = view_to_clip[1][1] * frame_dim.y * 0.5;
+    if (!L.kPerspective)
+    {
+        // A fisheye: no clamp, splats past theta_max are culled before they get here (#55).
+        float2x3 M = directionJacobian<L>(mean_vs, lens);
+        return float3x3(fx * M[0], fy * M[1], float3(0.0, 0.0, 0.0));
+    }
     float2 lim = 1.3 * lens.half_extent;
     float inv_z = 1.0 / mean_vs.z;
     float2 x = clamp(mean_vs.xy * inv_z, -lim, lim);
@@ -124,7 +130,7 @@ void projectGaussian3DTo2D<L : ILens>(
     float3 mean_vs;
     float clip_w;
     projectMeanThroughLens<L>(mean, world_to_view, view_to_clip, frame_dim, lens, mean_vs, mean_2d, clip_w);
-    depth_vs = mean_vs.z;
+    depth_vs = lensDepth<L>(mean_vs);
 
     // Mip-Splatting 3D smoothing filter: isotropic add of the world-space low-pass size in squared-scale space.
     float3 scale0 = exp(log_scale);
