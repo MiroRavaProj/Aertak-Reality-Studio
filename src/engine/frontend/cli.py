@@ -399,6 +399,10 @@ def build_parser() -> argparse.ArgumentParser:
                         default=RegularizationConfig.colour_range_weight,
                         help="weight of --colour-range above 1 (below 0 it is four times this): the "
                              "gradient on sh0 is 2 * SH_C0 * w * (how far the colour is out of range).")
+    parser.add_argument("--fused-step", choices=("on", "off"), default="on",
+                        help="on (default): the projection and SH backward, the regularizers and Adam run as one "
+                             "kernel per splat, without the 3D gradient buffers (80 B per splat less, #94). off: "
+                             "the separate kernels, for debugging.")
     parser.add_argument("--colour-grad-stats", default="", metavar="STEPS",
                         help="debug: at these comma-separated steps (e.g. 500,1500,3000) print the "
                              "50th/90th/99th percentile of the colour gradients Adam sees, per SH band, "

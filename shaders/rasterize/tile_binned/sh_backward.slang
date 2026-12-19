@@ -54,24 +54,15 @@ void shBackward(
     float3 rest[SH_REST_COEFFS] = loadSHRestActive(features_rest, gid, rest_floats,
                                                    active_coeffs);
 
-    // Primal (pre-clamp) color to reconstruct the forward's >=0 clamp mask.
-    float3 rgb_raw = shColorFromMean(g.sh0, rest, g.mean, cam, deg);
-    float3 mask = float3(rgb_raw.x > 0.0 ? 1.0 : 0.0,
-                         rgb_raw.y > 0.0 ? 1.0 : 0.0,
-                         rgb_raw.z > 0.0 ? 1.0 : 0.0);
-
-    // grad_color == SH_C0 * dL/d(rgb_clamped); route through the clamp.
-    float3 seed = (gaussianColor / SH_C0) * mask;
-
-    var dp_mean = diffPair(g.mean);
-    bwd_diff(shColorFromMeanDir)(g.sh0, rest, dp_mean, cam, deg, seed);
+    float3 mask, d_mean;
+    shMaskAndMeanGrad(g.sh0, g.mean, cam, deg, rest, gaussianColor, mask, d_mean);
 
     // DC gradient is grad_color for unclamped channels; zero the clamped ones.
     if (mask.x == 0.0) grad_color_r[gid] = fixed_t(0);
     if (mask.y == 0.0) grad_color_g[gid] = fixed_t(0);
     if (mask.z == 0.0) grad_color_b[gid] = fixed_t(0);
 
-    grad_mean_x[gid] = grad_mean_x[gid] + toFixed(dp_mean.d.x * position_unit);
-    grad_mean_y[gid] = grad_mean_y[gid] + toFixed(dp_mean.d.y * position_unit);
-    grad_mean_z[gid] = grad_mean_z[gid] + toFixed(dp_mean.d.z * position_unit);
+    grad_mean_x[gid] = grad_mean_x[gid] + toFixed(d_mean.x * position_unit);
+    grad_mean_y[gid] = grad_mean_y[gid] + toFixed(d_mean.y * position_unit);
+    grad_mean_z[gid] = grad_mean_z[gid] + toFixed(d_mean.z * position_unit);
 }

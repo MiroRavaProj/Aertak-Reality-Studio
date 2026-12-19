@@ -137,6 +137,7 @@ class TrainingPipeline:
         dead_splats: DeadSplatConfig | None = None,
         peak_half_life: float = 1.0,
         mean_noise: MeanNoiseConfig | None = None,
+        fused_step: bool = True,
     ) -> None:
         self.device = device
         self.slang_session = device.slang_session if slang_session is None else slang_session
@@ -171,6 +172,8 @@ class TrainingPipeline:
         self.stbn_config = stbn_config or StbnConfig()
         self.use_persplat_backward = use_persplat_backward
         self.use_flat_bucket_backward = use_flat_bucket_backward
+        # The fused per-splat step (#94) needs the per-splat backward's summed seeds; else the split chain.
+        self.fused_step = bool(fused_step) and use_persplat_backward and not viewer_only
         self._sh_rest_floats = sh_rest_coeffs(self.appearance_config.sh_degree) * 3
         self._structure_aware = densify_mode == DensificationMode.STRUCTURE_AWARE
         self._ppisp_views = () if viewer_only else tuple(ppisp_views)
@@ -206,6 +209,7 @@ class TrainingPipeline:
                      max_sort_pairs=self.max_sort_pairs, sh_rest_floats=self._sh_rest_floats)
         if not self.viewer_only:
             sizes["structure_aware"] = self._structure_aware
+            sizes["geometry_gradients"] = not self.fused_step
             sizes["ppisp_view_count"] = len(self._ppisp_views)
             sizes.update(self._tracking)
         return sizes
@@ -265,7 +269,8 @@ class TrainingPipeline:
             width=self.width, height=self.height, regularization=self.regularization_config,
             view_size=self.view_size_config, tracking=b.densification,
             last_rendered=b.densification.last_rendered, mean_noise=self.mean_noise,
-            camera=self.rasterizer)
+            camera=self.rasterizer, fused=self.fused_step)
+        self.backward.fused = self.fused_step
         self.densify_stats = DensifyStatistics(
             commands, kernels, primitive=b.primitive, resources=b.densification,
             gradients=b.gradients, cluster_visible=visible, capacity=capacity,
@@ -456,8 +461,9 @@ class TrainingPipeline:
                 if slot is not None:
                     ppisp.record_backward(output, gradient, slot)
                 self.record_backward(contextual)
-            with group("regularization"):
-                self.regularizer.record()
+            if not self.fused_step:  # The fused step adds the regularizers itself (#94).
+                with group("regularization"):
+                    self.regularizer.record()
             if not read_stats:
                 self._record_adam(lrs, contextual, slot, step)
         if read_stats:
@@ -470,7 +476,8 @@ class TrainingPipeline:
     def _record_adam(self, lrs: AdamLRs, contextual: IterationContextualVariables, slot, step: int) -> None:
         with self.commands.marker_group("adam"):
             self.optimizer.record(lrs, contextual.sh_degree, contextual.opacity_reg,
-                                  contextual.mean_noise, self._peak_scale(step + 1, contextual))
+                                  contextual.mean_noise, self._peak_scale(step + 1, contextual),
+                                  fused=self.backward.fused_kwargs() if self.fused_step else None)
             if slot is not None:
                 self.ppisp.record_step(slot, step, update=lrs.color != 0.0)
 

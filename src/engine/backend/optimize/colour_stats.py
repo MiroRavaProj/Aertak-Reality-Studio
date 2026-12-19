@@ -98,24 +98,32 @@ def colour_gradient_statistics(pipeline: TrainingPipeline, sh_degree: int, view_
         raw = _read_prefix(runtime, pipeline.buffers.gradients.params[name].storage, n * itemsize)
         colour.append(np.frombuffer(raw, dtype=fmt.dtype).astype(np.float64) / fmt.scale * inv_pixels)
     colour = np.stack(colour, axis=1) if n else np.zeros((0, 3))
+    records = pipeline.primitives.read()
+    sh = pipeline.buffers.sh
+    basis = values = None
+    if sh is not None and n:
+        # The backward's >= 0 clamp of the colour, as shBackward or the fused step (#94) applies it.
+        view = np.asarray(view_matrix, np.float64).reshape(4, 4)
+        towards = np.asarray(records["mean"], np.float64) - (-view[:3, :3].T @ view[:3, 3])
+        basis = sh_rest_basis(towards / np.maximum(np.linalg.norm(towards, axis=1, keepdims=True), 1e-30),
+                              sh_degree)
+        values = pipeline.primitives.read_features_rest(n).astype(np.float64)
+        padded = np.zeros((n, 45))
+        padded[:, :values.shape[1]] = values
+        raw = 0.5 + SH_C0 * np.asarray(records["sh0"], np.float64) + np.einsum("nk,nkc->nc", basis,
+                                                                               padded.reshape(n, 15, 3))
+        colour = colour * (raw > 0.0)
     stats: dict[str, Any] = {
         "splats": n,
         "colour_grad": magnitude_percentiles(colour if n else np.zeros(0)),
-        "colour_range": out_of_range_share(pipeline.primitives.read()["sh0"]),
+        "colour_range": out_of_range_share(records["sh0"]),
         "rest_grad": {},
         "rest_value": {},
     }
-
-    sh = pipeline.buffers.sh
-    if sh is None or sh_degree <= 0 or n == 0:
+    if basis is None or sh_degree <= 0:
         return stats
     active = min(sh_rest_coeffs(sh_degree) * 3, sh.rest_floats)
-    view = np.asarray(view_matrix, np.float64).reshape(4, 4)
-    centre = -view[:3, :3].T @ view[:3, 3]
-    towards = np.asarray(pipeline.primitives.read()["mean"], np.float64) - centre
-    basis = sh_rest_basis(towards / np.maximum(np.linalg.norm(towards, axis=1, keepdims=True), 1e-30), sh_degree)
     grad = (basis[:, :, None] * (colour / SH_C0)[:, None, :]).reshape(n, -1)[:, :sh.rest_floats]
-    values = pipeline.primitives.read_features_rest(n)
     for band, columns in band_columns(active).items():
         stats["rest_grad"][band] = magnitude_percentiles(grad[:, columns])
         stats["rest_value"][band] = magnitude_percentiles(values[:, columns])

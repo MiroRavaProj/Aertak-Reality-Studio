@@ -31,6 +31,9 @@ GRAD_SCALAR_COMPONENTS = (
     "opacity",
     "color_r", "color_g", "color_b",
 )
+# Written by projectionBackward / shBackward / addRegularization and read by adamStep only: the split chain.
+# The fused step (#94) keeps them in registers, so they are allocated at full size only when that chain runs.
+GRAD_GEOMETRY_COMPONENTS = GRAD_SCALAR_COMPONENTS[:10]
 GRAD_2D_SEED_COMPONENTS = ("mean2d_x", "mean2d_y", "conic_a", "conic_b", "conic_c", "amplitude")
 ETA_ACCUM_COMPONENTS = ("n_high", "n_low", "max_x", "max_y", "max_z")
 
@@ -467,8 +470,12 @@ def allocate(
     view_size: bool = False,
     peak_weight: bool = False,
     last_rendered: bool = False,
+    geometry_gradients: bool = False,
 ) -> GaussianBuffers:
     """Allocate everything forward, backward, Adam and densification use.
+
+    ``geometry_gradients``: the ten 3D gradient buffers at full size (80 B per splat with int64 accumulators),
+    for the split chain (``--fused-step off`` or the per-pixel backward); one element each for the fused step.
 
     ``view_size``: keep each splat's nearest camera distance for the view-relative size limit (8 B per splat).
     """
@@ -518,7 +525,9 @@ def allocate(
             moments=allocator.typed_buffer("ppisp.moments", "float", ppisp_view_count * PPISP_PARAMS * 2),
             gradients=allocator.fixed_buffer("ppisp.gradients", PPISP_GRADIENT_SHARDS * PPISP_PARAMS),
         )
-    grad_params = {name: allocator.fixed_buffer(f"grad_buffers[{name}]", max_splats)
+    grad_params = {name: allocator.fixed_buffer(
+                       f"grad_buffers[{name}]",
+                       max_splats if geometry_gradients or name not in GRAD_GEOMETRY_COMPONENTS else 1)
                    for name in GRAD_SCALAR_COMPONENTS}
     grad_seeds = {name: allocator.fixed_buffer(f"grad_2d_seed_buffers[{name}]", max_splats)
                   for name in GRAD_2D_SEED_COMPONENTS}

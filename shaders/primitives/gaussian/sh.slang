@@ -123,6 +123,22 @@ float3 shColorFromMeanDir(no_diff float3 sh0, no_diff float3 rest[SH_REST_COEFFS
     return evalSHColor(sh0, rest, dir, active_deg);
 }
 
+// The forward's >= 0 clamp of the colour and the view-direction gradient of the mean, from the colour
+// gradient (SH_C0 * dL/d clamped rgb), for shBackward and the fused step (#94). mask is 1 where a channel
+// passed the clamp; d_mean is per world unit.
+void shMaskAndMeanGrad(float3 sh0, float3 mean, float3 cam, int deg, float3 rest[SH_REST_COEFFS],
+                       float3 colour_grad, out float3 mask, out float3 d_mean)
+{
+    float3 rgb_raw = shColorFromMean(sh0, rest, mean, cam, deg);
+    mask = float3(rgb_raw.x > 0.0 ? 1.0 : 0.0,
+                  rgb_raw.y > 0.0 ? 1.0 : 0.0,
+                  rgb_raw.z > 0.0 ? 1.0 : 0.0);
+    float3 seed = (colour_grad / SH_C0) * mask;
+    var dp_mean = diffPair(mean);
+    bwd_diff(shColorFromMeanDir)(sh0, rest, dp_mean, cam, deg, seed);
+    d_mean = dp_mean.d;
+}
+
 // Loads RGB-interleaved fp16 rest coefficients from features_rest; `rest_floats` is the configured
 // storage width (3 * per-channel rest coeffs) and coefficients beyond it are zero-filled.
 float3[SH_REST_COEFFS] loadSHRest(StructuredBuffer<uint> features_rest, uint gid,
@@ -134,6 +150,32 @@ float3[SH_REST_COEFFS] loadSHRest(StructuredBuffer<uint> features_rest, uint gid
 // As loadSHRest, but reads only the first `active_coeffs` (clamped to storage) and zero-fills the rest;
 // with active_coeffs = (active_deg+1)^2 - 1 it is bit-identical for the bands evalSHColor uses.
 float3[SH_REST_COEFFS] loadSHRestActive(StructuredBuffer<uint> features_rest,
+                                        uint gid, uint rest_floats,
+                                        uint active_coeffs)
+{
+    float3 rest[SH_REST_COEFFS];
+    uint base = gid * halfFeatUints(rest_floats);
+    uint n_coeffs = min(rest_floats / 3u, active_coeffs);
+    [ForceUnroll]
+    for (uint k = 0u; k < uint(SH_REST_COEFFS); ++k)
+    {
+        if (k < n_coeffs)
+        {
+            uint s = k * 3u;
+            rest[k] = float3(readHalfScalar(features_rest, base, s),
+                             readHalfScalar(features_rest, base, s + 1u),
+                             readHalfScalar(features_rest, base, s + 2u));
+        }
+        else
+        {
+            rest[k] = float3(0.0);
+        }
+    }
+    return rest;
+}
+
+// The same read from a buffer the kernel also writes (the fused step, #94).
+float3[SH_REST_COEFFS] loadSHRestActive(RWStructuredBuffer<uint> features_rest,
                                         uint gid, uint rest_floats,
                                         uint active_coeffs)
 {

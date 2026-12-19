@@ -96,97 +96,29 @@ float opacityRegGradient(float x, float weight)
     return weight * (x >= 0.0 ? 0.25 : s * (1.0 - s));
 }
 
-[shader("compute")]
-[numthreads(256, 1, 1)]
-void adamStep(
-    uint3 dtid: SV_DispatchThreadID,
-    RWStructuredBuffer<Gaussian3D> gaussians,
-    RWStructuredBuffer<AdamState> adam_state,
-    StructuredBuffer<uint> num_gaussians_counter,
-    RWStructuredBuffer<fixed_t> grad_mean_x,
-    RWStructuredBuffer<fixed_t> grad_mean_y,
-    RWStructuredBuffer<fixed_t> grad_mean_z,
-    RWStructuredBuffer<fixed_t> grad_log_scale_x,
-    RWStructuredBuffer<fixed_t> grad_log_scale_y,
-    RWStructuredBuffer<fixed_t> grad_log_scale_z,
-    RWStructuredBuffer<fixed_t> grad_rot_w,
-    RWStructuredBuffer<fixed_t> grad_rot_x,
-    RWStructuredBuffer<fixed_t> grad_rot_y,
-    RWStructuredBuffer<fixed_t> grad_rot_z,
-    RWStructuredBuffer<fixed_t> grad_opacity,
-    RWStructuredBuffer<fixed_t> grad_color_r,
-    RWStructuredBuffer<fixed_t> grad_color_g,
-    RWStructuredBuffer<fixed_t> grad_color_b,
-    // Cluster-cull mask; all ones when culling is disabled.
-    StructuredBuffer<uint> cluster_visible,
-    // Nearest camera distance of this step (float bits, VIEW_DISTANCE_UNSEEN = not rendered), written by
-    // projection_backward, and its minimum over the densify window. Read only with cfg.view_size_track.
-    RWStructuredBuffer<uint> view_distance,
-    RWStructuredBuffer<uint> view_distance_window,
-    // The step the backward last rendered each splat (#68); read only when cfg.opacity_reg > 0 or
-    // cfg.mean_noise > 0.
-    StructuredBuffer<uint> last_rendered,
-    // Float bits of each splat's stored peak alpha * T (#68); read only when cfg.mean_noise_peak_scale > 0.
-    StructuredBuffer<uint> peak_weight,
-    uniform AdamConfig cfg,
-    uniform float pixels_per_step)
+// Adam visits every splat the step rendered, so it also resets the step's distance: no clear pass. The
+// nearest camera distance of this step, folded into the window, or < 0 when not rendered. this_view: the
+// distance the fused step found itself (#94), VIEW_DISTANCE_UNSEEN when projectionBackward stored it.
+float takeViewDistance(uint idx, RWStructuredBuffer<uint> view_distance, RWStructuredBuffer<uint> view_distance_window,
+                       uint this_view, AdamConfig cfg)
 {
-    uint idx = dtid.x;
-    if (idx >= num_gaussians_counter[0]) return;
-    if (cluster_visible[idx / CLUSTER_SIZE] == 0u) return;
+    if (cfg.view_size_track == 0u)
+        return -1.0;
+    uint bits = min(view_distance[idx], this_view);
+    if (bits == VIEW_DISTANCE_UNSEEN)
+        return -1.0;
+    view_distance[idx] = VIEW_DISTANCE_UNSEEN;
+    view_distance_window[idx] = min(view_distance_window[idx], bits);
+    return asfloat(bits);
+}
 
-    // Adam visits every splat the step rendered, so it also resets the step's distance: no clear pass.
-    float nearest = -1.0;   // < 0: not rendered this step
-    if (cfg.view_size_track != 0u)
-    {
-        uint bits = view_distance[idx];
-        if (bits != VIEW_DISTANCE_UNSEEN)
-        {
-            view_distance[idx] = VIEW_DISTANCE_UNSEEN;
-            view_distance_window[idx] = min(view_distance_window[idx], bits);
-            nearest = asfloat(bits);
-        }
-    }
-
-    float inv_pixels = 1.0 / max(pixels_per_step, 1.0);
-
-    float3 g_mean = float3(
-        fromFixed(grad_mean_x[idx]), fromFixed(grad_mean_y[idx]), fromFixed(grad_mean_z[idx])
-    ) * inv_pixels;
-
-    float3 g_log_scale = float3(
-        fromFixed(grad_log_scale_x[idx]), fromFixed(grad_log_scale_y[idx]), fromFixed(grad_log_scale_z[idx])
-    ) * inv_pixels;
-
-    float4 g_rot = float4(
-        fromFixed(grad_rot_w[idx]), fromFixed(grad_rot_x[idx]),
-        fromFixed(grad_rot_y[idx]), fromFixed(grad_rot_z[idx])
-    ) * inv_pixels;
-
-    float g_op = fromFixed(grad_opacity[idx]) * inv_pixels;
-
-    float3 g_color = float3(
-        fromFixed(grad_color_r[idx]), fromFixed(grad_color_g[idx]), fromFixed(grad_color_b[idx])
-    ) * inv_pixels;
-
-    bool any_bad = any(isnan(g_mean)) || any(isinf(g_mean))
-                || any(isnan(g_log_scale)) || any(isinf(g_log_scale))
-                || any(isnan(g_rot)) || any(isinf(g_rot))
-                || isnan(g_op) || isinf(g_op)
-                || any(isnan(g_color)) || any(isinf(g_color));
-    if (any_bad)
-    {
-        // The update is skipped, but the bad gradients must not survive: they are
-        // atomically accumulated floats now, so a NaN left behind would poison this
-        // splat forever (with integer fixed-point a NaN could not exist at all).
-        grad_mean_x[idx] = fixed_t(0); grad_mean_y[idx] = fixed_t(0); grad_mean_z[idx] = fixed_t(0);
-        grad_log_scale_x[idx] = fixed_t(0); grad_log_scale_y[idx] = fixed_t(0); grad_log_scale_z[idx] = fixed_t(0);
-        grad_rot_w[idx] = fixed_t(0); grad_rot_x[idx] = fixed_t(0); grad_rot_y[idx] = fixed_t(0); grad_rot_z[idx] = fixed_t(0);
-        grad_opacity[idx] = fixed_t(0);
-        grad_color_r[idx] = fixed_t(0); grad_color_g[idx] = fixed_t(0); grad_color_b[idx] = fixed_t(0);
-        return;
-    }
-
+// One splat's Adam update from its float gradients (per pixel, finite), with the colour range, opacity
+// regularizer, exploration noise and view-size terms: adamStep's and the fused step's (#94). n: live splats.
+void adamApply(uint idx, RWStructuredBuffer<Gaussian3D> gaussians, RWStructuredBuffer<AdamState> adam_state,
+               StructuredBuffer<uint> last_rendered, StructuredBuffer<uint> peak_weight, uint n,
+               float3 g_mean, float3 g_log_scale, float4 g_rot, float g_op, float3 g_color, float nearest,
+               AdamConfig cfg)
+{
     Gaussian3D g = gaussians[idx];
     AdamMoments s = loadAdamMoments(adam_state[idx]);
 
@@ -198,7 +130,7 @@ void adamStep(
     // gradient on one splat is a per-pixel mean too, so it shrinks as the count grows. A per-splat weight
     // without the 1/N outweighed it by about N and faded every splat within a few hundred steps.
     if (cfg.opacity_reg > 0.0 && last_rendered[idx] == cfg.step)
-        g_op += opacityRegGradient(g.opacity, cfg.opacity_reg) / float(num_gaussians_counter[0]);
+        g_op += opacityRegGradient(g.opacity, cfg.opacity_reg) / float(n);
 
     g.mean = adam_vec3(g.mean, g_mean, s.mean_m, s.mean_v,
                        cfg.lr_mean, cfg.bias_correction1, cfg.bias_correction2);
@@ -248,6 +180,90 @@ void adamStep(
 
     gaussians[idx] = g;
     adam_state[idx] = storeAdamMoments(s, adamRoundingSeed(idx, cfg.step));
+}
+
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void adamStep(
+    uint3 dtid: SV_DispatchThreadID,
+    RWStructuredBuffer<Gaussian3D> gaussians,
+    RWStructuredBuffer<AdamState> adam_state,
+    StructuredBuffer<uint> num_gaussians_counter,
+    RWStructuredBuffer<fixed_t> grad_mean_x,
+    RWStructuredBuffer<fixed_t> grad_mean_y,
+    RWStructuredBuffer<fixed_t> grad_mean_z,
+    RWStructuredBuffer<fixed_t> grad_log_scale_x,
+    RWStructuredBuffer<fixed_t> grad_log_scale_y,
+    RWStructuredBuffer<fixed_t> grad_log_scale_z,
+    RWStructuredBuffer<fixed_t> grad_rot_w,
+    RWStructuredBuffer<fixed_t> grad_rot_x,
+    RWStructuredBuffer<fixed_t> grad_rot_y,
+    RWStructuredBuffer<fixed_t> grad_rot_z,
+    RWStructuredBuffer<fixed_t> grad_opacity,
+    RWStructuredBuffer<fixed_t> grad_color_r,
+    RWStructuredBuffer<fixed_t> grad_color_g,
+    RWStructuredBuffer<fixed_t> grad_color_b,
+    // Cluster-cull mask; all ones when culling is disabled.
+    StructuredBuffer<uint> cluster_visible,
+    // Nearest camera distance of this step (float bits, VIEW_DISTANCE_UNSEEN = not rendered), written by
+    // projection_backward, and its minimum over the densify window. Read only with cfg.view_size_track.
+    RWStructuredBuffer<uint> view_distance,
+    RWStructuredBuffer<uint> view_distance_window,
+    // The step the backward last rendered each splat (#68); read only when cfg.opacity_reg > 0 or
+    // cfg.mean_noise > 0.
+    StructuredBuffer<uint> last_rendered,
+    // Float bits of each splat's stored peak alpha * T (#68); read only when cfg.mean_noise_peak_scale > 0.
+    StructuredBuffer<uint> peak_weight,
+    uniform AdamConfig cfg,
+    uniform float pixels_per_step)
+{
+    uint idx = dtid.x;
+    if (idx >= num_gaussians_counter[0]) return;
+    if (cluster_visible[idx / CLUSTER_SIZE] == 0u) return;
+
+    float nearest = takeViewDistance(idx, view_distance, view_distance_window, VIEW_DISTANCE_UNSEEN, cfg);
+
+    float inv_pixels = 1.0 / max(pixels_per_step, 1.0);
+
+    float3 g_mean = float3(
+        fromFixed(grad_mean_x[idx]), fromFixed(grad_mean_y[idx]), fromFixed(grad_mean_z[idx])
+    ) * inv_pixels;
+
+    float3 g_log_scale = float3(
+        fromFixed(grad_log_scale_x[idx]), fromFixed(grad_log_scale_y[idx]), fromFixed(grad_log_scale_z[idx])
+    ) * inv_pixels;
+
+    float4 g_rot = float4(
+        fromFixed(grad_rot_w[idx]), fromFixed(grad_rot_x[idx]),
+        fromFixed(grad_rot_y[idx]), fromFixed(grad_rot_z[idx])
+    ) * inv_pixels;
+
+    float g_op = fromFixed(grad_opacity[idx]) * inv_pixels;
+
+    float3 g_color = float3(
+        fromFixed(grad_color_r[idx]), fromFixed(grad_color_g[idx]), fromFixed(grad_color_b[idx])
+    ) * inv_pixels;
+
+    bool any_bad = any(isnan(g_mean)) || any(isinf(g_mean))
+                || any(isnan(g_log_scale)) || any(isinf(g_log_scale))
+                || any(isnan(g_rot)) || any(isinf(g_rot))
+                || isnan(g_op) || isinf(g_op)
+                || any(isnan(g_color)) || any(isinf(g_color));
+    if (any_bad)
+    {
+        // The update is skipped, but the bad gradients must not survive: they are
+        // atomically accumulated floats now, so a NaN left behind would poison this
+        // splat forever (with integer fixed-point a NaN could not exist at all).
+        grad_mean_x[idx] = fixed_t(0); grad_mean_y[idx] = fixed_t(0); grad_mean_z[idx] = fixed_t(0);
+        grad_log_scale_x[idx] = fixed_t(0); grad_log_scale_y[idx] = fixed_t(0); grad_log_scale_z[idx] = fixed_t(0);
+        grad_rot_w[idx] = fixed_t(0); grad_rot_x[idx] = fixed_t(0); grad_rot_y[idx] = fixed_t(0); grad_rot_z[idx] = fixed_t(0);
+        grad_opacity[idx] = fixed_t(0);
+        grad_color_r[idx] = fixed_t(0); grad_color_g[idx] = fixed_t(0); grad_color_b[idx] = fixed_t(0);
+        return;
+    }
+
+    adamApply(idx, gaussians, adam_state, last_rendered, peak_weight, num_gaussians_counter[0],
+              g_mean, g_log_scale, g_rot, g_op, g_color, nearest, cfg);
 
     grad_mean_x[idx] = fixed_t(0); grad_mean_y[idx] = fixed_t(0); grad_mean_z[idx] = fixed_t(0);
     grad_log_scale_x[idx] = fixed_t(0); grad_log_scale_y[idx] = fixed_t(0); grad_log_scale_z[idx] = fixed_t(0);
@@ -262,6 +278,46 @@ void adamStep(
 
 // Guards only a literal zero: SH-rest v is ~1e-12 (g ~ 1e-6), so a larger floor would crush the step.
 static const float SH_V_FLOOR = 1e-15;
+
+// One splat's SH rest step (#88): the gradient of coefficient k, channel ch is basis(dir)[k] * dc[ch], with
+// dc the masked colour gradient / SH_C0 per pixel and dir from the pre-update mean. adamStepRest's and the
+// fused step's (#94).
+void adamRestSplat(uint idx, RWStructuredBuffer<uint> features_rest, RWStructuredBuffer<uint> adam_rest,
+                   float3 mean, float3 cam, float3 dc, uint active_sh_degree, float lr_rest,
+                   float bias_correction1, float bias_correction2, uint rest_floats, uint active_rest_floats,
+                   uint max_splats, uint step, float sh_decay)
+{
+    uint rng = adamRoundingSeed(idx, step);
+    uint active = min(active_rest_floats, rest_floats);
+    uint fu = halfFeatUints(active);     // only the active coeff uints
+    uint pbase = idx * halfFeatUints(rest_floats);  // packed features stride
+
+    float basis[SH_REST_COEFFS];
+    shRestBasis(normalize(mean - cam), int(active_sh_degree), basis);
+    for (uint u = 0u; u < fu; ++u)
+    {
+        float2 p_pair = unpackHalf2x(features_rest[pbase + u]);
+        float p_out[2] = { p_pair.x, p_pair.y };
+        [unroll]
+        for (uint lane = 0u; lane < 2u; ++lane)
+        {
+            uint s = u * 2u + lane;
+            if (s >= active) break;
+            uint ch = s % 3u;
+            float g = basis[s / 3u] * (ch == 0u ? dc.x : (ch == 1u ? dc.y : dc.z));
+            if (isnan(g) || isinf(g)) continue;
+            float2 mv = loadRestMoments(adam_rest, s, idx, max_splats);
+            float m = mv.x;
+            float v = mv.y;
+            float p = (lane == 0u) ? p_pair.x : p_pair.y;
+            p_out[lane] = adam_scalar(p, g, m, v, lr_rest, bias_correction1, bias_correction2);
+            if (sh_decay > 0.0)
+                p_out[lane] -= lr_rest * sh_decay * shBandRoughness(s) * p;
+            storeRestMoments(adam_rest, s, idx, max_splats, float2(m, max(v, SH_V_FLOOR)), rng);
+        }
+        features_rest[pbase + u] = packHalf2x(p_out[0], p_out[1]);
+    }
+}
 
 [shader("compute")]
 [numthreads(256, 1, 1)]
@@ -295,40 +351,11 @@ void adamStepRest(
     if (cluster_visible[idx / CLUSTER_SIZE] == 0u) return;
 
     float inv_pixels = 1.0 / max(pixels_per_step, 1.0);
-    uint rng = adamRoundingSeed(idx, step);
-    uint active = min(active_rest_floats, rest_floats);
-    uint fu = halfFeatUints(active);     // only the active coeff uints
-    uint pbase = idx * halfFeatUints(rest_floats);  // packed features stride
-
     float3 cam = cameraCenterWorld(camera[0].view_matrix);
-    float basis[SH_REST_COEFFS];
-    shRestBasis(normalize(gaussians[idx].mean - cam), int(active_sh_degree), basis);
     float3 dc = float3(fromFixed(grad_color_r[idx]), fromFixed(grad_color_g[idx]),
                        fromFixed(grad_color_b[idx])) * (inv_pixels / SH_C0);
-
-    for (uint u = 0u; u < fu; ++u)
-    {
-        float2 p_pair = unpackHalf2x(features_rest[pbase + u]);
-        float p_out[2] = { p_pair.x, p_pair.y };
-        [unroll]
-        for (uint lane = 0u; lane < 2u; ++lane)
-        {
-            uint s = u * 2u + lane;
-            if (s >= active) break;
-            uint ch = s % 3u;
-            float g = basis[s / 3u] * (ch == 0u ? dc.x : (ch == 1u ? dc.y : dc.z));
-            if (isnan(g) || isinf(g)) continue;
-            float2 mv = loadRestMoments(adam_rest, s, idx, max_splats);
-            float m = mv.x;
-            float v = mv.y;
-            float p = (lane == 0u) ? p_pair.x : p_pair.y;
-            p_out[lane] = adam_scalar(p, g, m, v, lr_rest, bias_correction1, bias_correction2);
-            if (sh_decay > 0.0)
-                p_out[lane] -= lr_rest * sh_decay * shBandRoughness(s) * p;
-            storeRestMoments(adam_rest, s, idx, max_splats, float2(m, max(v, SH_V_FLOOR)), rng);
-        }
-        features_rest[pbase + u] = packHalf2x(p_out[0], p_out[1]);
-    }
+    adamRestSplat(idx, features_rest, adam_rest, gaussians[idx].mean, cam, dc, active_sh_degree, lr_rest,
+                  bias_correction1, bias_correction2, rest_floats, active_rest_floats, max_splats, step, sh_decay);
 }
 
 

@@ -29,4 +29,11 @@ float readHalfScalar(StructuredBuffer<uint> buf, uint base, uint s)
     return (s & 1u) != 0u ? f16tof32(u >> 16u) : f16tof32(u & 0xFFFFu);
 }
 
+// The same read from a buffer the kernel also writes (the fused step, #94).
+float readHalfScalar(RWStructuredBuffer<uint> buf, uint base, uint s)
+{
+    uint u = buf[base + s / 2u];
+    return (s & 1u) != 0u ? f16tof32(u >> 16u) : f16tof32(u & 0xFFFFu);
+}
+
 #endif // TRAINER_HALF_PACK_SLANG
