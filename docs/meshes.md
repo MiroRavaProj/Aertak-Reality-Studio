@@ -50,6 +50,7 @@ with no coordinate system and a note saying so.
 | Method | Surface | Surface (2.5D) or Volume (3D). |
 | Detail | Standard | Draft, Standard or Full: the cell or voxel size. |
 | Files | all | GLB, OBJ and PLY, or one of them. |
+| Heights from | Splat centres | Surface only: splat centres, or the rendered model (fills more cells; needs depth rendering). |
 | Tolerance (cm) | 0 | How far the simplified mesh may stray. 0: one cell (surface), half a voxel (volume). |
 | Surface cell (cm) | 0 | Surface only. 0 follows the detail. |
 | Voxel (cm) | 0 | Volume only. 0: two pixels of the photos at Standard. |

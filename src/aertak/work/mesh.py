@@ -85,12 +85,17 @@ def _report(report) -> dict:
 
 # ---- surface (#59) ----
 
-def _heights(scene: _Scene, viewer, extent, cell: float, here, stop) -> np.ndarray:
-    """The surface model's heights (site-local, NaN where none), rows north to south: rendered from the model
-    when this version renders depth, else the top of the splat centres per cell."""
+def _heights(scene: _Scene, viewer, extent, cell: float, here, stop, log=print) -> tuple[np.ndarray, str]:
+    """The surface model's heights (site-local, NaN where none), rows north to south, from the source the
+    settings choose: the top of the splat centres per cell (``centres``, the default), or the rendered model
+    (``rendered``) when this version renders depth."""
     from engine.frontend.viewer import exports as X
     render_surface = getattr(X, "render_surface", None)
-    if render_surface is not None and hasattr(viewer, "render_depth"):
+    rendered = str(scene.settings.get("source", "centres")) == "rendered"
+    if rendered and (render_surface is None or not hasattr(viewer, "render_depth")):
+        log("Heights from the rendered model need depth rendering, which this version lacks: splat centres instead.")
+        rendered = False
+    if rendered:
         def median(cam, w, h, origin):
             out = viewer.render_depth(cam, w, h, origin)
             return None if out is None else out[2]
@@ -102,7 +107,7 @@ def _heights(scene: _Scene, viewer, extent, cell: float, here, stop) -> np.ndarr
     else:
         z = X.elevation_model(scene.means[here], scene.plan, extent, cell)
     z = np.asarray(z, np.float64)
-    return np.where((z == X.NODATA) | ~np.isfinite(z), np.nan, z)
+    return np.where((z == X.NODATA) | ~np.isfinite(z), np.nan, z), "rendered" if rendered else "centres"
 
 
 def _texture(scene: _Scene, viewer, extent, size: int, job: Job) -> tuple[np.ndarray, float]:
@@ -141,7 +146,7 @@ def _surface(job: Job, scene: _Scene, viewer, folder: Path) -> list[dict]:
         x0, x1, y0, y1 = extent[:4]
         size = max(cell, max(x1 - x0, y1 - y0) / (STANDARD_PX // DSM_CELLS))
         job.progress(n * share, "measuring heights")
-        z = _heights(scene, viewer, extent, size, here, job.check)
+        z, source = _heights(scene, viewer, extent, size, here, job.check, job.log)
         z, filled = fill_small_holes(z, int(settings.get("hole_cells", 64)))
         job.progress((n + 0.3) * share, "meshing the surface")
         tiles = [t for t in surface_tiles(z, x0, y1, size, tolerance, levels=SURFACE_LEVELS) if t.mesh.face_count]
@@ -189,7 +194,8 @@ def _surface(job: Job, scene: _Scene, viewer, folder: Path) -> list[dict]:
                 f"filled; textures up to {texture_px:,} px; check: {'clean' if report.ok() else report.defects()}")
         out.append({"name": prefix, "site": site, "files": [f for t in written for f in t["files"]],
                     "tiles": written, "triangles": triangles, "vertices": whole.vertex_count, "cell": size,
-                    "tolerance": tolerance, "holes_filled": filled, "box": _box(whole), "check": _report(report)})
+                    "tolerance": tolerance, "holes_filled": filled,
+                    "heights_from": source, "box": _box(whole), "check": _report(report)})
     return out
 
 

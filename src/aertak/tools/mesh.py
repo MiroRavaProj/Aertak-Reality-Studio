@@ -22,6 +22,10 @@ TOOLS = [
              Setting("tolerance_cm", "Tolerance (cm)", 0.0, minimum=0.0, maximum=1000.0, advanced=True,
                      about="How far the simplified mesh may stray from the measured surface. 0 follows the "
                            "detail, as do photos without GPS."),
+             Setting("source", "Heights from", "centres", choices=("centres", "rendered"), advanced=True,
+                     names=("Splat centres", "The rendered model"),
+                     about="Surface only: the heights of the surface model to mesh. The rendered model fills "
+                           "more cells; it needs a version that renders depth."),
              Setting("cell_cm", "Surface cell (cm)", 0.0, minimum=0.0, maximum=1000.0, advanced=True,
                      about="Surface only: the spacing of the heights. 0 follows the detail."),
              Setting("voxel_cm", "Voxel (cm)", 0.0, minimum=0.0, maximum=1000.0, advanced=True,

@@ -165,3 +165,31 @@ def test_holes_touching_at_a_corner_leave_no_bowtie(tmp_path) -> None:
     assert parts[0]["check"]["nonmanifold_vertices"] == 0
     report = check(read_ply(tmp_path / "mesh.ply"))
     assert report.ok(), str(report)
+
+
+def test_heights_from_the_rendered_model_fall_back_to_centres_without_depth(tmp_path) -> None:
+    scene, job = _scene(False), _Job(tmp_path)
+    scene.settings["source"] = "rendered"
+    parts = M._surface(job, scene, _Viewer(), tmp_path)        # this viewer renders no depth
+    assert parts[0]["heights_from"] == "centres"
+    assert any("splat centres instead" in line for line in job.logs)
+    scene.settings["source"] = "centres"
+    assert M._surface(job, scene, _Viewer(), tmp_path)[0]["heights_from"] == "centres"
+
+
+def test_heights_from_the_rendered_model_when_it_renders_depth(tmp_path, monkeypatch) -> None:
+    class Depth(_Viewer):
+        def render_depth(self, cam, w, h, origin):
+            return None
+
+    def flat(render, plan, extent, cell, keep=None, cancelled=None):     # 3 m everywhere
+        x0, x1, y0, y1 = extent[:4]
+        return np.full((int(np.ceil((y1 - y0) / cell)), int(np.ceil((x1 - x0) / cell))), 3.0, np.float32)
+    monkeypatch.setattr(X, "render_surface", flat, raising=False)
+    scene = _scene(False)
+    scene.settings["source"] = "rendered"
+    parts = M._surface(_Job(tmp_path), scene, Depth(), tmp_path)
+    assert parts[0]["heights_from"] == "rendered"
+    assert np.allclose(read_ply(tmp_path / "mesh.ply").vertices[:, 2], 3.0)
+    full = 2 * (np.ceil(10.0 / parts[0]["cell"]) - 1) ** 2
+    assert parts[0]["triangles"] < 0.2 * full                       # flat: large triangles, small at the edge
