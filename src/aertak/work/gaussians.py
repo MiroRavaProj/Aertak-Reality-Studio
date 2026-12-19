@@ -102,6 +102,7 @@ class Trainer:
         self.setup.set_index(PRESET, SETTINGS_MAP[PRESET].choice_index(quality))
         self.fixed = {k: v for k, v in s.items() if k in SETTINGS_MAP and v}
         self.app = TrainingApplication(args)
+        self.run_dir: Path | None = None  # The last training's folder: its appearance.json (#75).
         self.link = self.app.viewer = _session(job)
         self.app._create_device()
         self._noise()
@@ -201,6 +202,7 @@ class Trainer:
             self.link.training = False
             if summary is None or self.job.stop.is_set():
                 raise Stopped("stopped")
+            self.run_dir = Path(summary.run_dir)
             data = _pipeline_model(app._pipeline)
             origin = self.link.origin
             app._release_run_resources()
@@ -283,7 +285,7 @@ def _parts(job: Job, jobs: list, keep, train) -> list[tuple[int, dict]]:
     stamp = job.temp / "tiles.json"
     want = json.dumps([job.settings, job.get("source"), job.get("region"), [(k, t.photos) for k, t, *_ in jobs]], default=str)
     if not (stamp.is_file() and stamp.read_text(encoding="utf-8") == want):
-        for old in job.temp.glob("tile_*.ply"):
+        for old in [*job.temp.glob("tile_*.ply"), *job.temp.glob("tile_*.appearance.json")]:
             old.unlink()
         stamp.write_text(want, encoding="utf-8")
     for i, (k, tile, *more) in enumerate(jobs):
@@ -303,8 +305,9 @@ def _parts(job: Job, jobs: list, keep, train) -> list[tuple[int, dict]]:
     return parts
 
 
-def _save(job: Job, data: dict, origin, **facts) -> None:
+def _save(job: Job, data: dict, origin, appearance: dict | None = None, **facts) -> None:
     from engine.data.ply import write_snapshot_ply
+    from engine.frontend.appearance import beside_model, write_appearance
     from engine.frontend.project_hub import _write_origin
     folder = job.folder("model")
     folder.mkdir(parents=True, exist_ok=True)
@@ -313,7 +316,12 @@ def _save(job: Job, data: dict, origin, **facts) -> None:
     write_snapshot_ply(data, fresh)
     fresh.replace(folder / "model.ply")
     _write_origin(folder / "model.ply", origin)
-    for old in job.temp.glob("tile_*.ply"):
+    kept = beside_model(folder / "model.ply")
+    if appearance is not None:  # Each photo's colours as training fitted them, for the viewer (#75).
+        write_appearance(appearance, folder, kept)
+    else:
+        kept.unlink(missing_ok=True)
+    for old in [*job.temp.glob("tile_*.ply"), *job.temp.glob("tile_*.appearance.json")]:
         old.unlink()
     shutil.rmtree(job.temp / "tiles", ignore_errors=True)  # Its photos are links: they stay.
     for old in job.temp.glob("preview_*.npy"):
@@ -342,7 +350,10 @@ def train(job: Job) -> None:
         trainer.link.detail = f"tile {i + 1} of {n}" if n > 1 else "training"
         job.progress(i / n, f"tile {i + 1} of {n}: loading {tile.photos} photos" if n > 1
                      else f"loading {tile.photos} photos")
-        return trainer.train(tile.scene, tile.photos, tile.points, region=wide)
+        data = trainer.train(tile.scene, tile.photos, tile.points, region=wide)
+        if trainer.run_dir is not None and (trainer.run_dir / "appearance.json").is_file():
+            shutil.copyfile(trainer.run_dir / "appearance.json", job.temp / f"tile_{k + 1}.appearance.json")
+        return data
 
     def keep(k: int, data: dict) -> dict:
         data = _crop(data, region)
@@ -352,7 +363,22 @@ def train(job: Job) -> None:
     data = T.concat([p for _, p in parts])
     if not len(data["means"]):
         raise RuntimeError("nothing was found in the reconstruction region")
-    _save(job, data, result["frame"]["origin"], seconds=round(time.perf_counter() - started, 1))
+    appearance, facts = _appearance(job, [k for k, _ in jobs])
+    _save(job, data, result["frame"]["origin"], appearance, seconds=round(time.perf_counter() - started, 1),
+          **facts)
+
+
+def _appearance(job: Job, tiles: list[int]) -> tuple[dict | None, dict]:
+    """The tiles' fitted photo colours as one record, and how far the tiles disagree where they meet (#78)."""
+    from engine.frontend.appearance import merge_appearance, read_appearance
+    from engine.survey import seams
+    records = [read_appearance(job.temp / f"tile_{k + 1}.appearance.json") for k in tiles]
+    facts = {}
+    if len(tiles) > 1:
+        found = seams.check(records)
+        job.log(f"[seams] {found.summary()}" + ("" if found.passed or not found.seams else ": a step may show"))
+        facts["seams"] = found.to_json()
+    return merge_appearance(records), facts
 
 
 def refine(job: Job) -> None:

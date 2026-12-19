@@ -47,3 +47,21 @@ def test_a_colour_difference_shows_in_chromaticity() -> None:
 
 def test_tiles_with_few_shared_photos_are_not_compared() -> None:
     assert seams.check([_record({"p1": 0.0, "p2": 0.0}), _record({"p1": 1.0, "p2": 1.0})]).seams == []
+
+
+def test_the_studio_joins_the_tiles_records_and_reports_their_seams(tmp_path) -> None:
+    import json
+    from types import SimpleNamespace
+
+    from aertak.work.gaussians import _appearance
+
+    shared = {"p1": 0.1, "p2": -0.2, "p3": 0.0}
+    (tmp_path / "tile_1.appearance.json").write_text(json.dumps(_record({**shared, "a": 0.3})), encoding="utf-8")
+    (tmp_path / "tile_2.appearance.json").write_text(
+        json.dumps(_record({**{n: e + 0.5 for n, e in shared.items()}, "b": 0.0})), encoding="utf-8")
+    said = []
+    job = SimpleNamespace(temp=tmp_path, log=said.append)
+    merged, facts = _appearance(job, [0, 1, 2])                        # tile 3 has no record
+    assert {p["name"] for p in merged["photos"]} == {"p1", "p2", "p3", "a", "b"}
+    assert facts["seams"]["passed"] is False and "a step may show" in said[0]
+    assert _appearance(job, [0]) == (json.loads((tmp_path / "tile_1.appearance.json").read_text()), {})
