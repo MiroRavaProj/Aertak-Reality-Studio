@@ -229,7 +229,7 @@ def test_the_dialog_says_how_many_photos_a_video_gives(context, monkeypatch, tmp
     dialog = window.ui._dialog
     window.frames()
     assert "Photos are taken from 1 video, about 2 to 8 a second. They are saved in the project." in said
-    rules = {"video_repeat": video.STUDIO_REPEAT}  # Leave out repeated photos; blurred ones only when asked.
+    rules = {}  # Every photo: blurred and repeated ones are left out only when asked.
     assert window.ui._video_settings(dialog) == {"videos": None, "video_rate": 0, **rules}
     assert shown[-1] == 0.0
 
@@ -267,7 +267,10 @@ def test_the_dialog_says_how_many_photos_a_video_gives(context, monkeypatch, tmp
     dialog["blur"] = True
     assert window.ui._video_settings(dialog) == {"videos": True, "video_rate": 0, "video_every": 15,
                                                  "video_blur": video.STUDIO_BLUR, **rules}
-    dialog["blur"] = dialog["repeat"] = False  # Every photo, as before 0.5.3.
+    dialog["blur"], dialog["repeat"] = False, True
+    assert window.ui._video_settings(dialog) == {"videos": True, "video_rate": 0, "video_every": 15,
+                                                 "video_repeat": video.STUDIO_REPEAT}
+    dialog["repeat"] = False  # Every photo, as before 0.5.3.
     assert window.ui._video_settings(dialog) == {"videos": True, "video_rate": 0, "video_every": 15}
     dialog["how"], dialog["budget"] = 2, 250  # About so many from them all.
     said.clear()

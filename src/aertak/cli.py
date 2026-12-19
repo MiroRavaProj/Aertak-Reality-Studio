@@ -50,7 +50,7 @@ def build() -> argparse.ArgumentParser:
                         f"none; Studio's box, off by default, asks for {STUDIO_BLUR:g})")
     c.add_argument("--video-repeat", type=int, default=0, metavar="BITS",
                    help="leave out photos of video that show what the last one showed: fewer than BITS of 64 differ "
-                        f"(default: 0, none; Studio uses {STUDIO_REPEAT})")
+                        f"(default: 0, none; Studio's box, off by default, asks for {STUDIO_REPEAT})")
     c.add_argument("--video-photos", type=int, default=0, metavar="N",
                    help="following the camera, about N photos from all the videos together, spaced alike (default: 0, "
                         "as many as the movement asks for)")
