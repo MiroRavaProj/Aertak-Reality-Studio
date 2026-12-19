@@ -62,7 +62,7 @@ The tool drop-down appears when more than one tool is available for a step. Each
 | Train model: Gaussian splatting | Quality (Ultrafast, Balanced, Quality, Quality+; default Balanced); **Mask out the sky** | Steps (0 follows quality); Most splats (0 follows quality); Faint splats (Automatic: the presets' opacity resets; or Opacity resets, Opacity regularizer, One reset then the regularizer) |
 | Refine details: Detail refinement | Photo size (3,200 px or largest that fits; default 3,200 px); **Mask out the sky** | Steps per tile (default 4,000); Splat growth (default 1.6×); Base quality (default Balanced) |
 | Orthophoto | Detail (Draft, Standard, Full; default Standard) | Pixel size in cm (0 follows detail) |
-| Surface model | Detail (Draft, Standard, Full; default Standard) | Cell size in cm (0 follows detail) |
+| Surface model | Detail (Draft, Standard, Full; default Standard) | Cell size in cm (0 follows detail); Heights from (Splat centres, The rendered model; default Splat centres) |
 | Mesh | Method (Surface (2.5D), Volume (3D); default Surface); Detail (Draft, Standard, Full; default Standard); Files (GLB, OBJ and PLY; or one of them) | Tolerance in cm (0: one surface cell, or half a voxel); Heights from (Splat centres, The rendered model; default Splat centres; surface only); Surface cell in cm (0 follows detail); Voxel in cm (0 follows the photos' resolution and the detail) |
 
 Sky masking uses a 50 MB model downloaded on first use. If it is unavailable, the step continues without masking and records that in its log. Its SegFormer model is licensed for non-commercial use; disable masking for commercial work. On photos without GPS, the pixel and cell size values do not establish a real-world scale.
