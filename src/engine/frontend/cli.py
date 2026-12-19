@@ -162,10 +162,10 @@ def build_parser() -> argparse.ArgumentParser:
     opacity.add_argument("--opacity-reg", type=float, default=RegularizationConfig.opacity_weight,
                          help="lambda0 of an L1 pull on the opacity of the splats rendered this step, "
                               "applied in the Adam step in float: it adds lambda(t) * (logit >= 0 ? 0.25 : "
-                              "sigmoid(1 - sigmoid)) to the logit's gradient, in units of the per-pixel-mean "
-                              "loss gradient, with lambda(t) = lambda0 (p + 1) (1 - t / T)^p. Try 0.002 to "
-                              "0.02. 0 = off (default). Before #70 this was a weaker pull divided by the "
-                              "splat count, on every splat of a visible cluster.")
+                              "sigmoid(1 - sigmoid)) / N to the logit's gradient (N live splats: lambda times "
+                              "the mean opacity, as 3DGS-MCMC), with lambda(t) = lambda0 (p + 1) (1 - t / T)^p. "
+                              "0 = off (default). Before #70 this pull vanished for opaque splats and acted on "
+                              "every splat of a visible cluster.")
     opacity.add_argument("--opacity-reg-decay", type=float, default=RegularizationConfig.opacity_decay,
                          help="the power p of the regularizer's decay to 0 at the end of the run "
                               "(default 1: linear; 2 front-loads it); 0 = a constant weight lambda0.")

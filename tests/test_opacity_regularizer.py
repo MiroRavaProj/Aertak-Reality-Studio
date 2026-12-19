@@ -4,8 +4,8 @@
 
 CPU: the weight's schedule (its mean over the run is lambda0, it ends at 0), the reset schedule of each
 control mode (reset is today's, step for step), the flags and their checks. GPU: Adam adds
-lambda * (x >= 0 ? 0.25 : sigmoid(x)(1 - sigmoid(x))) to the opacity logit's gradient of exactly the
-splats rendered this step, in float (not rounded away by the int32 fixed point), and weight 0 leaves the
+lambda * (x >= 0 ? 0.25 : sigmoid(x)(1 - sigmoid(x))) / N (N live splats, as lambda * mean(opacity)) to the
+opacity logit's gradient of exactly the splats rendered this step, in float (not rounded away by the int32 fixed point), and weight 0 leaves the
 step bit-identical.
 """
 
@@ -216,7 +216,7 @@ def test_adam_pulls_the_opacity_of_rendered_splats_only(gpu_device) -> None:
     p, logits = _pipeline(gpu_device)
     _adam_step(p, 0.01, rendered=[5, 5, 5, 4])         # splat 3 was last rendered a step ago
     s = 1.0 / (1.0 + np.exp(-logits.astype(np.float64)))
-    expected = 0.01 * np.where(logits >= 0.0, 0.25, s * (1.0 - s))
+    expected = 0.01 * np.where(logits >= 0.0, 0.25, s * (1.0 - s)) / len(logits)   # / N live splats
     expected[3] = 0.0
     np.testing.assert_allclose(_opacity_m(p) / (1.0 - BETA1), expected, rtol=1e-5)
 
@@ -227,7 +227,7 @@ def test_tiny_weights_are_not_rounded_away_on_the_int32_path(gpu_device) -> None
 
     p, _ = _pipeline(gpu_device, slang_session=get_slang_session(gpu_device, {"FIXED_POINT_INT32": "1"}))
     _adam_step(p, 1e-5, rendered=[5, 5, 5, 5])
-    np.testing.assert_allclose(_opacity_m(p)[2:] / (1.0 - BETA1), [2.5e-6, 2.5e-6], rtol=1e-4)
+    np.testing.assert_allclose(_opacity_m(p)[2:] / (1.0 - BETA1), [2.5e-6 / 4, 2.5e-6 / 4], rtol=1e-4)
 
 
 def test_weight_zero_leaves_the_step_bit_identical(gpu_device) -> None:

@@ -82,9 +82,8 @@ COLOUR_RANGE_LOW_FACTOR = 4.0
 class RegularizationConfig:
     """Per-primitive regularization weights: scale and elongation as gradient terms, and the opacity and
     colour terms that the Adam step applies itself."""
-    # lambda0 of the opacity regularizer on rendered splats (#70), in units of the per-pixel-mean loss
-    # gradient: Adam adds lambda(t) * (x >= 0 ? 0.25 : sigmoid(x)(1 - sigmoid(x))) to the opacity logit's
-    # gradient, with lambda(t) = lambda0 (p + 1) (1 - t / T)^p. 0 = off.
+    # lambda0 of the opacity regularizer on rendered splats (#70), as lambda * mean(opacity): Adam adds
+    # lambda(t) * (x >= 0 ? 0.25 : sigmoid(x)(1 - sigmoid(x))) / N to the opacity logit's gradient, with lambda(t) = lambda0 (p + 1) (1 - t / T)^p. 0 = off.
     opacity_weight: float = 0.0
     scale_weight: float = 0.0
     anisotropy_weight: float = 0.0

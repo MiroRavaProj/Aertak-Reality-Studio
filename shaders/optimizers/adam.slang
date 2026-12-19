@@ -182,8 +182,11 @@ void adamStep(
     if (cfg.colour_range_hi > 0.0 || cfg.colour_range_lo > 0.0)
         g_color += colourRangeGradient(g.sh0, cfg.colour_range_hi, cfg.colour_range_lo);
     // The opacity regularizer, in float after the per-pixel scaling: never quantized by the fixed point.
+    // lambda * mean over the splats of the pull, as 3DGS-MCMC's lambda * mean(opacity): the photo loss's own
+    // gradient on one splat is a per-pixel mean too, so it shrinks as the count grows. A per-splat weight
+    // without the 1/N outweighed it by about N and faded every splat within a few hundred steps.
     if (cfg.opacity_reg > 0.0 && last_rendered[idx] == cfg.step)
-        g_op += opacityRegGradient(g.opacity, cfg.opacity_reg);
+        g_op += opacityRegGradient(g.opacity, cfg.opacity_reg) / float(num_gaussians_counter[0]);
 
     g.mean = adam_vec3(g.mean, g_mean, s.mean_m, s.mean_v,
                        cfg.lr_mean, cfg.bias_correction1, cfg.bias_correction2);
