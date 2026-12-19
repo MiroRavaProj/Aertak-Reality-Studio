@@ -204,6 +204,12 @@ The focal length and the distortion trade against each other: the image circle's
 share only a thin rim: aligned as separate photos they join loosely (about 1.7° between the two halves), which a
 two-lens rig will fix.
 
+Training keeps the fisheye: its pictures are the photos only reduced, and the rasterizer projects every splat
+by its angle from the axis through the same Kannala–Brandt lens, with the footprint from the lens's Jacobian at
+the splat's centre (EWA). Splats are sorted by their distance from the camera, not their depth, so that those
+beside and behind the lens's plane are drawn; splats past `theta_max` are left out, the clusters are culled by a
+cone of that angle, and the pixels outside the image circle are not part of the loss.
+
 Not yet: fisheyes mixed with ordinary photos or panoramas in one set, and two-lens rigs.
 
 ## Refinement

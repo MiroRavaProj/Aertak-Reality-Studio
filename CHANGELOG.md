@@ -8,6 +8,9 @@ Each release's section here is the top of its release page on GitHub.
 - Training pictures are made once from the photos themselves, at their full resolution: the lens is removed there with a sharper filter, the picture is reduced to the training size in one step, and stored with full colour resolution. Before, a copy reduced to 2000 pixels was reduced again and stored twice. On Charlie the training pictures are 7.8 dB closer to an exact reduction of the photos, a little smaller on disk and made in 60 % of the time (#53).
 - A scene whose cameras have different sizes trains each view at its own size, instead of stretching them all to the most common size. `--common-size` keeps the old way (#53).
 
+**New**
+- **Fisheye photos.** Set **Lens** to **Fisheye** in the alignment step: photos taken through a fisheye lens, up to 200 degrees across, a full frame or an image circle, are aligned as they are, the lens's focal length and distortion found from the photos, and trained through that lens on every pixel inside the circle, beside and behind the lens's plane too. On fisheye pictures rendered from panoramas with known poses the photos are placed within 0.1° (#55).
+
 **New, off by default**
 - **Lens in training** in the alignment's advanced settings (`--survey-lens keep`): each camera keeps the distortion the alignment measured, and training draws every splat through it, on every pixel the photo has, with no undistortion and no crop. Pinhole cameras train exactly as before (#54).
 
