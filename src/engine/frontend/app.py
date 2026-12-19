@@ -496,10 +496,13 @@ class TrainingApplication:
         pipeline = self._pipeline
         peak_pairs, overflows = (
             int(v) for v in pipeline.buffers.sort.stats.storage.to_numpy().view(np.uint32))
+        # The depth sort orders the splats a view sees: its peak is the most splats any view saw (#119 #122).
+        peak_visible = int(pipeline.buffers.raster.depth_sort.stats.storage.to_numpy().view(np.uint32)[0])
         owned = sum(allocated_bytes(pipeline.buffers).values())
         summary = {"max_splats": pipeline.max_splats,
                    "max_sort_pairs": pipeline.max_sort_pairs,
                    "peak_sort_pairs": peak_pairs, "sort_overflows": overflows,
+                   "peak_visible_splats": peak_visible,
                    "targets_streamed": self._stream_targets,
                    "allocated_bytes": owned}
         measured = query_video_memory(self.device.info.adapter_name)
@@ -525,7 +528,8 @@ class TrainingApplication:
                     field.memory_usage.device for field in self.structure_textures.values() if isinstance(field, spy.Texture)),
             }
         print(f"[memory] peak sort pairs {peak_pairs:,} of "
-              f"{pipeline.max_sort_pairs:,}; pipeline buffers {owned / GIB:.2f} GiB{vram}")
+              f"{pipeline.max_sort_pairs:,}; peak visible splats {peak_visible:,} of "
+              f"{pipeline.max_splats:,}; pipeline buffers {owned / GIB:.2f} GiB{vram}")
         if overflows:
             print(f"[memory] WARNING: {overflows} sorts dropped pairs past the "
                   f"sort capacity (those renders miss splats)")
