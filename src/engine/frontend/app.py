@@ -1081,6 +1081,7 @@ class TrainingLoop:
         self.scene = scene
         self.targets = targets
         self.runtime = runtime
+        self._pairs_after_densify = False  # the next step reads its pair count at once (#120)
         self.densify_mode = config.densify_mode
         self.densify_config = config.densify
         self.dead_splats = config.dead_splats
@@ -1299,10 +1300,20 @@ class TrainingLoop:
         self.post_iteration_clean_timing = time.time() - self.started_at
 
 
-    def _grow_sort_pairs(self, step: int) -> None:
-        """After densification, give the tile pairs room before a view needs more than the capacity (#120)."""
+    def _grow_sort_pairs(self, step: int, wait: bool = False) -> None:
+        """Give the tile pairs room before a view needs more than the capacity (#120).
+
+        Runs after every step on the statistics of the step the queue limiter last waited for, so it does not wait
+        for the GPU. The first step after a densification, whose new splats can need many more pairs at once,
+        waits and reads its own statistics (``wait``): about twenty waits in a run."""
         pipeline = self.runtime.pipeline
-        peak = int(pipeline.buffers.sort.stats.storage.to_numpy().view(np.uint32)[0])
+        if wait:
+            stats = tuple(int(v) for v in pipeline.buffers.sort.stats.storage.to_numpy().view(np.uint32))
+        else:
+            stats = pipeline.sort_stats_of_step(self.runtime.queue_limiter.max_depth)
+        if stats is None:
+            return
+        peak = stats[0]
         measured = query_video_memory(pipeline.device.info.adapter_name)
         headroom = None if measured is None else max(0, int(measured[0] * 0.9) - measured[1])
         grown = next_sort_pairs(peak, pipeline.max_sort_pairs, num_tiles=pipeline.buffers.num_tiles,
@@ -1311,7 +1322,7 @@ class TrainingLoop:
             before = pipeline.max_sort_pairs
             pipeline.grow_sort_pairs(grown)
             print(f"[memory] step {step}: tile pairs grown from {before:,} to {grown:,} "
-                  f"(a view needed {peak:,})", flush=True)
+                  f"(a view needs about {peak:,})", flush=True)
 
     def _apply_mutations(self, context: IterationContext) -> None:
         with self.instrumentation.mutations(context, self.runtime.pipeline):
@@ -1326,7 +1337,10 @@ class TrainingLoop:
                 context.step_number, events, self.gaussian_count)
             self.gaussian_count = outcome.count
             self.runtime.reporter.report_densify(outcome)
-            self._grow_sort_pairs(context.step_number)
+            self._pairs_after_densify = True
+        else:
+            self._grow_sort_pairs(context.step_number, wait=self._pairs_after_densify)
+            self._pairs_after_densify = False
 
         if events.opacity_reset:
             pipeline.opacity_reset.reset(self.densify_config)

@@ -71,6 +71,7 @@ def default_sort_pairs(max_splats: int, viewer_only: bool = False) -> int:
     return min(MAX_SORT_PAIRS, max(buffers.DEFAULT_MAX_SORT_PAIRS, max_splats * 6))
 
 
+SORT_STATS_RING = 16  # steps of sort statistics kept readable on the host (more than the queue depth)
 PAIR_GROW_AT = 0.9   # grow once a view needed this share of the pair capacity
 PAIR_GROWTH = 1.25   # to this much more than the most pairs a view needed
 
@@ -194,6 +195,8 @@ class TrainingPipeline:
         self.use_flat_bucket_backward = use_flat_bucket_backward
         # The fused per-splat step (#94) needs the per-splat backward's summed seeds; else the split chain.
         self.fused_step = bool(fused_step) and use_persplat_backward and not viewer_only
+        self._sort_stats_ring = None  # host-readable copies of the pair sort's statistics, one per step (#120)
+        self.steps_recorded = 0
         self._sh_rest_floats = sh_rest_coeffs(self.appearance_config.sh_degree) * 3
         self._structure_aware = densify_mode == DensificationMode.STRUCTURE_AWARE
         self._ppisp_views = () if viewer_only else tuple(ppisp_views)
@@ -484,6 +487,7 @@ class TrainingPipeline:
         with self.commands.recording("train_step"):
             with group("forward"):
                 self.record_forward(camera, contextual)
+                self._record_sort_stats_copy()
             with group("loss"):
                 rendered = ppisp.record_forward(output, slot) if slot is not None else output
                 self.record_loss(contextual, rendered=rendered)
@@ -502,6 +506,28 @@ class TrainingPipeline:
             self.colour_grad_stats = (step + 1, colour_gradient_statistics(self, contextual.sh_degree, camera.view_matrix))
             with self.commands.recording("train_step_adam"):
                 self._record_adam(lrs, contextual, slot, step)
+
+    def _record_sort_stats_copy(self) -> None:
+        """Copy the pair sort's statistics into this step's slot of a host-readable ring (#120): once the queue
+        limiter has waited for a step, its copy is read without waiting for the steps still running."""
+        if self._sort_stats_ring is None:
+            self._sort_stats_ring = self.device.create_buffer(
+                size=8 * SORT_STATS_RING, usage=spy.BufferUsage.copy_destination,
+                memory_type=spy.MemoryType.read_back, label="sort_stats_ring")
+        slot = self.steps_recorded % SORT_STATS_RING
+        self.commands.batch.encoder.copy_buffer(self._sort_stats_ring, 8 * slot,
+                                                self.buffers.sort.stats.storage, 0, 8)
+        self.steps_recorded += 1
+
+    def sort_stats_of_step(self, ago: int) -> tuple[int, int] | None:
+        """``(most pairs a view needed, sorts that dropped pairs)`` up to the step recorded ``ago`` steps before the
+        last one, or None before that step. The caller makes sure that step has finished on the GPU."""
+        index = self.steps_recorded - 1 - ago
+        if self._sort_stats_ring is None or index < 0 or ago >= SORT_STATS_RING:
+            return None
+        words = self._sort_stats_ring.to_numpy().view(np.uint32)
+        slot = index % SORT_STATS_RING
+        return int(words[2 * slot]), int(words[2 * slot + 1])
 
     def _record_adam(self, lrs: AdamLRs, contextual: IterationContextualVariables, slot, step: int) -> None:
         with self.commands.marker_group("adam"):

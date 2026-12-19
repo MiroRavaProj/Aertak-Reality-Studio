@@ -100,3 +100,18 @@ def test_grown_pipeline_trains_like_one_with_room(gpu_device) -> None:
     assert np.array_equal(tight.primitives.read(), roomy.primitives.read())
     _, dropped = (int(v) for v in tight.buffers.sort.stats.storage.to_numpy().view(np.uint32))
     assert dropped == 1                              # no step after the growth dropped a pair
+
+
+@pytest.mark.gpu
+def test_each_step_leaves_its_sort_statistics_readable(gpu_device) -> None:
+    from engine.config.config import AdamLRs
+
+    p = _pipeline(gpu_device, 1 << 14)
+    assert p.sort_stats_of_step(0) is None
+    for k in range(3):
+        p.train_step(_camera(k), lrs=AdamLRs())
+    p.device.wait_for_idle()
+    now = tuple(int(v) for v in p.buffers.sort.stats.storage.to_numpy().view(np.uint32))
+    assert p.sort_stats_of_step(0) == now          # the last step's copy: the statistics as they are
+    assert p.sort_stats_of_step(2)[0] <= now[0]    # the first step's: the peak can only have grown since
+    assert p.sort_stats_of_step(3) is None         # no step before the first
