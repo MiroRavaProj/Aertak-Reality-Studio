@@ -17,7 +17,7 @@ from engine.mesh.finish import FinishLog, FinishSettings, finish
 from engine.mesh.mesh import Mesh, concatenate
 from engine.mesh.tsdf import BLOCK, Brick, DepthView, RawBrick, key_coordinates, weld
 
-BRICK_BYTES = 600 * 1024 * 1024     # what finishing one brick may take in RAM, at most (measured: 32^2 blocks)
+BRICK_BYTES = 2 * 1024 ** 3   # RAM to finish one brick: 1.9 GiB traced on a Charlie brick of 1.57 M faces (32^2 blocks)
 
 
 def brick_mesh(raw: RawBrick) -> Mesh:
