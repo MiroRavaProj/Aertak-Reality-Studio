@@ -54,7 +54,10 @@ photos ─► read GPS/XMP ─► site frame (UTM) ─► working copies ─► 
    the SfM points within that margin plus half a footprint.
 10. **Train** each tile in turn with the large-scene preset, sized to the tile's photos, at the
    working resolution and on every photo (no evaluation holdout), live in the viewer. Each
-   tile keeps only the splats above its own ground; the parts join into one model.
+   tile keeps only the splats above its own ground; the parts join into one model. Each tile's photos
+   start from the survey-wide solve of exposure and white balance and keep its average (#78), and the
+   photos two tiles share measure the step between them; above 1% brightness, each tile's colours are
+   mapped to the largest tile's before the join ([photo colours](studio.md#photo-colours)).
 11. **Save** the project, then render an orthophoto and DSM per site (GeoTIFF + world file +
    `.prj`; a VRT mosaic when there are several sites).
 
