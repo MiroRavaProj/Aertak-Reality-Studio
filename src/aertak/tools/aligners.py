@@ -24,6 +24,12 @@ SETTINGS = (
                   "the 24 whose largest features match most of its own, and video frames along their clip. "
                   "Look-alike: the window along the file order and the photos that look alike, as before; "
                   "kept for one release."),
+    Setting("pair_poses", "Pair poses without GPS", "opencv", choices=("opencv", "rays"), advanced=True,
+            names=("Five points (processor)", "From the rays (graphics card)"),
+            about="How the start finds the pose between two matched photos without GPS. Five points: "
+                  "OpenCV's essential matrix with RANSAC, on the processor. From the rays: all pairs at "
+                  "once on the graphics card, faster, but on video frames of flat ground more pairs "
+                  "come out wrong."),
     Setting("panoramas", "360° panoramas", "auto", choices=("auto", "all", "never"), advanced=True,
             names=("Recognize them", "Every 2:1 photo", "None"),
             about="Photos from 360° cameras, stitched to one picture twice as wide as high "
