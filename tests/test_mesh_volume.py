@@ -10,7 +10,7 @@ from _mesh_testkit import grid
 from engine.mesh.check import check
 from engine.mesh.mesh import Mesh
 from engine.mesh.tsdf import KEY_BIAS, Brick
-from engine.mesh.volume import finish_workers, join_finished, on_brick_sides
+from engine.mesh.volume import finish_workers, free_ram_bytes, join_finished, on_brick_sides
 
 
 def _key(g, d) -> np.ndarray:
@@ -47,3 +47,5 @@ def test_finished_bricks_join_at_their_locked_vertices_only() -> None:
 def test_finishing_workers_follow_the_memory() -> None:
     assert finish_workers(free_bytes=0) == 1
     assert finish_workers(free_bytes=1 << 40) >= 1
+    free = free_ram_bytes()
+    assert free is None or free > 0

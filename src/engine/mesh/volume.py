@@ -61,14 +61,33 @@ def _finish_brick(mesh: Mesh, settings: FinishSettings) -> tuple[Mesh, list]:
     return out, log.steps
 
 
+def free_ram_bytes() -> int | None:
+    """The RAM free now, or None when the platform does not say."""
+    import sys
+    try:
+        if sys.platform == "win32":
+            import ctypes
+
+            class _Status(ctypes.Structure):
+                _fields_ = [("length", ctypes.c_ulong), ("load", ctypes.c_ulong),
+                            ("total", ctypes.c_ulonglong), ("avail", ctypes.c_ulonglong),
+                            ("page_total", ctypes.c_ulonglong), ("page_avail", ctypes.c_ulonglong),
+                            ("virtual_total", ctypes.c_ulonglong), ("virtual_avail", ctypes.c_ulonglong),
+                            ("extended", ctypes.c_ulonglong)]
+            status = _Status()
+            status.length = ctypes.sizeof(_Status)
+            return int(status.avail) if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)) else None
+        return int(os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_AVPHYS_PAGES"))
+    except (AttributeError, OSError, ValueError):
+        return None
+
+
 def finish_workers(free_bytes: int | None = None) -> int:
     """How many bricks to finish at once: by cores, and by the RAM each may take."""
     if free_bytes is None:
-        try:
-            import psutil
-            free_bytes = int(psutil.virtual_memory().available)
-        except Exception:      # noqa: BLE001 - without psutil, by cores alone
-            free_bytes = 1 << 62
+        free_bytes = free_ram_bytes()
+        if free_bytes is None:
+            free_bytes = 2 * BRICK_BYTES       # unknown: two at a time
     cores = max(1, (os.cpu_count() or 2) - 2)
     return max(1, min(cores, 8, int(free_bytes * 0.5 // BRICK_BYTES)))
 
