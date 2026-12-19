@@ -675,7 +675,7 @@ class StudioPanels:
         choose the frames, or one every ``every``; from ``start`` to ``end`` seconds (0: the end) of one video,
         shown at ``time``; ``blur`` and ``repeat``: leave out blurred and repeated photos."""
         return {"found": {}, "videos": False, "how": 0, "every": 10, "start": 0.0, "end": 0.0, "time": 0.0,
-                "blur": False, "repeat": True, "playing": False, "preview": None, "texture": None}
+                "blur": False, "repeat": False, "playing": False, "preview": None, "texture": None}
 
     @staticmethod
     def _look_in(found: dict, path: str) -> None:
@@ -900,7 +900,8 @@ class StudioPanels:
         imgui.same_line()
         _, d["repeat"] = imgui.checkbox("Leave out repeated photos", d["repeat"])
         self._tip("Where the camera stands still, one photo instead of the same view again and again. A view that "
-                  "moves, however plain, is no repeat.")
+                  "moves, however plain, is no repeat. Off by default: on a slow walk round a building the steady "
+                  "stretches left out cost the model a seventh of its photos and a decibel of its quality.")
         if around:
             st._dim("360°: its photos are panoramas. To leave out who or what carries the camera, set Hide below a 360° "
                     "camera in the alignment step's advanced settings.")

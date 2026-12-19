@@ -49,7 +49,7 @@ def build() -> argparse.ArgumentParser:
                         f"none; Studio's box, off by default, asks for {STUDIO_BLUR:g})")
     c.add_argument("--video-repeat", type=int, default=0, metavar="BITS",
                    help="leave out photos of video that show what the last one showed: fewer than BITS of 64 differ "
-                        f"(default: 0, none; Studio uses {STUDIO_REPEAT})")
+                        f"(default: 0, none; Studio's box, off by default, asks for {STUDIO_REPEAT})")
     c = command("run", "Process one or more projects.")
     c.add_argument("projects", nargs="+", metavar="project")
     c.add_argument("--preset", default="", help="see 'aertak presets'")
