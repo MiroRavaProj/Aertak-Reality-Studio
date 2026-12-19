@@ -147,42 +147,46 @@ def fill_holes(mesh: Mesh, max_edges: int, max_share: float) -> tuple[Mesh, int]
 
 def _min_weight_patch(p: np.ndarray, rim: np.ndarray, max_angle: float = math.radians(100.0)) -> np.ndarray | None:
     """Triangles (as loop indices) closing the loop ``p`` (k, 3), whose edge i -> i+1 belongs to a face with
-    normal ``rim[i]``. Each triangle (i, k, m) runs the rim edges backwards. None if every patch folds."""
+    normal ``rim[i]``. Each triangle (i, k, m) runs the rim edges backwards. None if every patch folds.
+
+    Plain Python floats: the loops are short (at most a few dozen points) and many, where numpy's cost per call
+    would be most of the time."""
     k = len(p)
+    pts = [tuple(map(float, q)) for q in p]
+    rims = [_unit(tuple(map(float, r))) for r in rim]
     if k == 3:
-        tri = np.array([[0, 2, 1]])
-        n = np.cross(p[2] - p[0], p[1] - p[0])
-        return tri if _angle(n, rim).max() <= max_angle else None
+        n = _unit(_cross(_sub(pts[2], pts[0]), _sub(pts[1], pts[0])))
+        return np.array([[0, 2, 1]]) if max(_between(n, r) for r in rims) <= max_angle else None
     inf = (math.inf, math.inf)
-    weight = {}
-    best = {}
-    normal = {}
+    weight: dict = {}
+    best: dict = {}
+    normal: dict = {}
     for i in range(k - 1):
         weight[i, i + 1] = (0.0, 0.0)
-        normal[i, i + 1] = rim[i]
+        normal[i, i + 1] = rims[i]
     for gap in range(2, k):
         for i in range(0, k - gap):
             j = i + gap
-            choice, value, value_n = -1, inf, None
+            choice, value, value_n = -1, inf, (0.0, 0.0, 0.0)
+            pi, pj = pts[i], pts[j]
+            eij = _sub(pj, pi)
             for m in range(i + 1, j):
-                n = np.cross(p[j] - p[i], p[m] - p[i])
-                area = 0.5 * float(np.linalg.norm(n))
-                if area == 0.0:
+                c = _cross(eij, _sub(pts[m], pi))
+                length = math.sqrt(c[0] * c[0] + c[1] * c[1] + c[2] * c[2])
+                if length == 0.0:
                     continue
-                n = n / (2.0 * area)
+                n = (c[0] / length, c[1] / length, c[2] / length)
                 # The triangle (i, j, m) meets the patches (or rim faces) across (i, m) and (m, j).
-                angle = max(_angle(n, normal[i, m][None])[0], _angle(n, normal[m, j][None])[0])
+                angle = max(_between(n, normal[i, m]), _between(n, normal[m, j]))
                 wa, wb = weight[i, m], weight[m, j]
-                cand = (max(angle, wa[0], wb[0]), area + wa[1] + wb[1])
+                cand = (max(angle, wa[0], wb[0]), 0.5 * length + wa[1] + wb[1])
                 if cand < value:
                     choice, value, value_n = m, cand, n
             weight[i, j], best[i, j], normal[i, j] = value, choice, value_n
-            if choice < 0:
-                normal[i, j] = np.zeros(3)
     # The last edge (k-1 -> 0) closes against its own rim face.
     if best.get((0, k - 1), -1) < 0:
         return None
-    closing = _angle(normal[0, k - 1], rim[k - 1][None])[0]
+    closing = _between(normal[0, k - 1], rims[k - 1])
     if max(weight[0, k - 1][0], closing) > max_angle:
         return None
     out = []
@@ -197,13 +201,24 @@ def _min_weight_patch(p: np.ndarray, rim: np.ndarray, max_angle: float = math.ra
     return np.asarray(out, np.int64)
 
 
-def _angle(n: np.ndarray, others: np.ndarray) -> np.ndarray:
-    """Angles between the normal ``n`` and each of ``others`` (radians); 0 for a zero normal."""
-    others = np.asarray(others, np.float64).reshape(-1, 3)
-    if not np.any(n) :
-        return np.zeros(len(others))
-    return np.arccos(np.clip(others @ n / np.maximum(np.linalg.norm(others, axis=1) * np.linalg.norm(n), 1e-300),
-                             -1.0, 1.0))
+def _sub(a, b):
+    return (a[0] - b[0], a[1] - b[1], a[2] - b[2])
+
+
+def _cross(a, b):
+    return (a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0])
+
+
+def _unit(a):
+    length = math.sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2])
+    return (0.0, 0.0, 0.0) if length == 0.0 else (a[0] / length, a[1] / length, a[2] / length)
+
+
+def _between(a, b) -> float:
+    """The angle between two unit (or zero) vectors; 0 when either is zero."""
+    if a == (0.0, 0.0, 0.0) or b == (0.0, 0.0, 0.0):
+        return 0.0
+    return math.acos(max(-1.0, min(1.0, a[0] * b[0] + a[1] * b[1] + a[2] * b[2])))
 
 
 # ---- decimation ----
