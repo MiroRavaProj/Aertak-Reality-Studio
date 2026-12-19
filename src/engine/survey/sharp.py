@@ -16,6 +16,7 @@ import numpy as np
 
 from engine.sfm import cube
 from engine.sfm.undistort import undistort_model
+from engine.survey import appearance
 from engine.survey import colmap_io as io
 from engine.survey.photos import labelled, list_photos, safe_name
 from engine.survey.tiles import _link
@@ -185,4 +186,5 @@ class SharpPhotos:
         target = self.root / "parts" / key
         io.write_model(model, target / "sparse" / "0")
         _link(self.scene / "images", target / "images")
+        appearance.share(points_from, [target])  # A photo's gains do not depend on its size.
         return str(target)

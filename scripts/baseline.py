@@ -346,7 +346,10 @@ def main() -> None:
         result = align(a.photos, a.out, a.api, a.keep_lens, a.lens)
         print(f"{result['registered']} of {result['photos']} photos aligned, {result['points']:,} points: {a.out}")
     elif a.do == "train":
-        train(a.scene, a.out, a.api)
+        q = train(a.scene, a.out, a.api)["quality"]
+        if q.get("psnr_cc") is not None:
+            print(f"held-out PSNR {q['psnr_srgb']:.3f} dB, SSIM {q['ssim_srgb']:.4f}; with each photo's colour "
+                  f"taken out: {q['psnr_cc']:.3f} dB, SSIM {q['ssim_cc']:.4f} (cc), {q['psnr_isp']:.3f} dB (isp)")
     elif a.do == "faces":
         print(json.dumps(faces(a.scene, a.out, a.api), indent=2))
     elif a.do == "lenses":

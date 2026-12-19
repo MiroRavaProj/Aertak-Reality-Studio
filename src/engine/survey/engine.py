@@ -132,6 +132,7 @@ class SurveyEngine(threading.Thread):
         self.site_of = np.zeros(0, dtype=int)
         self.placed_names: list[str] = []
         self.result: dict = {}
+        self.appearance: dict = {}  # How the appearance prior was solved, for the report.
         self.error: Exception | None = None
         self.trace = ""  # The error's traceback.
         self.done = threading.Event()
@@ -629,16 +630,47 @@ class SurveyEngine(threading.Thread):
             (self.scene / "images" / cube.BELOW_FILE).write_text(json.dumps({"hide_below": self.opts.hide_below}))
 
     def _tile(self):
-        """Spatial tiles to train in turn, when there are more photos than one tile holds."""
+        """Spatial tiles to train in turn, when there are more photos than one tile holds. The appearance
+        prior is solved meanwhile, and every tile gets a copy. One tile has none: a single training needs
+        no colours shared with another, and starts neutral (measured the same on Charlie, Papi and Paestum)."""
+        from engine.survey import appearance
         from engine.survey import tiles as T
         model = io.read_model(self.scene / "sparse" / "0")
         if T.load(model.names) <= T.TILE_PHOTOS:
             return [], {}
-        tiles, info = T.plan(self.scene, self.work / "tiles")
+        solving = threading.Thread(target=self._appearance, daemon=True, name="survey-appearance")
+        solving.start()
+        try:
+            tiles, info = T.plan(self.scene, self.work / "tiles")
+        finally:
+            solving.join()
+        appearance.share(self.scene, [t.scene for t in tiles])
         self.log(f"{len(tiles)} tiles of at most {T.TILE_PHOTOS} photos, each trained with the "
                  f"photos looking within {info['margin']:.0f} m of it: "
                  + ", ".join(f"{t.core}+{t.photos - t.core}" for t in tiles))
         return tiles, info
+
+    def _appearance(self) -> None:
+        """Every photo's exposure and white balance for the whole survey (#78), beside the scene. The
+        alignment does not depend on it: when it cannot be solved there is none, and training goes on as before."""
+        from engine.survey import appearance
+        path = self.scene / appearance.PRIOR_FILE
+        started = time.perf_counter()
+        try:
+            path.unlink(missing_ok=True)
+            exif = {n: p.exposure for n, p in self.photos.photos.items() if p.exposure is not None}
+            taken = {n: (p.stream, p.order) for n, p in self.photos.photos.items()}
+            prior = appearance.solve(self.scene, exif, taken=taken)
+            prior.write(path)
+        except Exception as error:                     # noqa: BLE001 - reported, and left out
+            self._log(f"[appearance] not solved: {error}")
+            return
+        seconds = time.perf_counter() - started
+        residual = prior.residual_stops
+        self.appearance = {"residual_stops": round(residual, 4) if math.isfinite(residual) else None,
+                           "flagged": prior.flagged, "photos": len(prior.photos), "usable": prior.usable,
+                           "lens_strength": round(prior.lens_strength, 3), "seconds": round(seconds, 1)}
+        self._log(f"[appearance] {prior.summary()} ({seconds:.1f} s)")
 
     def _describe(self) -> dict:
         from engine.data.colmap import _parse_cameras_bin
@@ -657,7 +689,8 @@ class SurveyEngine(threading.Thread):
                 "zrange": (lo - pad, hi + pad), "gsd": height / fx, "height": height,
                 "frame": self.frame.to_json(), "timings": self.timings,
                 "aligner": self.aligner, "quality": self.opts.align_quality,
-                "focal": getattr(self.adjuster, "focal", [])}
+                "focal": getattr(self.adjuster, "focal", []),
+                **({"appearance": self.appearance} if self.appearance else {})}
 
 
 class EngineProcess:

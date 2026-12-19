@@ -17,6 +17,20 @@ Each release's section here is the top of its release page on GitHub.
 **Fixed**
 - A COLMAP model in binary form with OPENCV or fisheye cameras was read wrong from the first such camera on. Scenes with SIMPLE_RADIAL, RADIAL, OPENCV and FULL_OPENCV cameras now load, text or binary, and train through their lens (#54).
 
+## 0.5.15
+
+This version is for Windows. The Mac app stays at 0.5.2 for now.
+
+**New**
+- Each photo's colours are learned more fully: besides its exposure, every photo gets a white balance and colour shift of its own and a tone curve per channel, while the model keeps one set of true colours. Photos taken with different settings or in changing light leave fewer colour patches in the model. On the benchmark Paestum gains 0.8 dB of held-out PSNR (#75).
+- The model can be shown **In this photo's colours** in the viewer: the colours each photo was trained with are kept next to the model as `<model>.appearance.json` (#75).
+- The held-out scores now also come with the colour taken out: `PSNR cc` and `SSIM cc` after the colour fit Mip-NeRF 360 uses, and `PSNR isp` after Aertak's own photo colours fitted on one half of the photo and scored on the other. They show how much of the error is only colour. The usual scores stay as they were, so they still compare with earlier versions (#73).
+- Large surveys trained in tiles share one appearance: the alignment solves every photo's exposure and white balance for the whole survey, and each tile starts from it. After training, the photos two tiles share show whether their colours still differ, and if they do, each tile's colours are matched to the largest tile's before the join, so the orthophoto and the model have no colour step along the tiles' edges (#78).
+
+**Changed**
+- Held-out PSNR on the benchmark, mean of two seeds: Charlie 23.88 dB (+0.05), Paestum 28.11 (+0.81), Papi 19.94 (−0.09, within the spread of its seeds).
+- `--ppisp-colour chroma`, `--ppisp-gauge gain` and `--ppisp-optimizer adagrad` are the new defaults; `white_balance`, `stops` and `adam` remain available (#75).
+
 ## 0.5.14
 
 This version is for Windows. The Mac app stays at 0.5.2 for now.
