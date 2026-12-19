@@ -199,7 +199,7 @@ def _training_views(scene_dir: Path, longest: int, origin=(0.0, 0.0, 0.0)):
         sx, sy = w / cam["width"], h / cam["height"]
         view = _view_matrix(rec["qw"], rec["qx"], rec["qy"], rec["qz"], rec["tx"], rec["ty"], rec["tz"])
         view[:3, 3] += view[:3, :3] @ np.asarray(origin, np.float64)
-        out.append((rec["name"], view, cam["fx"] * sx, cam["fy"] * sy, cam["cx"] * sx, cam["cy"] * sy, w, h))
+        out.append((rec["name"], view, cam["fx"] * sx, cam["fy"] * sy, cam["cx"] * sx, cam["cy"] * sy, w, h, sx))
     return out
 
 
@@ -226,15 +226,15 @@ def _volume(job: Job, scene: _Scene, viewer, device, folder: Path) -> list[dict]
     hi = np.max([e[[1, 3, 5]] for e in (np.asarray(s[1]) for s in scene.sites)], axis=0)
     diag = float(np.linalg.norm(hi - lo))
     # The voxel: what one to four depth pixels cover at the photos' usual distance, by the detail, unless given.
-    photo_w = max(c[6] for c in cams) or 1
-    footprint = float(scene.result["gsd"]) * float(job.get("photo_px") or 1600) / photo_w
+    # (``gsd`` is per pixel of the scene's cameras; a depth pixel is 1 / scale of them.)
+    footprint = float(scene.result["gsd"]) / float(np.median([c[8] for c in cams]))
     voxel = float(settings.get("voxel_cm") or 0.0) / 100.0 if not scene.local else 0.0
     each = {"draft": 4.0, "standard": 2.0, "full": 1.0}.get(str(settings.get("detail", "standard")), 2.0)
     voxel = max(voxel or each * footprint, float(np.max(hi[:2] - lo[:2])) / MAX_VOXELS_ACROSS)
     grid = Grid.covering(lo, hi, voxel)
     views, temp = [], Path(job["temp"])
     temp.mkdir(parents=True, exist_ok=True)
-    seeing = [c for c in cams if view_sees_box(DepthView(c[1], c[2], c[3], c[4], c[5], c[6], c[7], None), lo, hi)]
+    seeing = [c[:8] for c in cams if view_sees_box(DepthView(c[1], c[2], c[3], c[4], c[5], c[6], c[7], None), lo, hi)]
     if not seeing:
         raise RuntimeError("no training camera sees the model")
     pixels = sum(c[6] * c[7] for c in seeing)
