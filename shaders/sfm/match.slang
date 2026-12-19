@@ -144,6 +144,87 @@ void nearest(uint3 gid: SV_GroupID, uint lid: SV_GroupIndex, StructuredBuffer<ui
     best[offset + row0 + lid] = result;
 }
 
+// --- counts for choosing pairs ------------------------------------------------------------------
+
+groupshared uint _passed;
+
+// For each job (query offset, n rows, train offset, m rows; offsets in descriptors) how many of the
+// query rows pass the ratio test against the train rows, to counts[first + job]: a count only, no
+// distance cap, no cross check. Workgroup: 64 query rows of job first + gid.y, row block gid.x; the
+// same tiles and best two as nearest.
+[shader("compute")]
+[numthreads(MATCH_GROUP, 1, 1)]
+void countNearest(uint3 gid: SV_GroupID, uint lid: SV_GroupIndex, StructuredBuffer<uint> query,
+                  StructuredBuffer<uint> train, StructuredBuffer<uint4> jobs, RWStructuredBuffer<uint> counts,
+                  uniform uint first, uniform float max_ratio)
+{
+    uint4 job = jobs[first + gid.y];
+    uint n = job.y, m = job.w;
+    uint row0 = gid.x * ROWS;
+    if (row0 >= n) return;  // The whole group: a job with fewer rows than the dispatch has blocks.
+    uint tr = lid / 16, tc = lid % 16;
+    if (lid == 0) _passed = 0u;
+    for (uint k = lid; k < ROWS * WORDS; k += MATCH_GROUP)
+    {
+        uint r = k / WORDS, w = k % WORDS;
+        _q[r][w] = row0 + r < n ? query[(job.x + row0 + r) * WORDS + w] : 0u;
+    }
+    int b1[4], b2[4];
+    for (uint i = 0; i < 4; i++) { b1[i] = -1; b2[i] = -1; }
+    for (uint col0 = 0; col0 < m; col0 += ROWS)
+    {
+        GroupMemoryBarrierWithGroupSync();
+        for (uint k = lid; k < ROWS * WORDS; k += MATCH_GROUP)
+        {
+            uint c = k / WORDS, w = k % WORDS;
+            _t[c][w] = col0 + c < m ? train[(job.z + col0 + c) * WORDS + w] : 0u;
+        }
+        GroupMemoryBarrierWithGroupSync();
+        uint acc[4][4];
+        for (uint i = 0; i < 4; i++)
+            for (uint j = 0; j < 4; j++) acc[i][j] = 0u;
+        for (uint w = 0; w < WORDS; w++)
+        {
+            uint q[4], t[4];
+            for (uint i = 0; i < 4; i++) { q[i] = _q[tr * 4 + i][w]; t[i] = _t[tc * 4 + i][w]; }
+            for (uint i = 0; i < 4; i++)
+                for (uint j = 0; j < 4; j++) acc[i][j] = dot4(q[i], t[j], acc[i][j]);
+        }
+        for (uint j = 0; j < 4; j++)
+        {
+            if (col0 + tc * 4 + j >= m) continue;
+            for (uint i = 0; i < 4; i++)
+            {
+                int d = int(acc[i][j]);
+                if (d > b1[i]) { b2[i] = b1[i]; b1[i] = d; }
+                else if (d > b2[i]) b2[i] = d;
+            }
+        }
+    }
+    for (uint i = 0; i < 4; i++)
+        _part_ab[tr * 4 + i][tc] = uint2(asuint(b1[i]), asuint(b2[i]));
+    GroupMemoryBarrierWithGroupSync();
+    if (lid < ROWS && row0 + lid < n)
+    {
+        int best1 = -1, best2 = -1;
+        for (uint c = 0; c < 16; c++)
+        {
+            uint2 p = _part_ab[lid][c];
+            int d1 = asint(p.x), d2 = asint(p.y);
+            if (d1 > best1) { best2 = max(best1, d2); best1 = d1; }
+            else best2 = max(best2, d1);
+        }
+        if (best1 >= 0)
+        {
+            float d1 = acos(min(float(best1) * DIST_NORM, 1.0));
+            float d2 = acos(min(float(max(best2, 0)) * DIST_NORM, 1.0));
+            if (d1 < max_ratio * d2) InterlockedAdd(_passed, 1u);
+        }
+    }
+    GroupMemoryBarrierWithGroupSync();
+    if (lid == 0 && _passed > 0u) InterlockedAdd(counts[first + gid.y], _passed);
+}
+
 // --- cross check --------------------------------------------------------------------------------
 
 groupshared uint _scan[MATCH_GROUP];

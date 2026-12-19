@@ -15,13 +15,14 @@ from typing import Callable
 
 import cv2
 import numpy as np
+import slangpy as spy
 from PIL import Image
 
 from engine.sfm import cube
 from engine.sfm.database import OPENCV, Database, pair_id
 from engine.sfm.features import Features, Sift, SiftOptions
 from engine.sfm.gpu import Gpu
-from engine.sfm.matching import Matcher, MatchOptions
+from engine.sfm.matching import CPU, Matcher, MatchOptions, count_cpu
 from engine.sfm.state import _USAGE
 
 FEATURE_SIZE = 2000
@@ -60,6 +61,8 @@ FULL_FRAME_DIAGONAL = 43.27  # mm; COLMAP's 35 mm equivalent focal length is dia
 DEFAULT_FOCAL = 1.2
 DECODERS = 8
 RESIDENT = 2 << 30  # Bytes of descriptors kept on the GPU (about 1,800 photos at 9,000 features).
+LARGEST = 512  # A photo's largest-scale descriptors kept apart, to choose pairs by (#79).
+COUNT_JOBS = 1 << 22  # (query, train) counts in one go.
 BLOCK = 4096  # Pairs matched at once.
 
 
@@ -111,6 +114,16 @@ def camera_prior(path: Path, width: int, height: int) -> tuple[np.ndarray, bool]
     return np.array([focal, focal, width / 2, height / 2, 0, 0, 0, 0], np.float64), prior
 
 
+def largest_scale(keypoints: np.ndarray, descriptors: np.ndarray, rows: int = LARGEST) -> np.ndarray:
+    """The ``rows`` descriptors of largest scale (the determinant of the keypoint's affine shape,
+    columns 2 to 5), largest first, ties by row: the most repeatable features of a photo."""
+    if not len(keypoints):
+        return np.zeros((0, 128), np.uint8)
+    k = np.asarray(keypoints, np.float64)
+    order = np.argsort(-(k[:, 2] * k[:, 5] - k[:, 3] * k[:, 4]), kind="stable")[:rows]
+    return np.ascontiguousarray(np.asarray(descriptors, np.uint8)[order])
+
+
 def _gray(path: Path) -> np.ndarray:
     """The photo in grey, as stored (no EXIF rotation, as COLMAP reads it)."""
     image = cv2.imread(str(path), cv2.IMREAD_GRAYSCALE | cv2.IMREAD_IGNORE_ORIENTATION)
@@ -139,6 +152,7 @@ class Correspondences:
         self.features: dict[str, Features] = {}  # Those with descriptors on the GPU.
         self.resident = RESIDENT
         self.sizes: dict[str, tuple[int, int]] = {}
+        self.largest: dict[str, np.ndarray] = {}  # Each photo's LARGEST largest-scale descriptors.
 
     def close(self) -> None:
         """Frees the descriptors kept on the GPU."""
@@ -202,7 +216,7 @@ class Correspondences:
                     if resident + 128 * len(features.keypoints) <= self.resident:
                         self.features[name] = features
                         resident += 128 * len(features.keypoints)
-                    pending.append(writer.submit(self._store, db, ids[name], features, k + 1, len(todo)))
+                    pending.append(writer.submit(self._store, db, ids[name], features, k + 1, len(todo), name))
                 for done in pending:
                     done.result()
             db.commit()
@@ -239,10 +253,75 @@ class Correspondences:
         buffer.copy_from_numpy(np.array(descriptors))  # Writable: slangpy refuses read-only arrays.
         return buffer
 
-    def _store(self, db: Database, image: int, features: Features, k: int, n: int) -> None:
-        db.write_features(image, features.keypoints, features.read_descriptors())
+    def _store(self, db: Database, image: int, features: Features, k: int, n: int, name: str = "") -> None:
+        descriptors = features.read_descriptors()
+        db.write_features(image, features.keypoints, descriptors)
+        if name and name not in self.panoramas:
+            self.largest[name] = largest_scale(features.keypoints, descriptors)
         features.host = None  # Stored: kept on the GPU only, as the matching reads them there.
         self.progress(k, n)
+
+    def _largest(self, names: list[str]) -> tuple[spy.Buffer | None, np.ndarray, np.ndarray]:
+        """All ``names``' largest-scale descriptors in one GPU buffer (None on the CPU route), each
+        one's first row and how many it has (read from the database for photos found before)."""
+        missing = [n for n in names if n not in self.largest]
+        if missing:
+            with Database(self.database) as db:
+                ids = db.image_ids()
+                for n in missing:
+                    keypoints, descriptors = db.read_features(ids[n]) if n in ids else (np.zeros((0, 6)), [])
+                    self.largest[n] = largest_scale(np.asarray(keypoints), np.asarray(descriptors, np.uint8))
+        rows = np.array([len(self.largest[n]) for n in names], np.int64)
+        first = np.concatenate([[0], np.cumsum(rows)])[:-1]
+        if self.matcher.route == CPU or not rows.sum():
+            return None, first, rows
+        return self._upload(np.concatenate([self.largest[n] for n in names])), first, rows
+
+    def shortlist(self, names: list[str], pairs: np.ndarray, rows: int = 256) -> np.ndarray:
+        """For each (i, j) of ``pairs`` (indices of ``names``) how many of i's ``rows`` largest-scale
+        descriptors pass the ratio test against j's ``rows`` largest: one way, the first stage."""
+        pairs = np.asarray(pairs, np.int64).reshape(-1, 2)
+        buffer, first, count = self._largest(names)
+        n = np.minimum(count, rows)
+        if buffer is None:
+            return np.array([count_cpu(self.largest[names[i]][:rows], self.largest[names[j]][:rows])
+                             for i, j in pairs], np.int64)
+        out = []
+        for start in range(0, len(pairs), COUNT_JOBS):
+            i, j = pairs[start:start + COUNT_JOBS].T
+            out.append(self.matcher.count(buffer, buffer, np.stack([first[i], n[i], first[j], n[j]], 1), rows))
+        return np.concatenate([np.zeros(0, np.int64), *out])
+
+    def score(self, names: list[str], pairs: np.ndarray, rows: int = LARGEST) -> np.ndarray:
+        """For each (q, t) of ``pairs`` how many of q's ``rows`` largest-scale descriptors pass the ratio
+        test against all of t's: the second stage, by train photo, so each one's are loaded once."""
+        pairs = np.asarray(pairs, np.int64).reshape(-1, 2)
+        out = np.zeros(len(pairs), np.int64)
+        if not len(pairs):
+            return out
+        buffer, first, count = self._largest(names)
+        n = np.minimum(count, rows)
+        order = np.argsort(pairs[:, 1], kind="stable")
+        starts = np.flatnonzero(np.r_[True, np.diff(pairs[order, 1]) != 0])
+        with Database(self.database) as db:
+            ids = db.image_ids()
+            for a, b in zip(starts, np.r_[starts[1:], len(order)]):
+                these = order[a:b]
+                t = names[int(pairs[these[0], 1])]
+                if buffer is None:
+                    train = np.asarray(db.read_features(ids[t])[1], np.uint8)
+                    out[these] = [count_cpu(self.largest[names[q]][:rows], train) for q in pairs[these, 0]]
+                    continue
+                if t not in self.features:
+                    self._evict({t})
+                    self._load(db, ids[t], t)
+                train = self.features[t]
+                if train.descriptors is None:
+                    continue
+                q = pairs[these, 0]
+                jobs = np.stack([first[q], n[q], np.zeros_like(q), np.full_like(q, len(train.keypoints))], 1)
+                out[these] = self.matcher.count(buffer, train.descriptors, jobs, rows)
+        return out
 
     def pixel_scale(self, longest: int) -> float:
         """Stored pixels in a pixel of the image the features of a photo ``longest`` pixels long are found in."""

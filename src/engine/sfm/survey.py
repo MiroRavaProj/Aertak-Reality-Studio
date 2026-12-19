@@ -437,7 +437,8 @@ def run_group(sv: Survey, photos: np.ndarray, gpu: Adjuster, job: dict,
             say(f"warning: the focal length of {entry['camera']} moved {entry['change']:+.0%} from its EXIF value")
     return dict(names=np.array([sv.names[i] for i in photos]), rotations=rot[photos], centres=pos[photos],
                 camera=cams, params=sv.stored(full[which], which), cubes=sv.cubes[which], sizes=sizes, points=xyz,
-                colours=rgb, error=err, focal=report)
+                colours=rgb, error=err, focal=report,
+                adjusted=dict(photos=photos, rot=rot, pos=pos, params=full, used=used, at=at))
 
 
 def focal_changes(sv: Survey, params: np.ndarray, used: np.ndarray) -> dict[int, float]:

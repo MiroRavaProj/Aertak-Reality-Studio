@@ -18,6 +18,12 @@ SETTINGS = (
                   "longest number is the frame, the rest names the clip: out_0012 (2).png is frame 12 "
                   "of out_# (2)). Off: the photos are matched in file-name order. Turn it on only when "
                   "the names follow such a pattern."),
+    Setting("pairs_by", "Pairs of photos without GPS", "content", choices=("content", "look-alike"), advanced=True,
+            names=("By what they show", "Look-alike (as before)"),
+            about="Which photos without GPS are matched with each other. By what they show: each photo with "
+                  "the 24 whose largest features match most of its own, and video frames along their clip. "
+                  "Look-alike: the window along the file order and the photos that look alike, as before; "
+                  "kept for one release."),
     Setting("panoramas", "360° panoramas", "auto", choices=("auto", "all", "never"), advanced=True,
             names=("Recognize them", "Every 2:1 photo", "None"),
             about="Photos from 360° cameras, stitched to one picture twice as wide as high "
