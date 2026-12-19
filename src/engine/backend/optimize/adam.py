@@ -46,6 +46,7 @@ def view_size_adam_fields(view_size: ViewSizeConfig | None) -> dict:
 class AdamOptimizer(ComputePass):
     """Owns the Adam dispatches, the moments and the bias-correction step count."""
 
+    LENS_KERNELS = frozenset({"fused"})   # the fused step projects splats (#54)
     KERNELS = {
         "prepare_args": ("densify/densify_dispatch.slang", "prepareDensifyArgs"),
         "adam": ("optimizers/adam.slang", "adamStep"),
@@ -198,7 +199,7 @@ class AdamOptimizer(ComputePass):
         rest_floats = sh.rest_floats if sh is not None else 0
         active_rest = min(sh_rest_coeffs(sh_degree) * 3, rest_floats) if sh_degree else 0
         with self._marker_group("fused_step"):
-            self._dispatch_indirect(self._k.fused, "fused_step", args,
+            self._dispatch_indirect(self._kernels(bool(getattr(self._camera, "lens", False))).fused, "fused_step", args,
                 gaussians=self._primitive.values.storage,
                 adam_state=self._adam.state.storage,
                 num_gaussians_counter=count.storage,

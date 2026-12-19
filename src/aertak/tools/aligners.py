@@ -30,6 +30,11 @@ SETTINGS = (
                   "OpenCV's essential matrix with RANSAC, on the processor. From the rays: all pairs at "
                   "once on the graphics card, faster, but on video frames of flat ground more pairs "
                   "come out wrong."),
+    Setting("lens", "Lens in training", "remove", choices=("remove", "keep"), advanced=True,
+            names=("Remove it (undistort)", "Keep it"),
+            about="Remove it: the photos are undistorted to a pinhole camera, cropped to the largest "
+                  "rectangle without blank pixels. Keep it: each camera keeps the distortion the alignment "
+                  "measured and training draws every splat through it, on every pixel the photo has."),
     Setting("panoramas", "360° panoramas", "auto", choices=("auto", "all", "never"), advanced=True,
             names=("Recognize them", "Every 2:1 photo", "None"),
             about="Photos from 360° cameras, stitched to one picture twice as wide as high "

@@ -202,6 +202,12 @@ area filter in one step and stored as JPEG quality 95 with full colour resolutio
 with no distortion is only reduced. Photos that are no longer on disk fall back to the working
 copies of the alignment.
 
+With **Lens in training: Keep it** (`--survey-lens keep`) nothing is undistorted: each camera keeps its
+distortion, written as FULL_OPENCV at the picture's size, and its pictures are the photos reduced with
+the area filter. Training projects every splat through the lens: the mean through the distortion, the
+footprint through its Jacobian (EWA), with splats past the radius where the polynomial folds back left
+out. Panorama faces stay pinholes.
+
 ## Results
 
 RTX 4090, through the Aertak service, photos from DJI drones.

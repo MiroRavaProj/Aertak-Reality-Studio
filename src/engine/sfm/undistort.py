@@ -29,6 +29,7 @@ from engine.survey import colmap_io as io
 MODEL_NAMES = {0: "SIMPLE_PINHOLE", 1: "PINHOLE", 2: "SIMPLE_RADIAL", 3: "RADIAL", 4: "OPENCV",
                6: "FULL_OPENCV"}
 PINHOLE = 1
+FULL_OPENCV = 6
 JPEG_QUALITY = 95
 # Full colour resolution: a 4:2:0 file halves it, and the splats would learn the loss (#53).
 JPEG_SAMPLING = cv2.IMWRITE_JPEG_SAMPLING_FACTOR_444
@@ -178,12 +179,14 @@ def undistort_model(model_dir: Path, images: Path, out: Path, max_size: int,
                     stopped: Callable[[], bool] = lambda: False,
                     originals: dict[str, Path] | None = None, gpu=None,
                     say: Callable[[str], None] = print,
-                    sources: dict[str, Path] | None = None) -> io.Model:
+                    sources: dict[str, Path] | None = None, keep_lens: bool = False) -> io.Model:
     """``out/images`` and ``out/sparse`` from the model in ``model_dir`` and its photos.
     ``originals``: the panoramas' own files, by name, cut on ``gpu`` when there is one
     (:func:`engine.sfm.cutting.cut_all`). ``sources``: the photos' own files, by name; a camera
     whose photos all have one is made from them at their resolution, the model's intrinsics
-    scaled to it, instead of from the reduced copies in ``images`` (#53)."""
+    scaled to it, instead of from the reduced copies in ``images`` (#53). ``keep_lens``: a camera
+    with a lens keeps it, written as FULL_OPENCV, and its pictures are only reduced: training draws
+    through the lens on every pixel the photo has (#54). Panorama faces stay pinholes."""
     model = io.read_model(model_dir)
     sources = sources or {}
     cameras, faces, plans = [], {}, {}
@@ -208,6 +211,13 @@ def undistort_model(model_dir: Path, images: Path, out: Path, max_size: int,
         else:
             files = {n: images / n for n in members}
         lens = has_lens(name, params)
+        if lens and keep_lens:
+            target = capped(Pinhole(w, h, *_focal_centre(name, params)), max_size)
+            f, c, k = (a[0] for a in ref.full_params(name, np.asarray(params, float)[None]))
+            kept = scaled_params("FULL_OPENCV", (*f, *c, *k), target.width / w, target.height / h)
+            plans[cid] = (name, params, None, (target.width, target.height), files)
+            cameras.append((cid, FULL_OPENCV, target.width, target.height, kept))
+            continue
         # The full view at the photo's resolution; the training camera is it reduced to the training
         # size, so that the picture is one area filter of the full-resolution remap.
         full = (undistorted_camera(name, params, w, h) if lens

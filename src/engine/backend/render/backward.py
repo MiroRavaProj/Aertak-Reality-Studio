@@ -39,6 +39,7 @@ class RasterBackward(ComputePass):
                                 "projectionBackward"),
         "sh_backward": ("rasterize/tile_binned/sh_backward.slang", "shBackward"),
     }
+    LENS_KERNELS = frozenset({"projection_backward", "backward"})
     PER_PIXEL_KERNELS = {"backward": ("rasterize/tile_binned/backward.slang", "backwardRasterize")}
     PER_SPLAT_KERNELS = {"backward_persplat": (_PER_SPLAT, "backwardRasterizePerSplat")}
     PER_BUCKET_KERNELS = {
@@ -224,7 +225,7 @@ class RasterBackward(ComputePass):
     def _record_projection(self) -> None:
         grads = self._gradients.params
         config = self._rasterizer.config
-        self._dispatch(self._k.projection_backward, "projection_backward",
+        self._dispatch(self._kernels(self._rasterizer.lens).projection_backward, "projection_backward",
             thread_count=[self._capacity, 1, 1],
             gaussians=self._primitive.values.storage,
             num_gaussians_counter=self._primitive.active_count.storage,
@@ -253,7 +254,7 @@ class RasterBackward(ComputePass):
 
     def _record_per_pixel(self) -> None:
         r = self._raster
-        self._dispatch(self._k.backward, "backward",
+        self._dispatch(self._kernels(self._rasterizer.lens).backward, "backward",
             thread_count=[self._rasterizer.num_tiles_x * TILE_WIDTH,
                           self._rasterizer.num_tiles_y * TILE_HEIGHT, 1],
             gaussians=self._primitive.values.storage,

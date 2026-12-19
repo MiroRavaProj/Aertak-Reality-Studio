@@ -84,9 +84,13 @@ void computeMip3DFilter(
         float3 vs;
         float2 px;
         float clip_w;
-        projectMeanToPixel(mean, cam.view_matrix, cam.proj_matrix, cam.image_size, vs, px, clip_w);
+        LensCoefficients lens = lensOf(cam);
+        projectMeanThroughLens<CameraLens>(mean, cam.view_matrix, cam.proj_matrix, cam.image_size, lens,
+                                           vs, px, clip_w);
         float z = vs.z;
         if (z <= min_depth)
+            continue;
+        if (!lensTrusts<CameraLens>(vs, lens))
             continue;
 
         // In-screen test with Mip-Splatting's 1.15x margin.
@@ -98,7 +102,8 @@ void computeMip3DFilter(
         if (!in_screen)
             continue;
 
-        min_z = min(min_z, z);
+        // A lens magnifies the picture locally: its pixels sample the splat more finely (#54).
+        min_z = min(min_z, z / lensMagnification<CameraLens>(vs.xy / z, lens));
         any_valid = true;
     }
 

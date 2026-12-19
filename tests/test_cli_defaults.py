@@ -185,6 +185,7 @@ EXPECTED_DEFAULTS = {
     "survey_aligner": "gps",
     "survey_panoramas": "auto",
     "survey_hide_below": 0.0,
+    "survey_lens": "remove",
     # Evaluation and profiling are opt-in.
     "run_report": False,
     "save_test_renders": False,

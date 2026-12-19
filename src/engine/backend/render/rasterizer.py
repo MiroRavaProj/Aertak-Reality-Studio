@@ -19,9 +19,8 @@ from engine.backend.memory.buffers import (
 )
 from engine.common.lens import COS4_SRGB_EXPONENT
 from engine.config.config import IterationContextualVariables, RasterConfig
+from engine.backend.render.camera_data import CAMERA_BYTES, pack_camera
 from engine.data.dataset import Camera
-
-_CAMERA_BYTES = 144   # CameraData: two 4x4 matrices + image size, padded to 16 bytes
 
 
 class Rasterizer(ComputePass):
@@ -45,6 +44,7 @@ class Rasterizer(ComputePass):
     }
     SH_KERNELS = {"sh_forward": ("rasterize/tile_binned/sh_forward.slang", "shForward")}
     SIZE_KERNELS = {"sample_splat_sizes": ("rasterize/splat_sizes.slang", "sampleSplatSizes")}
+    LENS_KERNELS = frozenset({"bin_count", "cull_clusters_frustum"})
     CULL_KERNELS = {
         "build_cluster_aabb": ("rasterize/cluster_cull.slang", "buildClusterAABB"),
         "cull_clusters_frustum": ("rasterize/cluster_cull.slang", "cullClustersFrustum"),
@@ -69,6 +69,7 @@ class Rasterizer(ComputePass):
         self._sort = sort
         self._depth_sort = RadixSort(commands, kernels, raster.depth_sort)
         self.config = config
+        self.lens = False   # whether the uploaded camera keeps its lens (#54)
         self.natural_vignetting: float = 0.0  # Existing False/True map to flat/full strength.
         self.clip_box: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None
         self.max_log_scale: float | None = None  # The viewer hides splats larger than this.
@@ -80,7 +81,7 @@ class Rasterizer(ComputePass):
         self.alloc_height = height
         self._capacity = capacity
         self.camera_buffer = device.create_buffer(
-            size=_CAMERA_BYTES,
+            size=CAMERA_BYTES,
             usage=spy.BufferUsage.shader_resource | spy.BufferUsage.unordered_access,
             label="camera_data",
         )
@@ -148,16 +149,14 @@ class Rasterizer(ComputePass):
             raise ValueError(
                 f"camera resolution {camera.image_size} does not match pipeline "
                 f"resolution {(self.width, self.height)}")
-        data = np.empty(36, dtype=np.float32)
-        data[0:16] = camera.view_matrix.flatten()
-        data[16:32] = camera.proj_matrix.flatten()
-        data[32:34] = np.array([self.width, self.height], dtype=np.float32)
-        data[34:36] = COS4_SRGB_EXPONENT * self.natural_vignetting, 0.0
+        data = pack_camera(camera, COS4_SRGB_EXPONENT * self.natural_vignetting)
         self.camera_buffer.copy_from_numpy(np.ascontiguousarray(data.view(np.uint8)))
+        # A camera that keeps its lens runs the lens kernels (#54).
+        self.lens = camera.lens is not None
 
     def record(self, camera: Camera, contextual: IterationContextualVariables) -> None:
         self.upload_camera(camera)
-        k, r = self._k, self.raster
+        k, r = self._kernels(self.lens), self.raster
         primitive, config = self._primitive, self.config
         num_tiles, capacity = self.num_tiles, self._capacity
 

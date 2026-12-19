@@ -11,9 +11,8 @@ from engine.backend.compute.gpu import CommandRecorder
 from engine.backend.compute.kernels import KernelLibrary
 from engine.backend.compute.passes import ComputePass
 from engine.backend.memory.buffers import MipResources, PrimitiveStorage
+from engine.backend.render.camera_data import CAMERA_FLOATS, pack_camera
 from engine.data.dataset import Camera
-
-_CAMERA_FLOATS = 36   # view 4x4, proj 4x4, image size, 2 pad (CameraData)
 
 
 class MipFilter(ComputePass):
@@ -22,6 +21,7 @@ class MipFilter(ComputePass):
         "clear_tail": ("mip/compute_3d_filter.slang", "clearMipFilterTail"),
         "compute": ("mip/compute_3d_filter.slang", "computeMip3DFilter"),
     }
+    LENS_KERNELS = frozenset({"compute"})
 
     def __init__(self, device: spy.Device, commands: CommandRecorder,
                  kernels: KernelLibrary, *, primitive: PrimitiveStorage,
@@ -33,6 +33,7 @@ class MipFilter(ComputePass):
         self._capacity = capacity
         self.cameras: spy.Buffer | None = None
         self.num_cameras = 0
+        self.lens = False
         self.filter_coef = 0.0
         # Cameras nearer to a splat than this don't set its filter. 0.2 is Mip-Splatting's value for
         # its normalised scenes; a training sets it from the scene extent (#105).
@@ -40,12 +41,10 @@ class MipFilter(ComputePass):
 
     def set_cameras(self, cameras: list[Camera]) -> None:
         """Upload the training cameras and the sqrt(0.2) / max_focal coefficient."""
-        data = np.zeros((len(cameras), _CAMERA_FLOATS), dtype=np.float32)
+        data = np.zeros((len(cameras), CAMERA_FLOATS), dtype=np.float32)
         max_focal = 0.0
         for i, camera in enumerate(cameras):
-            data[i, 0:16] = camera.view_matrix.flatten()
-            data[i, 16:32] = camera.proj_matrix.flatten()
-            data[i, 32:34] = np.array(camera.image_size, dtype=np.float32)
+            data[i] = pack_camera(camera)
             # proj[0][0] = 2 fx / W
             fx = abs(float(camera.proj_matrix[0, 0])) * float(camera.image_size[0]) * 0.5
             max_focal = max(max_focal, fx)
@@ -57,6 +56,8 @@ class MipFilter(ComputePass):
         buffer.copy_from_numpy(np.ascontiguousarray(data.reshape(-1).view(np.uint8)))
         self.cameras = buffer
         self.num_cameras = len(cameras)
+        # One camera with a lens: every camera goes through the lens kernel; a pinhole is its identity (#54).
+        self.lens = any(camera.lens is not None for camera in cameras)
         self.filter_coef = float(np.sqrt(0.2) / max(max_focal, 1e-8))
 
     def record(self) -> None:
@@ -75,7 +76,7 @@ class MipFilter(ComputePass):
                 r.dispatch_args, offset=3 * 4,
                 previous_count=r.previous_count.storage,
                 filter_3D=primitive.filter_3d.storage)
-            self._dispatch_indirect(self._k.compute, "compute_3d_filter",
+            self._dispatch_indirect(self._kernels(self.lens).compute, "compute_3d_filter",
                 r.dispatch_args,
                 gaussians=primitive.values.storage,
                 num_gaussians_counter=primitive.active_count.storage,

@@ -98,6 +98,8 @@ void binCount(
     blend_data[gid] = bd;
 
     if (depth_vs < z_near) return;
+    // Past the trust radius a lens's polynomial folds points back into the picture (#54).
+    if (!lensTrusts<CameraLens>(mul(camera[0].view_matrix, float4(g.mean, 1.0)).xyz, lensOf(camera[0]))) return;
     if (clip_enabled != 0u) {
         float3 d = g.mean - clip_center;
         float3 local = float3(dot(d, clip_ax), dot(d, clip_ay), dot(d, clip_az));

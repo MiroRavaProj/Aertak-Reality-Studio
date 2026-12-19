@@ -460,7 +460,7 @@ class TrainingPipeline:
                 kwargs["pass_idx"] = self.iteration
             with self.commands.marker_group("structure_accum"):
                 self.structure_densifier.accumulate_scores(
-                    structure, self.rasterizer.camera_buffer, **kwargs)
+                    structure, self.rasterizer.camera_buffer, lens=self.rasterizer.lens, **kwargs)
         if self.backward.tracks_screen_gradient(contextual):
             with self.commands.marker_group("accumulate_iter"):
                 self.densify_stats.accumulate()

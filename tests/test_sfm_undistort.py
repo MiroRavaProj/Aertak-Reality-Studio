@@ -149,3 +149,24 @@ def test_a_camera_falls_back_to_the_copies_when_an_original_is_missing(tmp_path)
     undistort_model(tmp_path / "sparse", images, tmp_path / "out", 0, sources={"a.jpg": tmp_path / "nope.jpg"})
     (_, _, w, h, params), = io.read_cameras(io.read_model(tmp_path / "out" / "sparse").cameras_bin)
     assert (w, h, params) == (200, 150, (100.0, 100.0, 100.0, 75.0))
+
+
+def test_a_kept_lens_is_written_with_the_photo_only_reduced(tmp_path) -> None:
+    """With keep_lens the camera keeps its distortion at the picture's size and the picture is the
+    original reduced with an area filter, no remap, no crop (#54)."""
+    images, originals = tmp_path / "images", tmp_path / "originals"
+    images.mkdir()
+    originals.mkdir()
+    rng = np.random.default_rng(4)
+    big = cv2.GaussianBlur(rng.integers(0, 255, (300, 400, 3), dtype=np.uint8), (0, 0), 2.0)
+    cv2.imwrite(str(originals / "a.png"), big)
+    small = tuple(p * 0.1 if i < 4 else p for i, p in enumerate(LENS))
+    _model(tmp_path, (200, 150), small)
+    undistort_model(tmp_path / "sparse", images, tmp_path / "out", 160, sources={"a.jpg": originals / "a.png"},
+                    keep_lens=True)
+    (_, kind, w, h, params), = io.read_cameras(io.read_model(tmp_path / "out" / "sparse").cameras_bin)
+    assert (kind, w, h) == (6, 160, 120)
+    np.testing.assert_allclose(params, scaled_params("FULL_OPENCV", small, 0.8, 0.8), rtol=1e-12)
+    expected = tmp_path / "expected.jpg"
+    write_training_picture(expected, cv2.resize(big, (160, 120), interpolation=cv2.INTER_AREA))
+    assert (tmp_path / "out" / "images" / "a.jpg").read_bytes() == expected.read_bytes()

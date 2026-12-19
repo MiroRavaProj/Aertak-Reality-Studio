@@ -81,6 +81,7 @@ class SurveyOptions:
     align_quality: str = DEFAULT_QUALITY  # engine.sfm.correspondences.QUALITY: the features' size and number
     pair_poses: str = "opencv"  # photos without GPS: their pairs' poses by "opencv" on the processor, or from "rays" on the GPU (#86)
     pairs_by: str = "content"  # photos without GPS: "content" (#79), or "look-alike" (the window and VLAD before it)
+    keep_lens: bool = False  # cameras keep their lens and training draws through it, instead of undistorting (#54)
 
 
 class SurveyEngine(threading.Thread):
@@ -579,7 +580,7 @@ class SurveyEngine(threading.Thread):
             out = self.work / f"undist_{k}"
             shutil.rmtree(out, ignore_errors=True)
             undistort_model(d, self.images, out, self.opts.image_size, self._counted, self._cancel.is_set,
-                            originals, gpu, self.log, sources=sources)
+                            originals, gpu, self.log, sources=sources, keep_lens=self.opts.keep_lens)
             model = io.read_model(out / "sparse")
             inliers = {n for n, ok in zip(io.read_model(d).names, fit.inliers) if ok}
             keep = np.array([cube.split_name(n)[0] in inliers for n in model.names])

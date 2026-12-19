@@ -1,8 +1,13 @@
 """Check this computer's alignment and training against the Charlie baseline (docs/baseline.md).
 
-    python scripts/baseline.py align   PHOTOS OUT [--api vulkan|d3d12|metal]
+    python scripts/baseline.py align   PHOTOS OUT [--api vulkan|d3d12|metal] [--keep-lens]
     python scripts/baseline.py compare REFERENCE RUN [--json FILE]
     python scripts/baseline.py train   SCENE OUT [--api ...]
+    python scripts/baseline.py lenses  MODEL PHOTOS OUT [--api ...]
+
+lenses: one aligned model with its distortion (OPENCV, FULL_OPENCV), made into a scene with the lens kept and
+one with it removed, both trained the same way, and both models scored on the removed scene's held-out
+pictures (the undistorted ones): one reference for both (#54).
 
 REFERENCE and RUN are COLMAP models, text or binary, from any program: photos are paired by name and the two
 frames fitted by a similarity (seven numbers), so neither the origin, the axes nor the scale have to agree."""
@@ -99,8 +104,9 @@ def setup(api: str) -> dict:
     return {"aertak": __version__, "slangpy": slangpy.__version__, "api": api, "system": platform.platform()}
 
 
-def align(photos: Path, out: Path, api: str) -> dict:
-    """The GPS-guided alignment with its default settings, from nothing: an older run in ``out`` is refused."""
+def align(photos: Path, out: Path, api: str, keep_lens: bool = False) -> dict:
+    """The GPS-guided alignment with its default settings, from nothing: an older run in ``out`` is refused.
+    ``keep_lens``: the scene keeps the cameras' lenses instead of undistorting (#54)."""
     from engine.survey.engine import SurveyEngine, SurveyOptions
     if out.exists() and any(out.iterdir()):
         raise SystemExit(f"{out} is not empty: use a new folder, so that nothing is reused")
@@ -110,7 +116,7 @@ def align(photos: Path, out: Path, api: str) -> dict:
     def log(message: str) -> None:
         print(message, flush=True)
         lines.append(message)
-    engine = SurveyEngine([photos], out, SurveyOptions(backend=api), log)
+    engine = SurveyEngine([photos], out, SurveyOptions(backend=api, keep_lens=keep_lens), log)
     engine.run()
     (out / "log.txt").write_text("\n".join(lines), encoding="utf-8")
     if engine.error is not None:
@@ -121,12 +127,12 @@ def align(photos: Path, out: Path, api: str) -> dict:
     return result
 
 
-def train(scene: Path, out: Path, api: str) -> dict:
+def train(scene: Path, out: Path, api: str, extra: tuple[str, ...] = ()) -> dict:
     """Balanced training on a ready scene, scored on every 8th photo, which it never trains on."""
     out.mkdir(parents=True, exist_ok=True)
     command = [sys.executable, "-m", "engine.frontend.app", "--scene", str(scene), "--backend", api,
                "--preset", "balanced", "--downsample", "1", "--eval", "1", "--eval-holdout-stride", "8",
-               "--seed", "0", "--stbn-source", "white", "--no-viewer", "--run-report"]
+               "--seed", "0", "--stbn-source", "white", "--no-viewer", "--run-report", *extra]
     with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8",
                           errors="replace") as process:
         lines = []
@@ -143,6 +149,80 @@ def train(scene: Path, out: Path, api: str) -> dict:
     return report
 
 
+def _photos_by_name(photos: Path) -> dict[str, Path]:
+    from engine.survey.photos import is_photo
+    return {p.name: p for p in sorted(photos.rglob("*")) if p.is_file() and is_photo(p)}
+
+
+def held_out_score(model_ply: Path, scene: Path, api: str) -> dict:
+    """PSNR and SSIM of ``model_ply`` rendered through the held-out cameras of ``scene`` (every 8th photo),
+    against that scene's pictures: the same pixels for any model in the same frame."""
+    import math
+
+    from engine.backend.compute.device import create_device
+    from engine.backend.render.pipeline import TrainingPipeline
+    from engine.common.metrics import psnr, ssim
+    from engine.config.config import AppearanceConfig, RasterConfig
+    from engine.data.colmap import load_colmap, load_colmap_image
+    from engine.data.ply import load_ply
+    from engine.frontend.scene import holdout_split, largest_frame
+    data = load_ply(model_ply)
+    dataset = load_colmap(scene)
+    test, _train = holdout_split(len(dataset.images), 8, True, [e.image_name for e in dataset.images])
+    rest = data.get("features_rest")
+    degree = (int(round(math.sqrt(rest.shape[1] / 3 + 1))) - 1) if rest is not None else 0
+    mip = data.get("filter_3d") is not None and "mip_kernel_size" in data
+    width, height = largest_frame(dataset.images)
+    device = create_device(api)
+    pipeline = TrainingPipeline(device=device, width=width, height=height, max_splats=len(data["means"]),
+                                viewer_only=True, appearance_config=AppearanceConfig(sh_degree=degree),
+                                raster_config=RasterConfig(mip_enabled=mip,
+                                                           kernel_size=float(data.get("mip_kernel_size", 0.3))))
+    pipeline.load_snapshot(means=np.asarray(data["means"], np.float32), log_scales=data["log_scales"],
+                           rot_quats=data["rot_quats"], opacities=data["opacities"],
+                           color_logits=data["color_logits"], features_rest=rest,
+                           filter_3d=data.get("filter_3d") if mip else None,
+                           natural_vignetting=float(data.get("natural_vignetting", 0.0) or 0.0),
+                           active_sh_degree=degree, opacity_logits=data.get("opacity_logits"))
+    pipeline.set_extinction_hardness(1.0)
+    psnrs, ssims = [], []
+    for i in test:
+        entry = dataset.images[i]
+        pipeline.render(entry.camera)
+        rendered = np.clip(pipeline.read_output_image()[..., :3], 0.0, 1.0)
+        target = load_colmap_image(entry, dataset.image_dir, *entry.camera.image_size)[..., :3]
+        psnrs.append(psnr(rendered, target))
+        ssims.append(ssim(rendered, target))
+    return {"views": len(test), "psnr": float(np.mean(psnrs)), "ssim": float(np.mean(ssims))}
+
+
+def lenses(model: Path, photos: Path, out: Path, api: str, size: int = 1600) -> dict:
+    """The lens kept against removed on one alignment, scored on the same pictures (module docstring)."""
+    import os
+    import shutil
+
+    from engine.sfm.undistort import undistort_model
+    sources = _photos_by_name(photos)
+    result: dict = {**setup(api), "model": str(model)}
+    for kind in ("remove", "keep"):
+        scene = out / kind / "scene"
+        if not (scene / "sparse" / "0").is_dir():
+            shutil.rmtree(scene, ignore_errors=True)
+            undistort_model(model_folder(model), photos, scene, size, sources=sources, keep_lens=kind == "keep")
+            (scene / "sparse").rename(scene / "sparse-0")
+            (scene / "sparse").mkdir()
+            (scene / "sparse-0").rename(scene / "sparse" / "0")
+        os.environ["AERTAK_RUN_DIR"] = str(out / kind / "runs")
+        report = train(scene, out / kind, api, ("--save-ply",))
+        result[kind] = {"own": {k: report["quality"].get(k) for k in ("psnr_srgb", "ssim_srgb")},
+                        "train_s": report.get("timing", {}).get("train_active_s")}
+    for kind in ("remove", "keep"):
+        ply = sorted((out / kind / "runs").rglob("output.ply"), key=lambda p: p.stat().st_mtime)[-1]
+        result[kind]["on_removed"] = held_out_score(ply, out / "remove" / "scene", api)
+    (out / "lenses.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
+    return result
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="do", required=True)
@@ -152,16 +232,25 @@ def main() -> None:
         c.add_argument("out", type=Path)
         c.add_argument("--api", choices=("vulkan", "d3d12", "metal"),
                        default="metal" if sys.platform == "darwin" else "vulkan")
+        if name == "align":
+            c.add_argument("--keep-lens", action="store_true", help="keep the cameras' lenses (#54)")
+    c = sub.add_parser("lenses")
+    c.add_argument("model", type=Path)
+    c.add_argument("photos", type=Path)
+    c.add_argument("out", type=Path)
+    c.add_argument("--api", choices=("vulkan", "d3d12", "metal"), default="metal" if sys.platform == "darwin" else "vulkan")
     c = sub.add_parser("compare")
     c.add_argument("reference", type=Path)
     c.add_argument("run", type=Path)
     c.add_argument("--json", type=Path, help="also write the numbers here")
     a = parser.parse_args()
     if a.do == "align":
-        result = align(a.photos, a.out, a.api)
+        result = align(a.photos, a.out, a.api, a.keep_lens)
         print(f"{result['registered']} of {result['photos']} photos aligned, {result['points']:,} points: {a.out}")
     elif a.do == "train":
         train(a.scene, a.out, a.api)
+    elif a.do == "lenses":
+        print(json.dumps(lenses(a.model, a.photos, a.out, a.api), indent=2))
     else:
         result = compare(a.reference, a.run)
         print(show(result))

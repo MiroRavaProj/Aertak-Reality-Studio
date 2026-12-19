@@ -10,6 +10,8 @@ import numpy as np
 
 from engine.config.config import KNN_FLOOR_PER_EXTENT_SQ, NEAR_PER_EXTENT
 from engine.data.dataset import Camera
+from engine.data.distortion import LENS_MODELS, lens_of
+from engine.sfm import reference as ref
 
 _SH_C0 = 0.28209479177387814
 
@@ -42,8 +44,35 @@ def _quat_wxyz_to_rotmat(q: np.ndarray) -> np.ndarray:
     ], dtype=np.float64)
 
 
+# COLMAP's binary model ids and their parameter counts.
+_MODEL_NAMES = {0: "SIMPLE_PINHOLE", 1: "PINHOLE", 2: "SIMPLE_RADIAL", 3: "RADIAL", 4: "OPENCV",
+                5: "OPENCV_FISHEYE", 6: "FULL_OPENCV", 7: "FOV", 8: "SIMPLE_RADIAL_FISHEYE",
+                9: "RADIAL_FISHEYE", 10: "THIN_PRISM_FISHEYE", 11: "RAD_TAN_THIN_PRISM_FISHEYE"}
+_MODEL_PARAMS = {0: 3, 1: 4, 2: 4, 3: 5, 4: 8, 5: 8, 6: 12, 7: 5, 8: 4, 9: 5, 10: 12, 11: 16}
+
+
+def _camera_record(model: str, width: int, height: int, params) -> dict:
+    """{model, width, height, fx, fy, cx, cy, params}; the radial and OpenCV models keep their lens (#54)."""
+    params = [float(p) for p in params]
+    if model == "SIMPLE_PINHOLE":
+        f_, cx, cy = params
+        fx = fy = f_
+    elif model == "PINHOLE":
+        fx, fy, cx, cy = params
+    elif model in LENS_MODELS:
+        info = ref.model_info(model)
+        if len(params) != info.num_params:
+            raise ValueError(f"COLMAP camera model {model} has {info.num_params} parameters, not {len(params)}")
+        f, c, _k = ref.full_params(model, np.asarray(params)[None])
+        (fx, fy), (cx, cy) = f[0], c[0]
+    else:
+        raise ValueError(f"unsupported COLMAP camera model {model}")
+    return {"model": model, "width": width, "height": height,
+            "fx": float(fx), "fy": float(fy), "cx": float(cx), "cy": float(cy), "params": params}
+
+
 def _parse_cameras(path: Path) -> dict[int, dict]:
-    """Return dict of camera_id -> {model, width, height, fx, fy, cx, cy}."""
+    """Return dict of camera_id -> {model, width, height, fx, fy, cx, cy, params}."""
     cameras: dict[int, dict] = {}
     with path.open("r") as f:
         for line in f:
@@ -51,22 +80,7 @@ def _parse_cameras(path: Path) -> dict[int, dict]:
             if not line or line.startswith("#"):
                 continue
             parts = line.split()
-            cam_id = int(parts[0])
-            model = parts[1]
-            width = int(parts[2])
-            height = int(parts[3])
-            params = [float(p) for p in parts[4:]]
-            if model == "SIMPLE_PINHOLE":
-                f_, cx, cy = params
-                fx = fy = f_
-            elif model == "PINHOLE":
-                fx, fy, cx, cy = params
-            else:
-                raise ValueError(f"unsupported COLMAP camera model {model}")
-            cameras[cam_id] = {
-                "model": model, "width": width, "height": height,
-                "fx": fx, "fy": fy, "cx": cx, "cy": cy,
-            }
+            cameras[int(parts[0])] = _camera_record(parts[1], int(parts[2]), int(parts[3]), parts[4:])
     return cameras
 
 
@@ -155,30 +169,19 @@ def _find_sparse_dir(scene_dir: Path) -> tuple[Path | None, str]:
 
 
 def _parse_cameras_bin(path: Path) -> dict[int, dict]:
+    """As :func:`_parse_cameras`; models that training cannot draw yet are skipped."""
     cameras: dict[int, dict] = {}
     with path.open("rb") as f:
         num_cameras = struct.unpack("<Q", f.read(8))[0]
         for _ in range(num_cameras):
             cam_id, model_id, w, h = struct.unpack("<iIQQ", f.read(24))
-            # Model IDs: 0=SIMPLE_PINHOLE(3), 1=PINHOLE(4), ...
-            if model_id == 0:
-                params = struct.unpack("<3d", f.read(24))
-                fx = fy = params[0]
-                cx, cy = params[1], params[2]
-                model = "SIMPLE_PINHOLE"
-            elif model_id == 1:
-                params = struct.unpack("<4d", f.read(32))
-                fx, fy, cx, cy = params
-                model = "PINHOLE"
-            else:
-                # Skip unknown models - read param count from model table
-                num_params = {2: 4, 3: 5, 4: 5, 5: 12}.get(model_id, 4)
-                f.read(num_params * 8)
-                continue
-            cameras[cam_id] = {
-                "model": model, "width": int(w), "height": int(h),
-                "fx": fx, "fy": fy, "cx": cx, "cy": cy,
-            }
+            count = _MODEL_PARAMS.get(model_id)
+            if count is None:
+                raise ValueError(f"unknown COLMAP camera model id {model_id}")
+            params = struct.unpack(f"<{count}d", f.read(count * 8))
+            model = _MODEL_NAMES[model_id]
+            if model in ("SIMPLE_PINHOLE", "PINHOLE") or model in LENS_MODELS:
+                cameras[cam_id] = _camera_record(model, int(w), int(h), params)
     return cameras
 
 
@@ -337,6 +340,12 @@ def load_colmap(
               f"training in a frame shifted by that centroid for float32 precision.", flush=True)
 
     image_entries: list[ColmapImageEntry] = []
+    # A camera that kept its lens is drawn through it (#54); normalised coordinates hold at every size.
+    lenses = {cam_id: lens_of(cam["model"], cam["params"], cam["width"], cam["height"])
+              for cam_id, cam in cams.items()}
+    if any(lens is not None for lens in lenses.values()):
+        print(f"[colmap] {sum(lens is not None for lens in lenses.values())} of {len(cams)} cameras keep their "
+              f"lens: training draws through it.")
     for rec in imgs:
         cam = cams[rec["camera_id"]]
         view_w, view_h = ((max(1, cam["width"] // downsample), max(1, cam["height"] // downsample))
@@ -358,6 +367,7 @@ def load_colmap(
             view_matrix=view.astype(np.float32),
             proj_matrix=proj.astype(np.float32),
             image_size=(view_w, view_h),
+            lens=lenses[rec["camera_id"]],
         )
         image_entries.append(ColmapImageEntry(
             image_id=rec["image_id"], image_name=rec["name"], camera=camera,

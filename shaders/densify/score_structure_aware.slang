@@ -107,11 +107,14 @@ void scoreStructureAware(
     float3 mean_vs;
     float2 mean_px;
     float clip_w;
-    projectMeanToPixel(g.mean, cam.view_matrix, cam.proj_matrix, frame_dim, mean_vs, mean_px, clip_w);
+    LensCoefficients lens = lensOf(cam);
+    projectMeanThroughLens<CameraLens>(g.mean, cam.view_matrix, cam.proj_matrix, frame_dim, lens,
+                                       mean_vs, mean_px, clip_w);
     if (mean_vs.z <= 0.0) return;   // behind camera; no observation this view
     if (clip_w <= 0.0) return;      // behind clip plane
+    if (!lensTrusts<CameraLens>(mean_vs, lens)) return;
 
-    float3x3 J = projectionJacobian(mean_vs, cam.proj_matrix, frame_dim);
+    float3x3 J = projectionJacobianThroughLens<CameraLens>(mean_vs, cam.proj_matrix, frame_dim, lens);
 
     // A = J W R diag(scale). Its columns are the projected axis vectors v_k.
     float3x3 W = float3x3(cam.view_matrix);

@@ -3,6 +3,7 @@
 #include "../common/types.slang"
 #include "../common/math.slang"
 #include "../primitives/gaussian/eval.slang"
+#include "../primitives/gaussian/lens.slang"
 
 #include "common/execution.slang"
 static const float K_SIGMA = 3.0;
@@ -123,7 +124,8 @@ void cullClustersFrustum(
     if (c >= num_clusters) return;
 
     // Row-major matrices: mul(proj, view) maps world -> clip.
-    float4x4 mvp = mul(camera[0].proj_matrix, camera[0].view_matrix);
+    // A lens sees past the pinhole field: the frustum encloses its undistorted field (#54).
+    float4x4 mvp = mul(lensCullProjection<CameraLens>(camera[0]), camera[0].view_matrix);
     float4 planes[6];
     extractFrustumPlanes(mvp, planes);
 

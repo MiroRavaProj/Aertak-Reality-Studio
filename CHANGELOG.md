@@ -8,6 +8,12 @@ Each release's section here is the top of its release page on GitHub.
 - Training pictures are made once from the photos themselves, at their full resolution: the lens is removed there with a sharper filter, the picture is reduced to the training size in one step, and stored with full colour resolution. Before, a copy reduced to 2000 pixels was reduced again and stored twice. On Charlie the training pictures are 7.8 dB closer to an exact reduction of the photos, a little smaller on disk and made in 60 % of the time (#53).
 - A scene whose cameras have different sizes trains each view at its own size, instead of stretching them all to the most common size. `--common-size` keeps the old way (#53).
 
+**New, off by default**
+- **Lens in training** in the alignment's advanced settings (`--survey-lens keep`): each camera keeps the distortion the alignment measured, and training draws every splat through it, on every pixel the photo has, with no undistortion and no crop. Pinhole cameras train exactly as before (#54).
+
+**Fixed**
+- A COLMAP model in binary form with OPENCV or fisheye cameras was read wrong from the first such camera on. Scenes with SIMPLE_RADIAL, RADIAL, OPENCV and FULL_OPENCV cameras now load, text or binary, and train through their lens (#54).
+
 ## 0.5.13
 
 This version is for Windows. The Mac app stays at 0.5.2 for now.

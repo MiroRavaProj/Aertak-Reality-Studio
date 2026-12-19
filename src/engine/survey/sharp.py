@@ -113,6 +113,8 @@ class SharpPhotos:
             return
         shutil.rmtree(self.root, ignore_errors=True)
         model = io.read_model(self.work / "scene" / "sparse" / "0")
+        # The scene kept its lenses (#54): the sharper pictures keep them too.
+        self.keep_lens = any(mid not in (0, 1) for _cid, mid, *_rest in io.read_cameras(model.cameras_bin))
         self._copy(model.names)
         below = self.work / "scene" / "images" / cube.BELOW_FILE
         if below.is_file():
@@ -150,7 +152,8 @@ class SharpPhotos:
         try:
             undistort_model(sparse, self.work / "images", flat, self.size,
                             lambda k, n: self.on_progress("Undistorting sharper photos", k / max(1, n)),
-                            lambda: self.stopped(), self.panoramas, gpu, sources=self.sources)
+                            lambda: self.stopped(), self.panoramas, gpu, sources=self.sources,
+                            keep_lens=self.keep_lens)
         finally:
             if gpu is not None:
                 gpu.close()
