@@ -26,7 +26,10 @@ TOOLS = [
          )),
     Tool(name="dsm", title="Surface model", step=DSM, run=_surface,
          about="Heights of the ground, trees and roofs (GeoTIFF). Georeferenced when the photos have GPS.",
-         licence="BSD-3-Clause (Electronic Arts)", gpu_gb=lambda facts: 8.0,
+         licence="BSD-3-Clause (Electronic Arts)",
+         # Splat centres need no graphics card. Rendered heights draw the model as the orthophoto does and
+         # reserve what it reserves (measured: 1.1 GB on Charlie's 2.5 M splats).
+         gpu_gb=lambda settings: 8.0 if settings.get("source") == "rendered" else 0.0,
          settings=(
              Setting("detail", "Detail", "standard", *DETAIL),
              Setting("source", "Heights from", "centres", choices=("centres", "rendered"), advanced=True,

@@ -199,3 +199,11 @@ def test_the_surface_model_can_be_rendered(tmp_path, monkeypatch, capsys):
     assert holes[(x > 6.3) & (x < 7.7)].all() and not holes[(x < 5.7) | (x > 8.3)].any()
     out = capsys.readouterr().out
     assert '"dsm_source": "rendered"' in out and "cells of 50.0 cm, rendered" in out
+
+
+def test_only_rendered_heights_reserve_the_graphics_card():
+    """The queue asks each tool for its memory with the step's settings: the surface model from splat
+    centres needs no graphics card, rendered heights reserve what the orthophoto does."""
+    from aertak.tools import tool
+    assert tool("dsm").gpu_gb({}) == 0.0 and tool("dsm").gpu_gb({"source": "centres"}) == 0.0
+    assert tool("dsm").gpu_gb({"source": "rendered"}) == tool("ortho").gpu_gb({}) > 0.0

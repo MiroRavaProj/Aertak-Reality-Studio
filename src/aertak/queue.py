@@ -327,8 +327,9 @@ class Queue:
                 or (step["step"] in heavy and any(s["step"] in heavy for _, s in active))):
             return False, "waiting for its turn"
         total, free = gpu_memory()
-        need = tool(step["tool"]).gpu_gb({})
-        if need + sum(tool(s["tool"]).gpu_gb({}) for _, s in active) > total - 1.5 or need > free:
+        # A tool's memory may depend on its settings (the surface model renders only when asked to).
+        need = tool(step["tool"]).gpu_gb(step.get("settings") or {})
+        if need + sum(tool(s["tool"]).gpu_gb(s.get("settings") or {}) for _, s in active) > total - 1.5 or need > free:
             return False, "waiting for GPU memory"
         return True, ""
 
