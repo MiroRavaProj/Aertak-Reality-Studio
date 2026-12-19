@@ -15,6 +15,7 @@ from engine.config.config import (
     DensifyConfig,
     LossConfig,
     RasterConfig,
+    RecycleConfig,
     RegularizationConfig,
     ScheduleConfig,
     ShaderSpecialization,
@@ -70,6 +71,7 @@ class RunConfig:
     ppisp: bool = False
     view_size: ViewSizeConfig = ViewSizeConfig()
     dead_splats: DeadSplatConfig = DeadSplatConfig()
+    recycle: RecycleConfig = RecycleConfig()
 
     @classmethod
     def from_args(cls, args: argparse.Namespace, scene_extent: float) -> RunConfig:
@@ -129,6 +131,7 @@ class RunConfig:
             ppisp=args.ppisp,
             view_size=_view_size(args),
             dead_splats=_dead_splats(args),
+            recycle=_recycle(args),
         )
 
 
@@ -219,6 +222,17 @@ def _dead_splats(args: argparse.Namespace) -> DeadSplatConfig:
         after_epochs=float(getattr(args, "dead_after_epochs", 0.0)),
         max_dead_fraction=float(getattr(args, "max_dead_fraction", DeadSplatConfig.max_dead_fraction)),
         stats=bool(getattr(args, "dead_splat_stats", False)),
+    )
+
+
+def _recycle(args: argparse.Namespace) -> RecycleConfig:
+    # getattr: namespaces built before #69 have none of these flags.
+    defaults = RecycleConfig()
+    return RecycleConfig(
+        split_rule=getattr(args, "split_rule", defaults.split_rule),
+        growth=getattr(args, "densify_growth", defaults.growth),
+        churn=float(getattr(args, "recycle_churn", defaults.churn)),
+        budget_factor=float(getattr(args, "budget_factor", defaults.budget_factor)),
     )
 
 

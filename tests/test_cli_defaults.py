@@ -63,6 +63,11 @@ EXPECTED_DEFAULTS = {
     "dead_after_epochs": 0.0,
     "max_dead_fraction": 0.02,
     "dead_splat_stats": False,
+    # The long-axis split and dead-splat recycling (#69) are off until the baseline chooses.
+    "split_rule": "3dgs",
+    "densify_growth": "threshold",
+    "recycle_churn": 0.0,
+    "budget_factor": 0.0,
     "reset_every": 1200,
     "opacity_reg": 0.0,
     # The opacity regularizer (#70) and its decay; resets stay the default until a benchmark decides.

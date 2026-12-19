@@ -101,6 +101,14 @@ class TrainingSchedule:
             after_reset=after_reset,
         )
 
+    def densify_ticks(self) -> list[int]:
+        """Every densify tick of the run, in order (a reset replaces its tick)."""
+        c = self._cfg
+        if c.densify_mode == DensificationMode.NONE or c.densify_every <= 0:
+            return []
+        first = c.densify_from + c.densify_every
+        return [it for it in range(first, c.densify_to + 1, c.densify_every) if not self.resets_at(it)]
+
     def last_structure_tick(self) -> int:
         """The last step with a structure pass (0 when none): structure scores after it are never read."""
         if self._last_structure is None:

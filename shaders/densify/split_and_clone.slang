@@ -2,69 +2,20 @@
 
 // Densify phase B: SPLIT replaces slot i with child-1 and appends child-2 (scale / 1.6, jittered; 3DGS §5.2);
 // CLONE appends an exact copy. Children get zeroed Adam state so clone twins don't take identical steps.
+// With split_rule 1 (--split-rule long-axis, #69) SPLIT makes the two long-axis halves of split_rule.slang:
+// slot i keeps its Adam moments and only the appended half starts from zero.
 // The appended slot of parent i is pre_count + the exclusive scan of countSimpleGrowth at i, so the same
 // parents always land in the same slots: an atomic counter would hand them out in a different order each run.
 
 #include "../common/types.slang"
 #include "../common/math.slang"
 #include "sh_carry.slang"
+#include "split_rule.slang"
 
 static const uint ACTION_KEEP  = 0;
 static const uint ACTION_SPLIT = 1;
 static const uint ACTION_CLONE = 2;
 static const uint ACTION_PRUNE = 3;
-
-static const float SPLIT_SCALE_DIVISOR = 1.6;
-
-// Cheap deterministic-per-seed uniform[0,1).
-uint _wang_hash(uint x)
-{
-    x = (x ^ 61u) ^ (x >> 16u);
-    x *= 9u;
-    x = x ^ (x >> 4u);
-    x *= 0x27d4eb2du;
-    x = x ^ (x >> 15u);
-    return x;
-}
-
-float _rand01(uint seed)
-{
-    return float(_wang_hash(seed)) / 4294967295.0;
-}
-
-// Box-Muller: two uniforms -> two standard-normal samples.
-float2 _randn2(uint seed)
-{
-    float u1 = max(_rand01(seed + 1u), 1e-7);
-    float u2 = _rand01(seed + 7919u);
-    float r = sqrt(-2.0 * log(u1));
-    float a = 6.28318530718 * u2;
-    return float2(r * cos(a), r * sin(a));
-}
-
-// Offset drawn from N(0, Σ), Σ = R S^2 R^T being the parent's world-space covariance.
-float3 _sample_parent_cov_offset(float3 log_scale, float4 rot_quat, uint seed)
-{
-    float2 a = _randn2(seed);
-    float2 b = _randn2(seed + 73856093u);
-    // Three independent N(0,1) samples (fourth discarded).
-    float3 z = float3(a.x, a.y, b.x);
-
-    float3 scale = exp(log_scale);
-    // R*S*z ~ N(0, R S S R^T) = N(0, Σ) for z ~ N(0, I).
-    float3x3 R = matrixFromQuaternion(rot_quat);
-    float3 scaled = float3(scale.x * z.x, scale.y * z.y, scale.z * z.z);
-    return mul(R, scaled);
-}
-
-Gaussian3D _child_for_split(Gaussian3D parent, uint seed)
-{
-    Gaussian3D child = parent;
-    float3 offset = _sample_parent_cov_offset(parent.log_scale, parent.rot_quat, seed);
-    child.mean = parent.mean + offset;
-    child.log_scale = parent.log_scale - log(SPLIT_SCALE_DIVISOR);
-    return child;
-}
 
 // One appended slot per split or clone parent; the host scans these into tail offsets.
 [shader("compute")]
@@ -82,12 +33,6 @@ void countSimpleGrowth(
     growth[i] = (a == ACTION_SPLIT || a == ACTION_CLONE) ? 1u : 0u;
 }
 
-// Zero-init cast, so new AdamState fields need no edit here.
-AdamState _zero_adam()
-{
-    return (AdamState)0;
-}
-
 [shader("compute")]
 [numthreads(256, 1, 1)]
 void splitAndClone(
@@ -98,6 +43,8 @@ void splitAndClone(
     RWStructuredBuffer<uint> action,
     // Pre-dispatch count snapshot (snapshotCount), so bumping the counter can't race the bounds check.
     StructuredBuffer<uint> pre_count_buf,
+    uniform uint split_rule,       // SPLIT_RULE_3DGS or SPLIT_RULE_LONG_AXIS
+    uniform float split_opacity,   // k of the long-axis halves; unused by the 3DGS rule
     uniform uint max_splats)
 {
     uint i = dtid.x;
@@ -110,7 +57,19 @@ void splitAndClone(
     Gaussian3D parent = gaussians[i];
     AdamState parent_adam = adam_state[i];
 
-    if (a == ACTION_SPLIT)
+    if (a == ACTION_SPLIT && split_rule == SPLIT_RULE_LONG_AXIS)
+    {
+        uint tail = pre_count + tail_offsets[i];
+        if (tail >= max_splats)
+        {
+            action[i] = ACTION_KEEP;
+            return;
+        }
+        gaussians[tail] = _child_for_split_long_axis(parent, split_opacity, -1.0);
+        adam_state[tail] = _zero_adam();
+        gaussians[i] = _child_for_split_long_axis(parent, split_opacity, 1.0);
+    }
+    else if (a == ACTION_SPLIT)
     {
         Gaussian3D c1 = _child_for_split(parent, i * 2u);
         Gaussian3D c2 = _child_for_split(parent, i * 2u + 1u);
@@ -152,6 +111,8 @@ void splitAndCloneSH(
     RWStructuredBuffer<uint> features_rest,
     RWStructuredBuffer<uint> adam_rest,
     uniform uint rest_floats,
+    uniform uint split_rule,
+    uniform float split_opacity,
     uniform uint max_splats)
 {
     uint i = dtid.x;
@@ -163,7 +124,21 @@ void splitAndCloneSH(
 
     Gaussian3D parent = gaussians[i];
 
-    if (a == ACTION_SPLIT)
+    if (a == ACTION_SPLIT && split_rule == SPLIT_RULE_LONG_AXIS)
+    {
+        uint tail = pre_count + tail_offsets[i];
+        if (tail >= max_splats)
+        {
+            action[i] = ACTION_KEEP;
+            return;
+        }
+        gaussians[tail] = _child_for_split_long_axis(parent, split_opacity, -1.0);
+        adam_state[tail] = _zero_adam();
+        shInheritRest(tail, i, rest_floats, max_splats, features_rest, adam_rest);
+        // The first half overwrites the parent slot and keeps its moments, SH rest ones too.
+        gaussians[i] = _child_for_split_long_axis(parent, split_opacity, 1.0);
+    }
+    else if (a == ACTION_SPLIT)
     {
         Gaussian3D c1 = _child_for_split(parent, i * 2u);
         Gaussian3D c2 = _child_for_split(parent, i * 2u + 1u);

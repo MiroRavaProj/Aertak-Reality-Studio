@@ -70,7 +70,9 @@ void scalePeakForOpacity(
 }
 
 // Children take their parent's peak and last rendered step: a newborn splat is not judged on a peak it never
-// had the chance to earn. Splits and clones keep the parent's opacity, so the peak carries over unscaled.
+// had the chance to earn. Splits and clones keep the parent's opacity, so the peak carries over unscaled; the
+// long-axis split (#69) gives each half k times the parent's opacity, so a SPLIT parent's peak is scaled by
+// split_peak_scale = k first, in its own slot and in its child's (1 leaves every peak as it is).
 // The children of parent i are the tail slots pre_count + tail_offsets[i] onwards (_reserve_tail_slots); the
 // parent's own slot keeps its values. Runs right after the split, while tail_offsets still holds the scan.
 [shader("compute")]
@@ -82,8 +84,10 @@ void inheritPeak(
     StructuredBuffer<uint> post_count_buf,   // pre_count + all growth, after commitGrowth
     RWStructuredBuffer<uint> peak_weight,
     RWStructuredBuffer<uint> last_rendered,
+    StructuredBuffer<uint> action,           // read only when split_peak_scale != 1
     uniform uint carry_peak,
     uniform uint carry_rendered,
+    uniform float split_peak_scale,
     uniform uint max_splats)
 {
     uint i = dtid.x;
@@ -92,6 +96,8 @@ void inheritPeak(
     uint first = tail_offsets[i];
     uint next = i + 1u < max_splats ? tail_offsets[i + 1u] : post_count_buf[0] - pre_count_buf[0];
     if (next <= first) return;
+    if (carry_peak != 0u && split_peak_scale != 1.0 && action[i] == 1u)   // ACTION_SPLIT
+        peak_weight[i] = asuint(asfloat(peak_weight[i]) * split_peak_scale);
     uint peak = carry_peak != 0u ? peak_weight[i] : 0u;
     uint last = carry_rendered != 0u ? last_rendered[i] : 0u;
     for (uint slot = pre_count_buf[0] + first; slot < pre_count_buf[0] + next && slot < max_splats; ++slot)

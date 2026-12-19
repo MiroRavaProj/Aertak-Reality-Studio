@@ -277,7 +277,7 @@ class TrainingPipeline:
         self.simple_densifier = SimpleDensifier(
             commands, kernels, primitive=b.primitive, adam=b.adam,
             resources=b.densification, eta=b.eta, sh=b.sh, scan=self.scan, arena=arena,
-            width=self.width, height=self.height, capacity=capacity)
+            width=self.width, height=self.height, capacity=capacity, sort=self.sort)
         self.simple_densifier.peak = peak
         if b.eta is not None:
             self.structure_densifier = StructureDensifier(

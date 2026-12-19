@@ -820,6 +820,10 @@ class TrainingApplication:
             queue_limiter=queue_limiter,
             dead_splats=config.dead_splats,
             epoch_steps=len(scene.train_indices),
+            recycle=config.recycle,
+            densify_ticks=TrainingSchedule(config.schedule).densify_ticks() if config.recycle.recycles else (),
+            initial_count=scene.initial_gaussian_count,
+            optimization_steps=config.schedule.optimization_steps,
         )
 
         self.runtime = TrainingRuntime(
