@@ -141,3 +141,24 @@ def test_decimation_makes_no_face_on_a_locked_side() -> None:
     assert out.face_count < m.face_count / 4
     assert out.locked[out.faces].all(axis=1).sum() <= before
     assert check(out).ok()
+
+
+def test_a_hole_patch_never_adds_an_edge_the_mesh_already_has() -> None:
+    # A sheet of 3 x 3 cells with its middle cell open; under it, two closed tetrahedra hang from the hole's
+    # corners, one on each of its diagonals. Any patch of the hole would add one of those edges a third face.
+    xy = np.array([(x, y, 0.0) for y in range(4) for x in range(4)])
+    sheet = []
+    for j in range(3):
+        for i in range(3):
+            if (i, j) != (1, 1):
+                v = i + 4 * j
+                sheet += [(v, v + 1, v + 5), (v, v + 5, v + 4)]
+    below = np.array([(1.5, 1.2, -1.0), (1.5, 1.8, -1.0), (1.2, 1.5, -2.0), (1.8, 1.5, -2.0)])
+    vertices = np.r_[xy, below]
+
+    def tetra(a, b, c, d):
+        return [(a, b, c), (a, d, b), (a, c, d), (b, d, c)]
+    faces = np.array(tetra(5, 10, 16, 17) + tetra(6, 9, 18, 19) + sheet, np.int64)
+    out, filled = fill_holes(Mesh(vertices, faces), 32, 1.0)
+    assert check(out, allow_nonmanifold_vertices=True).nonmanifold_edges == 0
+    assert filled == 0 and out.face_count == len(faces)

@@ -234,7 +234,7 @@ def _volume(job: Job, scene: _Scene, viewer, device, folder: Path) -> list[dict]
     from engine.data.colmap import _projection_matrix
     from engine.data.dataset import Camera
     from engine.mesh.check import check
-    from engine.mesh.finish import FinishSettings, vertex_normals
+    from engine.mesh.finish import FinishSettings, split_nonmanifold_vertices, vertex_normals
     from engine.mesh.tsdf import DepthView, Grid, TsdfFusion, fuse_volume, view_sees_box
     from engine.mesh.volume import BrickFinisher, color_vertices, decimate_seams, join_finished
     if not hasattr(viewer, "render_depth"):
@@ -310,6 +310,8 @@ def _volume(job: Job, scene: _Scene, viewer, device, folder: Path) -> list[dict]
     joined = join_finished(meshes)
     job.progress(0.85, "the seams between bricks")
     mesh = decimate_seams(joined, finish_settings.tolerance)
+    # Bricks cleaned apart may leave two fans meeting at one vertex of a side: split it there.
+    mesh, _ = split_nonmanifold_vertices(mesh)
     if not mesh.face_count:
         raise RuntimeError("the depth of the model gave no surface")
     mesh.normals = vertex_normals(mesh)

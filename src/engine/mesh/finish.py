@@ -125,6 +125,12 @@ def fill_holes(mesh: Mesh, max_edges: int, max_share: float) -> tuple[Mesh, int]
     half_face = {(int(a), int(b)): int(f) for a, b, f in zip(edges.head[on_boundary], edges.tail[on_boundary],
                                                             np.flatnonzero(on_boundary) // 3)}
     normals = mesh.face_normals()
+    # The edges already between two vertices of a loop: a patch may not add them again (a third face).
+    on_loop = np.zeros(n, bool)
+    on_loop[np.concatenate(loops)] = True
+    both = on_loop[edges.head] & on_loop[edges.tail]
+    existing = set(zip(np.minimum(edges.head[both], edges.tail[both]).tolist(),
+                       np.maximum(edges.head[both], edges.tail[both]).tolist()))
     new_faces = []
     filled = 0
     for loop in loops:
@@ -135,7 +141,11 @@ def fill_holes(mesh: Mesh, max_edges: int, max_share: float) -> tuple[Mesh, int]
         if size > max_share * diagonal[corner_part[loop[0]]]:
             continue
         rim = [normals[half_face[(int(loop[i]), int(loop[(i + 1) % len(loop)]))]] for i in range(len(loop))]
-        patch = _min_weight_patch(p, np.asarray(rim))
+        k = len(loop)
+        index = {int(v): i for i, v in enumerate(loop)}
+        taken = {tuple(sorted((index[a], index[b]))) for a, b in existing if a in index and b in index}
+        taken = {(i, j) for i, j in taken if j - i not in (1, k - 1)}      # not the loop's own edges
+        patch = _min_weight_patch(p, np.asarray(rim), taken=taken)
         if patch is None:
             continue
         new_faces.append(loop[patch])
@@ -145,9 +155,11 @@ def fill_holes(mesh: Mesh, max_edges: int, max_share: float) -> tuple[Mesh, int]
     return mesh.with_faces(np.concatenate([mesh.faces] + new_faces)), filled
 
 
-def _min_weight_patch(p: np.ndarray, rim: np.ndarray, max_angle: float = math.radians(100.0)) -> np.ndarray | None:
+def _min_weight_patch(p: np.ndarray, rim: np.ndarray, max_angle: float = math.radians(100.0),
+                      taken: set | None = None) -> np.ndarray | None:
     """Triangles (as loop indices) closing the loop ``p`` (k, 3), whose edge i -> i+1 belongs to a face with
     normal ``rim[i]``. Each triangle (i, k, m) runs the rim edges backwards. None if every patch folds.
+    ``taken``: pairs (i, j), i < j, already joined by an edge of the mesh, which no patch may use.
 
     Plain Python floats: the loops are short (at most a few dozen points) and many, where numpy's cost per call
     would be most of the time."""
@@ -168,6 +180,9 @@ def _min_weight_patch(p: np.ndarray, rim: np.ndarray, max_angle: float = math.ra
         for i in range(0, k - gap):
             j = i + gap
             choice, value, value_n = -1, inf, (0.0, 0.0, 0.0)
+            if taken and (i, j) in taken:
+                weight[i, j], best[i, j], normal[i, j] = value, choice, value_n
+                continue
             pi, pj = pts[i], pts[j]
             eij = _sub(pj, pi)
             for m in range(i + 1, j):

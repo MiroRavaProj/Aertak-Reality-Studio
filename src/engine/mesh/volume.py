@@ -186,15 +186,21 @@ def decimate_seams(mesh: Mesh, tolerance: float, rings: int = 2, max_flip_deg: f
         return out
     held = np.zeros(mesh.vertex_count, bool)
     held[mesh.faces[~inner].ravel()] = True              # shared with the faces left alone
-    used = np.unique(mesh.faces[inner])
-    part = mesh.take_vertices(used, faces=mesh.faces[inner])
-    part.locked = held[used]
+    # The faces left alone that touch the band go in too, every corner held: they never change, but the
+    # decimation sees their edges, and so never gives one of them a third face.
+    context = ~inner & (held & band)[mesh.faces].any(axis=1)
+    work = inner | context
+    used = np.unique(mesh.faces[work])
+    part = mesh.take_vertices(used, faces=mesh.faces[work])
+    locked = held.copy()
+    locked[mesh.faces[context].ravel()] = True
+    part.locked = locked[used]
     part.keys = used.astype(np.int64)                    # which vertex of the mesh each one was
     done = decimate(part, tolerance, max_flip_deg=max_flip_deg)
     # Splice: the band's new faces on the old vertices it kept (held ones never move), the rest as it was.
     vertices = mesh.vertices.copy()
     vertices[done.keys] = done.vertices
-    faces = np.concatenate([mesh.faces[~inner], done.keys[done.faces]])
+    faces = np.concatenate([mesh.faces[~work], done.keys[done.faces]])
     out = Mesh(vertices, faces, texture=mesh.texture, extra=dict(mesh.extra))
     for name in mesh.per_vertex():
         setattr(out, name, getattr(mesh, name))
