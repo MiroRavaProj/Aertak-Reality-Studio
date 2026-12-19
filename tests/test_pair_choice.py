@@ -226,3 +226,16 @@ def test_video_order_keeps_a_wrong_loop_pair_from_bending_the_chain():
     R, _, kept = average_rotations(n, edges, frames=frames, triangles=False)
     k = (chain + loops).index(loops[1])
     assert not kept[k] and _err(R, truth) < 0.01
+
+
+def test_a_pair_taken_from_one_place_only_turns():
+    from scipy.spatial.transform import Rotation
+    from engine.sfm.mapper import ROTATION_ONLY, parallax
+    rng = np.random.default_rng(6)
+    R = Rotation.from_rotvec([0.0, 0.3, 0.05]).as_matrix()
+    X = rng.uniform([-5, -5, 8], [5, 5, 20], (300, 3))
+    a = X[:, :2] / X[:, 2:]
+    for shift, only in ((np.zeros(3), True), (np.array([1.0, 0, 0]), False)):
+        Y = X @ R.T + shift
+        b = Y[:, :2] / Y[:, 2:]
+        assert (parallax(a, b, R) < ROTATION_ONLY) == only

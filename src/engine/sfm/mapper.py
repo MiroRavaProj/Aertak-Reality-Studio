@@ -46,6 +46,7 @@ JOIN_SHARE = 0.2  # and their share of all the pairs between them: fewer agree b
 JOIN_DEGREES = 3.0  # how far a joining pair's direction may be off
 TRIANGLE_DEGREES = 5.0  # three pairs' rotations must close within this around a triangle,
 TRIANGLE_SHARE = 0.5  # in at least this share of the triangles a pair is in, or it is dropped (#86)
+ROTATION_ONLY = np.radians(1.0)  # median angle between a pair's rays, turned, under which it only turns
 WINDOW = 8  # video frames this close in their video are neighbours: the rotation tree takes them first (#80)
 STACKED, STACKED_SHARE = 1e-3, 0.05  # more than 5% of the photos within 1e-3 of the scale of another
 
@@ -58,6 +59,7 @@ class Edge:
     direction: np.ndarray    # c_i - c_j in camera j, unit
     inliers: int
     matches: np.ndarray      # keypoint pairs that fit the pose
+    rotation_only: bool = False  # taken from one place: its direction is noise (#86)
 
 
 def _poses_from_rays(sv, pairs: list, gpu, say: Callable[[str], None]) -> list[Edge]:
@@ -109,8 +111,10 @@ def relative_poses(sv, photos: np.ndarray, stopped: Callable[[], bool] = lambda:
             return None
         if count < MIN_INLIERS:
             return None
-        fit = m[mask.reshape(-1) > 0]
-        return Edge(i, j, R, t.reshape(3) / max(np.linalg.norm(t), 1e-12), int(count), fit)  # t = R_j (c_i - c_j)
+        inlier = mask.reshape(-1) > 0
+        fit = m[inlier]
+        return Edge(i, j, R, t.reshape(3) / max(np.linalg.norm(t), 1e-12), int(count), fit,  # t = R_j (c_i - c_j)
+                    bool(parallax(a[inlier], b[inlier], R) < ROTATION_ONLY))
 
     with ThreadPoolExecutor(THREADS) as pool:
         edges = [e for e in pool.map(one, pairs) if e is not None]
@@ -119,6 +123,17 @@ def relative_poses(sv, photos: np.ndarray, stopped: Callable[[], bool] = lambda:
     if stopped():
         raise RuntimeError("stopped")
     return edges
+
+
+def parallax(a: np.ndarray, b: np.ndarray, R: np.ndarray) -> float:
+    """Median angle between the rays of matched normalised points ``a`` (photo i) and ``b`` (photo j)
+    once i's are turned by ``R`` (R_j R_i^T): near nought for photos taken from one place."""
+    if not len(a):
+        return float("inf")
+    ra = np.column_stack([a, np.ones(len(a))]) @ R.T
+    rb = np.column_stack([b, np.ones(len(b))])
+    cos = np.einsum("na,na->n", ra, rb) / (np.linalg.norm(ra, axis=1) * np.linalg.norm(rb, axis=1))
+    return float(np.median(np.arccos(np.clip(cos, -1, 1))))
 
 
 def _log(R: np.ndarray) -> np.ndarray:
@@ -176,7 +191,7 @@ def average_rotations(n: int, edges: list[Edge], iterations: int = 30, frames: n
     ii = np.array([e.i for e in edges])
     jj = np.array([e.j for e in edges])
     Rij = np.stack([e.rotation for e in edges])
-    weight = np.array([e.inliers for e in edges], float)
+    weight = np.array([e.inliers * (0.5 if e.rotation_only else 1.0) for e in edges], float)
     allowed = np.ones(len(edges), bool)
     tree_weight = weight.copy()
     if triangles:
@@ -241,6 +256,7 @@ def average_rotations(n: int, edges: list[Edge], iterations: int = 30, frames: n
 def align_to_gps(R: np.ndarray, edges: list[Edge], kept: np.ndarray, gps: np.ndarray) -> np.ndarray:
     """The averaged rotations turned into the GPS frame: the world rotation that best takes the
     pairs' baseline directions to the GPS ones (long baselines only)."""
+    kept = kept & ~np.array([e.rotation_only for e in edges])
     ii = np.array([e.i for e in edges])[kept]
     jj = np.array([e.j for e in edges])[kept]
     d = np.einsum("nba,nb->na", R[jj], np.stack([e.direction for e in edges])[kept])
@@ -534,6 +550,8 @@ def join(main: dict[int, np.ndarray], part: dict[int, np.ndarray], R: np.ndarray
     them, agree: a part joined wrongly shows everything twice, one left out only misses."""
     turns, rows = [], []
     for e in edges:
+        if e.rotation_only:
+            continue
         if e.i in main and e.j in part:      # R_j' = rotation R_i = R_j turn^T
             moved = e.rotation @ R[e.i]
             turns.append(moved.T @ R[e.j])
