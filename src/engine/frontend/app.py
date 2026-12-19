@@ -624,7 +624,7 @@ class TrainingApplication:
                                     getattr(self._config, "view_size", None),
                                     getattr(self._config, "mean_noise", None))
         # The split chain keeps the 3D gradients in buffers; the fused step (#94) does not.
-        tracking["geometry_gradients"] = not getattr(self._config, "fused_step", True)
+        tracking["geometry_gradients"] = not getattr(self._config, "fused_step", False)
 
         def cost(capacity: int) -> int:
             shape = {"max_splats": capacity, "width": scene.width,

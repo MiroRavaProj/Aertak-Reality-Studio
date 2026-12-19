@@ -137,7 +137,7 @@ class TrainingPipeline:
         dead_splats: DeadSplatConfig | None = None,
         peak_half_life: float = 1.0,
         mean_noise: MeanNoiseConfig | None = None,
-        fused_step: bool = True,
+        fused_step: bool = False,
     ) -> None:
         self.device = device
         self.slang_session = device.slang_session if slang_session is None else slang_session

@@ -75,8 +75,8 @@ class RunConfig:
     dead_splats: DeadSplatConfig = DeadSplatConfig()
     recycle: RecycleConfig = RecycleConfig()
     mean_noise: MeanNoiseConfig = MeanNoiseConfig()
-    # The fused per-splat step (#94); arguments without it read as on.
-    fused_step: bool = True
+    # The fused per-splat step (#94); arguments without it read as off.
+    fused_step: bool = False
 
     @classmethod
     def from_args(cls, args: argparse.Namespace, scene_extent: float) -> RunConfig:
@@ -138,7 +138,7 @@ class RunConfig:
             dead_splats=_dead_splats(args),
             recycle=_recycle(args),
             mean_noise=_mean_noise(args),
-            fused_step=getattr(args, "fused_step", "on") != "off",
+            fused_step=getattr(args, "fused_step", "off") == "on",
         )
 
 
