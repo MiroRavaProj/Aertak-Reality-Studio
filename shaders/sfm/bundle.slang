@@ -358,6 +358,30 @@ void rowScale(
     scale[i] = rsqrt(float(real(diag_y[i]) + damp));
 }
 
+// Soft priors on rows of the reduced system (the focal lengths' in engine.sfm.bundle): their
+// Gauss-Newton terms, h = J^2 on the diagonal (mode 0, with the damping, which every solver adds to
+// it) and g = J r to the gradient (mode 1: rhs = -gradient).
+[shader("compute")]
+[numthreads(GROUP, 1, 1)]
+void addPrior(
+    uint3 tid: SV_DispatchThreadID,
+    StructuredBuffer<int> prior_rows,
+    StructuredBuffer<float> prior_h,
+    StructuredBuffer<float> prior_g,
+    RWStructuredBuffer<float> damp_y,
+    RWStructuredBuffer<real> rhs,
+    uniform uint mode,
+    uniform uint count)
+{
+    uint i = tid.x;
+    if (i >= count) return;
+    int row = prior_rows[i];
+    if (mode == 0u)
+        damp_y[row] = damp_y[row] + prior_h[i];
+    else
+        rhs[row] = rhs[row] - real(prior_g[i]);
+}
+
 // Per point: V^-1 of the damped V (by the adjugate, as Keystone), and y = V^-1 g_x; zero for
 // points without observations.
 [shader("compute")]

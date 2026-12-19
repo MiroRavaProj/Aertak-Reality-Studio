@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import time
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
@@ -27,6 +28,34 @@ FEATURE_SIZE = 2000
 MAX_FEATURES = 6000
 HARD_MAX_FEATURES = 9000
 FACE_FEATURES, FACE_HARD_MAX = 2000, 3000  # Of one face of a panorama: twice a photo's in all.
+
+
+@dataclass(frozen=True)
+class AlignQuality:
+    """How the features of a photo are found: at most ``size`` pixels on its longest side, and
+    ``features`` of them; ``exact``: exactly that many, the largest, else whole levels from the
+    coarsest until there are that many, at most 1.5 times as many (SiftGPU's rule)."""
+    size: int
+    features: int
+    exact: bool
+
+    def sift(self, faces: bool = False) -> SiftOptions:
+        """The options of a photo's search, or of one face of a panorama (a third of a photo's each)."""
+        if not self.exact:
+            return SiftOptions(FACE_FEATURES, FACE_HARD_MAX) if faces else SiftOptions(self.features, HARD_MAX_FEATURES)
+        count = self.features // 3 if faces else self.features
+        return SiftOptions(count, count, exact=True)
+
+    def describe(self) -> str:
+        if self.exact:
+            return f"{self.features:,} a photo at {self.size:,} px"
+        return f"{self.features:,} to {HARD_MAX_FEATURES:,} a photo at {self.size:,} px"
+
+
+QUALITY = {"fast": AlignQuality(1600, 4096, True),
+           "balanced": AlignQuality(FEATURE_SIZE, MAX_FEATURES, False),
+           "high": AlignQuality(2400, 8192, True)}
+DEFAULT_QUALITY = "balanced"
 FULL_FRAME_DIAGONAL = 43.27  # mm; COLMAP's 35 mm equivalent focal length is diagonal-based.
 DEFAULT_FOCAL = 1.2
 DECODERS = 8
@@ -34,16 +63,48 @@ RESIDENT = 2 << 30  # Bytes of descriptors kept on the GPU (about 1,800 photos a
 BLOCK = 4096  # Pairs matched at once.
 
 
-def camera_prior(path: Path, width: int, height: int) -> tuple[np.ndarray, bool]:
-    """COLMAP's OPENCV parameters of a photo and whether its focal length came from EXIF."""
-    focal = 0.0
+FOCAL_BAND = (0.1, 100.0)  # A focal length from EXIF outside so many times the long side is not believed.
+_UNIT_MM = {2: 25.4, 3: 10.0, 4: 1.0, 5: 0.001}  # FocalPlaneResolutionUnit: inch, cm, mm, micrometre.
+FOCAL_SOURCES = {"35mm": "from the 35 mm value", "focal plane": "from the focal length and focal plane resolution",
+                 "guess": "guessed"}
+
+
+def exif_focal(path: Path, width: int, height: int) -> tuple[float, str]:
+    """A photo's focal length in pixels from its EXIF and how it was found: by the 35 mm equivalent
+    over the 43.27 mm diagonal ("35mm"), else FocalLength x FocalPlaneXResolution, rescaled when the
+    file was resized ("focal plane"); (0, "guess") when neither gives one within FOCAL_BAND."""
     try:
         with Image.open(path) as im:
-            f35 = im.getexif().get_ifd(0x8769).get(41989)
-        if f35:
-            focal = float(f35) * float(np.hypot(width, height)) / FULL_FRAME_DIAGONAL
+            sub = im.getexif().get_ifd(0x8769)
     except (OSError, ValueError, TypeError):
+        return 0.0, "guess"
+    longest = max(width, height)
+
+    def believed(focal: float) -> bool:
+        return FOCAL_BAND[0] * longest <= focal <= FOCAL_BAND[1] * longest
+
+    try:
+        focal = float(sub.get(41989) or 0) * float(np.hypot(width, height)) / FULL_FRAME_DIAGONAL
+        if believed(focal):
+            return focal, "35mm"
+    except (ValueError, TypeError, ZeroDivisionError):
         pass
+    try:
+        mm, resolution = float(sub.get(37386) or 0), float(sub.get(41486) or 0)
+        unit = _UNIT_MM.get(int(sub.get(41488) or 2))
+        original = float(sub.get(40962) or 0)
+        if unit is not None:
+            focal = mm * resolution / unit * (width / original if original > 0 else 1.0)
+            if believed(focal):
+                return focal, "focal plane"
+    except (ValueError, TypeError, ZeroDivisionError):
+        pass
+    return 0.0, "guess"
+
+
+def camera_prior(path: Path, width: int, height: int) -> tuple[np.ndarray, bool]:
+    """COLMAP's OPENCV parameters of a photo and whether its focal length came from EXIF."""
+    focal = exif_focal(path, width, height)[0]
     prior = focal > 0
     if not prior:
         focal = DEFAULT_FOCAL * max(width, height)
@@ -63,13 +124,17 @@ class Correspondences:
                  progress: Callable[[int, int], None] = lambda done, total: None,
                  stopped: Callable[[], bool] = lambda: False,
                  sky: Callable[[str], np.ndarray | None] = lambda name: None,
-                 panoramas: set[str] | frozenset[str] = frozenset(), hide_below: float = 0.0) -> None:
+                 panoramas: set[str] | frozenset[str] = frozenset(), hide_below: float = 0.0,
+                 quality: AlignQuality = QUALITY[DEFAULT_QUALITY], log: Callable[[str], None] = lambda line: None) -> None:
         """``panoramas``: the photos whose working copy is a sheet; ``sky`` gives six masks for them.
-        ``hide_below``: no features within so many degrees of straight down in them."""
+        ``hide_below``: no features within so many degrees of straight down in them. ``quality``: the
+        size the features of the other photos are found at, and how many. ``log``: where each new
+        camera's focal length and its source are told."""
         self.gpu, self.database, self.images = gpu, Path(database), Path(images)
-        self.progress, self.stopped, self.sky = progress, stopped, sky
+        self.progress, self.stopped, self.sky, self.log = progress, stopped, sky, log
         self.panoramas, self.hide_below = panoramas, float(hide_below)
-        self.sift = Sift(gpu.commands, gpu.kernels, SiftOptions(MAX_FEATURES, HARD_MAX_FEATURES))
+        self.quality, self.feature_size = quality, int(quality.size)
+        self.sift = Sift(gpu.commands, gpu.kernels, quality.sift())
         self.matcher = Matcher(gpu.commands, gpu.kernels, MatchOptions())
         self.features: dict[str, Features] = {}  # Those with descriptors on the GPU.
         self.resident = RESIDENT
@@ -90,6 +155,7 @@ class Correspondences:
         started = time.perf_counter()
         positions = positions or {}
         with Database(self.database, threads=True) as db:
+            db.settle_scales()
             done = db.with_features()
             ids = db.image_ids()
             todo = [n for n in cameras if n not in done]
@@ -104,17 +170,31 @@ class Correspondences:
                     whole = name in self.panoramas
                     params, prior = ((cube.camera_params(h // cube.ROWS), True) if whole
                                      else camera_prior(self.images / name, w, h))
+                    if not whole:
+                        source = exif_focal(self.images / name, w, h)[1]
+                        self.log(f"camera {' '.join(key.split('|')[1:2]) or 'without a name'} {w}x{h}: "
+                                 f"focal {params[0]:,.0f} px {FOCAL_SOURCES[source]}")
                     camera_of[key] = db.add_camera(w, h, params, prior, cube.CUBE if whole else OPENCV)
                 ids[name] = db.add_image(name, camera_of[key], positions.get(name))
+            recorded = {c for (c,) in db.db.execute("select camera_id from aertak_extraction")}
+            for camera, model, longest in db.db.execute(
+                    "select camera_id, model, max(width, height) from cameras").fetchall():
+                if camera not in recorded:  # Its photos' features are found now, by this rule.
+                    db.set_pixel_scale(camera, 1.0 if model == cube.CUBE else self.pixel_scale(longest))
             db.commit()
             # Decoding runs ahead in threads; reading descriptors back and storing them, behind.
             with ThreadPoolExecutor(DECODERS) as pool, ThreadPoolExecutor(1) as writer:
                 pending, resident = [], sum(128 * len(f.keypoints) for f in self.features.values())
-                for k, (name, (image, size, sky)) in enumerate(zip(todo, pool.map(self._load_image, todo))):
+                loaded = zip(todo, pool.map(self._load_image, todo))
+                following = next(loaded, None)
+                for k in range(len(todo)):
+                    (name, (image, size, sky)), following = following, next(loaded, None)
                     if self.stopped():
                         raise RuntimeError("stopped")
+                    # The next photo's pyramid is made while this one's results are read.
+                    ahead = following[1][0] if following and following[0] not in self.panoramas else None
                     features = (self._cube_features(image, sky) if name in self.panoramas
-                                else self.sift.extract(image, sky))
+                                else self.sift.extract(image, sky, ahead))
                     if image.shape[::-1] != size:
                         features.keypoints[:, [0, 2, 3]] *= size[0] / image.shape[1]
                         features.keypoints[:, [1, 4, 5]] *= size[1] / image.shape[0]
@@ -134,7 +214,7 @@ class Correspondences:
         tile = sheet.shape[0] // cube.ROWS
         focal, usual = cube.focal_of(tile), self.sift.options
         keypoints, descriptors = [], []
-        self.sift.options = SiftOptions(FACE_FEATURES, FACE_HARD_MAX)
+        self.sift.options = self.quality.sift(faces=True)
         try:
             for face, image in enumerate(cube.tiles(sheet)):
                 found = self.sift.extract(image, sky[face] if sky else None)
@@ -161,13 +241,18 @@ class Correspondences:
 
     def _store(self, db: Database, image: int, features: Features, k: int, n: int) -> None:
         db.write_features(image, features.keypoints, features.read_descriptors())
+        features.host = None  # Stored: kept on the GPU only, as the matching reads them there.
         self.progress(k, n)
 
+    def pixel_scale(self, longest: int) -> float:
+        """Stored pixels in a pixel of the image the features of a photo ``longest`` pixels long are found in."""
+        return max(1.0, longest / self.feature_size)
+
     def _load_image(self, name: str) -> tuple[np.ndarray, tuple[int, int], np.ndarray | None]:
-        """The photo in grey in [0, 1], at most FEATURE_SIZE pixels, its own size, and its sky."""
+        """The photo in grey in [0, 1], at most ``feature_size`` pixels, its own size, and its sky."""
         image = _gray(self.images / name)
         height, width = image.shape
-        scale = 1.0 if name in self.panoramas else max(width, height) / FEATURE_SIZE
+        scale = 1.0 if name in self.panoramas else max(width, height) / self.feature_size
         if scale > 1:
             image = cv2.resize(image, (round(width / scale), round(height / scale)), interpolation=cv2.INTER_AREA)
         return image.astype(np.float32) / 255, (width, height), self.sky(name)
@@ -177,7 +262,10 @@ class Correspondences:
         descriptors fit in ``resident`` bytes of GPU memory (pairs of nearby photos come together)."""
         started = time.perf_counter()
         with Database(self.database) as db:
+            db.settle_scales()
+            db.commit()
             ids = db.image_ids()
+            scale_of, camera_of = db.pixel_scales(), db.camera_of()
             done = db.verified_pairs()
             todo = sorted({tuple(sorted((a, b), key=ids.get)) for a, b in pairs
                            if a in ids and b in ids and a != b and pair_id(ids[a], ids[b]) not in done},
@@ -196,7 +284,8 @@ class Correspondences:
                 results = self.matcher.match([self.features[n] for n in names], sizes,
                                              np.array([(index[a], index[b]) for a, b in part]),
                                              np.array([pair_id(ids[a], ids[b]) for a, b in part]),
-                                             np.array([n in self.panoramas for n in names]))
+                                             np.array([n in self.panoramas for n in names]),
+                                             np.array([scale_of[camera_of[n]] for n in names]))
                 for (a, b), r in zip(part, results):
                     db.write_pair(ids[a], ids[b], r.matches, r.inliers, r.config, r.F, r.H)
                 db.commit()

@@ -101,12 +101,17 @@ class SlangAdjuster:
         xyz = tracks.read()[1]
         return float(np.sqrt(squared_errors(tracks, keypoints, xyz[points])).mean())
 
-    def adjust(self, sv: S.Survey, photos, rot, pos, params, stages, share: float, lens: bool = True):
+    def adjust(self, sv: S.Survey, photos, rot, pos, params, stages, share: float, lens: bool = True,
+               priors: dict[int, tuple[float, float]] | None = None):
         photos = np.asarray(photos)
         used, cams = np.unique(sv.cameras[photos], return_inverse=True)
+        focal_prior = [(row, *priors[int(c)]) for row, c in enumerate(used) if priors and int(c) in priors]
         cams = cams.reshape(-1)
         chosen = sv.choose(photos, share)
-        r, p, k = rot[photos], pos[photos], params[used]
+        r, p, k = rot[photos], pos[photos], params[used].copy()
+        for row, f0, sigma in focal_prior:
+            if sigma <= S.HELD_SIGMA:  # Held: it starts there too.
+                k[row, :2] = f0
         for opts, centre in stages:
             # As the bundle chooses: camera parameters past direct_max take conjugate gradients.
             size = 6 * len(photos) + k.size
@@ -116,7 +121,8 @@ class SlangAdjuster:
                 k = np.hstack([k, np.zeros((len(k), 4))])
             tracks = self.build(sv.scene(photos, chosen, r, p, k, cams), opts)
             lens = lens and not sv.cubes[used].all()  # Panoramas have no lens to refine.
-            if not refine(tracks, lens, lens and centre, lens, self._options(opts), S.RATIONAL_TERMS):
+            if not refine(tracks, lens, lens and centre, lens, self._options(opts), S.RATIONAL_TERMS,
+                          focal_prior if lens else ()):
                 raise RuntimeError("no points left after the adjustment")
             s = tracks.state
             r, k = s.rotations.copy(), s.params.copy()
