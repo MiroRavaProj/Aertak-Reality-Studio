@@ -75,6 +75,15 @@ static const uint MOVE_SPLIT_KEEP = 1u;   // long axis: the source keeps its mom
 static const uint MOVE_SPLIT_FRESH = 2u;  // 3DGS: both halves start from zero moments
 static const uint MOVE_CLONE = 3u;        // 3DGS, small source: the copy alone is new
 
+// What source `parent` does: the long axis always splits; 3DGS splits a large source and clones a small one.
+uint recycleKind(Gaussian3D parent, uint split_rule, float scale_thresh)
+{
+    if (split_rule == SPLIT_RULE_LONG_AXIS)
+        return MOVE_SPLIT_KEEP;
+    float3 scale = exp(parent.log_scale);
+    return max(scale.x, max(scale.y, scale.z)) > scale_thresh ? MOVE_SPLIT_FRESH : MOVE_CLONE;
+}
+
 struct RecycleMove
 {
     uint kind;
@@ -102,29 +111,21 @@ RecycleMove recycleMove(uint r, RWStructuredBuffer<Gaussian3D> gaussians, RWStru
     if (move.dest >= max_splats || move.src >= max_splats) return move;
 
     Gaussian3D parent = gaussians[move.src];
-    if (split_rule == SPLIT_RULE_LONG_AXIS)
+    move.kind = recycleKind(parent, split_rule, scale_thresh);
+    if (move.kind == MOVE_SPLIT_KEEP)
     {
-        move.kind = MOVE_SPLIT_KEEP;
         move.peak_ratio = split_opacity;
         gaussians[move.src] = _child_for_split_long_axis(parent, split_opacity, 1.0);
         gaussians[move.dest] = _child_for_split_long_axis(parent, split_opacity, -1.0);
     }
-    else
+    else if (move.kind == MOVE_SPLIT_FRESH)
     {
-        float3 scale = exp(parent.log_scale);
-        if (max(scale.x, max(scale.y, scale.z)) > scale_thresh)
-        {
-            move.kind = MOVE_SPLIT_FRESH;
-            gaussians[move.src] = _child_for_split(parent, move.src * 2u);
-            gaussians[move.dest] = _child_for_split(parent, move.src * 2u + 1u);
-            adam_state[move.src] = _zero_adam();
-        }
-        else
-        {
-            move.kind = MOVE_CLONE;
-            gaussians[move.dest] = parent;
-        }
+        gaussians[move.src] = _child_for_split(parent, move.src * 2u);
+        gaussians[move.dest] = _child_for_split(parent, move.src * 2u + 1u);
+        adam_state[move.src] = _zero_adam();
     }
+    else
+        gaussians[move.dest] = parent;
     adam_state[move.dest] = _zero_adam();
     // A filled dead slot is live again: the last tick's compaction keeps it.
     if (move.dest < pre_count_buf[0])
@@ -204,4 +205,42 @@ void recycleSplitSH(
     if (move.kind == MOVE_SPLIT_FRESH)
         shZeroRestAdam(move.src, rest_floats, max_splats, adam_rest);
     recycleTracking(move, peak_weight, last_rendered, carry_peak, carry_rendered);
+}
+
+// Structure-aware densification (#69): the eta scores stay in their slots on a recycling tick, so a new half
+// starts from none, as the compaction of a threshold tick would give it. Runs before recycleSplit, one thread per
+// source, while gaussians[src] is still the parent.
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void recycleClearEta(
+    uint3 dtid: SV_DispatchThreadID,
+    StructuredBuffer<Gaussian3D> gaussians,
+    StructuredBuffer<uint> sorted_values,
+    StructuredBuffer<uint> dead_list,
+    StructuredBuffer<uint> plan,
+    StructuredBuffer<uint> pre_count_buf,
+    RWStructuredBuffer<uint> eta_n_total,
+    RWStructuredBuffer<uint> eta_n_high,
+    RWStructuredBuffer<uint> eta_n_low,
+    RWStructuredBuffer<uint> eta_max_x,
+    RWStructuredBuffer<uint> eta_max_y,
+    RWStructuredBuffer<uint> eta_max_z,
+    uniform uint split_rule,
+    uniform float scale_thresh,
+    uniform uint max_splats)
+{
+    uint r = dtid.x;
+    if (r >= plan[PLAN_SOURCES]) return;
+    uint relocated = plan[PLAN_RELOCATED];
+    uint src = sorted_values[r];
+    uint dest = r < relocated ? dead_list[r] : pre_count_buf[0] + (r - relocated);
+    if (dest >= max_splats || src >= max_splats) return;
+    // A split replaces the source too; a clone's source is the same splat and keeps its scores.
+    bool both = recycleKind(gaussians[src], split_rule, scale_thresh) != MOVE_CLONE;
+    for (uint side = 0u; side < (both ? 2u : 1u); side++)
+    {
+        uint i = side == 0u ? dest : src;
+        eta_n_total[i] = 0u; eta_n_high[i] = 0u; eta_n_low[i] = 0u;
+        eta_max_x[i] = 0u; eta_max_y[i] = 0u; eta_max_z[i] = 0u;
+    }
 }

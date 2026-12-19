@@ -202,7 +202,7 @@ def test_flags_are_off_by_default_and_resolve() -> None:
 
 
 @pytest.mark.parametrize("argv, match", [
-    (["--densify-growth", "recycle", "--densify-mode", "structure_aware"], "--densify-mode simple"),
+    (["--densify-growth", "recycle", "--densify-mode", "none"], "--densify-mode none"),
     (["--recycle-churn", "1.5"], "--recycle-churn"),
     (["--budget-factor", "0.9"], "--budget-factor"),
 ])
@@ -213,6 +213,15 @@ def test_bad_recycle_flags_are_rejected(argv, match) -> None:
     args = build_parser().parse_args(["--scene", "x", *argv])
     with pytest.raises(ConfigError, match=match):
         validate_training_config(args, n_cams=8, n_train=7, n_test=1)
+
+
+@pytest.mark.parametrize("mode", ["simple", "structure_aware"])
+def test_recycling_runs_with_either_densify_mode(mode) -> None:
+    from engine.config.validation import validate_training_config
+    from engine.frontend.cli import build_parser
+
+    args = build_parser().parse_args(["--scene", "x", "--densify-growth", "budget", "--densify-mode", mode])
+    validate_training_config(args, n_cams=8, n_train=7, n_test=1)
 
 
 def _controller(cfg: RecycleConfig, ticks, **args):
@@ -596,6 +605,45 @@ def test_last_recycle_tick_compacts_the_dead_left_over(gpu_device) -> None:
     pipeline.runtime.wait_for_idle()
     # One event: one dead slot reused, the other compacted away.
     assert pipeline.primitives.count() == 7
+
+
+def _eta(pipeline) -> np.ndarray:
+    eta = pipeline.buffers.eta
+    planes = [eta.n_total, *eta.components.values()]
+    return np.stack([p.storage.to_numpy().view(np.uint32)[:pipeline.max_splats] for p in planes])
+
+
+@pytest.mark.parametrize("rule", [0, 1])
+def test_recycling_between_structure_passes_clears_only_the_moved_scores(gpu_device, rule) -> None:
+    """Structure-aware densification keeps its eta scores in their slots: the halves start from none."""
+    pipeline = _pipeline(gpu_device)
+    _recycle_input(pipeline)
+    eta = pipeline.buffers.eta
+    for k, plane in enumerate([eta.n_total, *eta.components.values()]):
+        plane.storage.copy_from_numpy(np.arange(pipeline.max_splats, dtype=np.uint32) + 100 * (k + 1))
+    before_eta, before = _eta(pipeline), pipeline.primitives.read().copy()
+    tick = rc.RecycleTick(churn=rc.to_factor(0.5), budget=rc.to_factor(1.3), split_rule=rule, split_opacity=0.5,
+                          seed=0, step=500, compact=False)
+    # scale_thresh 0.5: with the 3DGS rule, the long splats (x axis 0.49) clone, so their sources keep the scores.
+    pipeline.simple_densifier.run(DensifyConfig(), grad_thresh=1e9, scale_thresh=0.5, allow_scale_prune=False,
+                                  carry_eta=True, recycle=tick)
+    pipeline.runtime.wait_for_idle()
+    plan = pipeline.simple_densifier.read_recycle_plan()
+    assert (plan.relocated, plan.added) == (2, 2)
+    weights = np.array([1.0, 0, 2.0, 3.0, 0, 4.0, 0, 0.5], np.float32)
+    sources = rc.draw(weights, 4, seed=0, step=500)
+    dests = [1, 4, 8, 9]
+    cleared = set(dests) | (set(int(s) for s in sources) if rule == 1 else set())
+    after_eta = _eta(pipeline)
+    for i in range(10):
+        if i in cleared:
+            assert not after_eta[:, i].any(), f"slot {i} was moved: its scores start again"
+        else:
+            np.testing.assert_array_equal(after_eta[:, i], before_eta[:, i])
+    if rule == 0:
+        after = pipeline.primitives.read()
+        for src, dest in zip(sources, dests):
+            np.testing.assert_array_equal(after["mean"][dest], before["mean"][src])   # a clone
 
 
 def test_recycle_budget_grows_at_the_tail(gpu_device) -> None:

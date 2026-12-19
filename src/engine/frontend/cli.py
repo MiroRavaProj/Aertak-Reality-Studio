@@ -178,7 +178,8 @@ def build_parser() -> argparse.ArgumentParser:
                               "the dead on every tick. recycle: grow as many, but first move dead splats onto "
                               "splits of live ones drawn by their gradient; only the last tick of the window "
                               "compacts. budget: recycle, and grow the count by a factor g per tick instead of "
-                              "by the threshold. Simple densification only.")
+                              "by the threshold. With structure-aware densification, on the ticks between its "
+                              "structure passes.")
     recycle.add_argument("--recycle-churn", type=float, default=RecycleConfig.churn,
                          help="with --densify-growth recycle or budget: the most relocations (and, in budget, "
                               "growth) per tick, as a share of the splats. 0 = automatic, max(0.10, g - 1 + 0.05).")

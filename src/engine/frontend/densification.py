@@ -132,21 +132,8 @@ class DensificationController:
                                                 split_opacity(it, self._optimization_steps))
         if do_structure_step:
             stats = pipeline.structure_densifier.densify(structure_cfg, min_blend_weight)
-        elif mode == DensificationMode.STRUCTURE_AWARE:
-            allow_scale_prune = it > scale_prune_after
-            stats = pipeline.simple_densifier.run(
-                densify_cfg,
-                grad_thresh=args.grad_thresh,
-                scale_thresh=extent * args.grow_scale3d,
-                prune_big_scale=extent * args.prune_scale3d,
-                scene_extent=extent,
-                scene_center=self._center,
-                allow_scale_prune=allow_scale_prune,
-                carry_eta=True,
-                min_blend_weight=min_blend_weight,
-            )
-        elif mode == DensificationMode.SIMPLE:
-            allow_scale_prune = it > scale_prune_after
+        elif mode in (DensificationMode.STRUCTURE_AWARE, DensificationMode.SIMPLE):
+            # Filler ticks of structure-aware densification carry the structure scores to its next pass.
             recycle_tick = self._recycle_tick(it, cur_n_gaussians)
             stats = pipeline.simple_densifier.run(
                 densify_cfg,
@@ -155,7 +142,8 @@ class DensificationController:
                 prune_big_scale=extent * args.prune_scale3d,
                 scene_extent=extent,
                 scene_center=self._center,
-                allow_scale_prune=allow_scale_prune,
+                allow_scale_prune=it > scale_prune_after,
+                carry_eta=mode == DensificationMode.STRUCTURE_AWARE,
                 min_blend_weight=min_blend_weight,
                 recycle=recycle_tick,
             )
