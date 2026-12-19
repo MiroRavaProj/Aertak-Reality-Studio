@@ -29,6 +29,7 @@ from engine.backend.optimize.adam import AdamOptimizer
 from engine.backend.optimize.colour_stats import colour_gradient_statistics
 from engine.backend.optimize.regularization import Regularizer
 from engine.backend.render.backward import RasterBackward
+from engine.backend.render.calibration_warp import CalibrationWarp
 from engine.backend.render.losses import ImageLoss
 from engine.backend.render.mip_filter import MipFilter
 from engine.backend.render.ppisp import Ppisp
@@ -49,6 +50,7 @@ from engine.config.config import (
     RegularizationConfig,
     StbnConfig,
     ViewSizeConfig,
+    WarpConfig,
     tracking_buffers,
 )
 from engine.config.config_types import DensificationMode
@@ -135,6 +137,8 @@ class TrainingPipeline:
         slang_session: spy.SlangSession | None = None,
         ppisp_views: Sequence[int] = (),
         ppisp_config: IspConfig | None = None,
+        warp_views: Sequence[int] = (),
+        warp_config: WarpConfig | None = None,
         view_size_config: ViewSizeConfig | None = None,
         dead_splats: DeadSplatConfig | None = None,
         peak_half_life: float = 1.0,
@@ -180,6 +184,9 @@ class TrainingPipeline:
         self._structure_aware = densify_mode == DensificationMode.STRUCTURE_AWARE
         self._ppisp_views = () if viewer_only else tuple(ppisp_views)
         self._ppisp_config = ppisp_config or IspConfig()
+        # The calibration warp (#77) of each training view.
+        self._warp_config = warp_config or WarpConfig()
+        self._warp_views = () if viewer_only or not self._warp_config.enabled else tuple(warp_views)
         self.dead_splats = dead_splats or DeadSplatConfig()
         # Exploration noise on faint splats (#72); the viewer never trains.
         self.mean_noise = MeanNoiseConfig() if viewer_only else (mean_noise or MeanNoiseConfig())
@@ -188,6 +195,7 @@ class TrainingPipeline:
                                           self.view_size_config, self.mean_noise)
         self._peak_half_life = peak_half_life
 
+        self._loss_target: spy.Texture | None = None
         self.stbn = (StbnMask.disabled(device) if viewer_only
                      else StbnMask.for_config(device, self.stbn_config))
         self.buffers = self._allocate()
@@ -214,6 +222,9 @@ class TrainingPipeline:
             sizes["structure_aware"] = self._structure_aware
             sizes["geometry_gradients"] = not self.fused_step
             sizes["ppisp_view_count"] = len(self._ppisp_views)
+            sizes["ppisp_grid"] = self._ppisp_config.grid
+            sizes["warp_view_count"] = len(self._warp_views)
+            sizes["warp_grid"] = self._warp_config.grid
             sizes.update(self._tracking)
         return sizes
 
@@ -243,6 +254,7 @@ class TrainingPipeline:
         self.simple_densifier = self.structure_densifier = self.morton = None
         self.removal_pruner = None
         self.ppisp = None
+        self.warp = None
         self.peak = None
         if self.viewer_only:
             return
@@ -255,6 +267,11 @@ class TrainingPipeline:
         if b.ppisp is not None:
             self.ppisp = Ppisp(commands, kernels, resources=b.ppisp, width=self.width,
                               height=self.height, views=self._ppisp_views, config=self._ppisp_config)
+        if b.warp is not None:
+            self.warp = CalibrationWarp(commands, kernels, resources=b.warp, width=self.width, height=self.height,
+                                        views=self._warp_views, config=self._warp_config,
+                                        ssim_weight=self.loss_config.ssim_weight,
+                                        alpha_supervised=self.loss_config.alpha_weight > 0.0)
         self.backward = RasterBackward(
             commands, kernels, rasterizer=self.rasterizer, primitive=b.primitive,
             raster=b.raster, backward=b.backward, gradients=b.gradients,
@@ -357,6 +374,8 @@ class TrainingPipeline:
             self.peak.reset()
             if self.ppisp is not None:
                 self.ppisp.reset()
+            if self.warp is not None:
+                self.warp.reset()
         if self.buffers.sh_enabled:
             if (not self.viewer_only and reset_optimizer) or features_rest is None:
                 self.primitives.clear_features_rest()
@@ -407,10 +426,12 @@ class TrainingPipeline:
         self.rasterizer.record(camera, contextual)
 
     def record_loss(self, contextual: IterationContextualVariables, *,
-                    rendered: spy.Texture | None = None) -> None:
+                    rendered: spy.Texture | None = None, target: spy.Texture | None = None) -> None:
+        """``target``: what the loss compares with instead of the active photo (the photo through the
+        calibration warp, #77)."""
         self.targets.flush()
         self.loss.record(rendered=self.buffers.raster.output_image if rendered is None else rendered,
-                         target=self.targets.active,
+                         target=self.targets.active if target is None else target,
                          stbn_kwargs=self._stbn_kwargs(contextual))
 
     def record_backward(self, contextual: IterationContextualVariables, step: int | None = None) -> None:
@@ -429,7 +450,7 @@ class TrainingPipeline:
         if variables is not None and variables.structure_tensor_texture is not None:
             structure = variables.structure_tensor_texture
             if not isinstance(structure, spy.Texture):
-                structure = self.targets.structure_texture(structure)
+                structure = self.targets.structure_texture(structure, self._loss_target)
             kwargs = dict(variables.structure_kwargs or {})
             if kwargs.get("pass_idx") is None:
                 kwargs["pass_idx"] = self.iteration
@@ -448,8 +469,9 @@ class TrainingPipeline:
         self.set_extinction_hardness(contextual.hardness_value)
         self.set_active_sh_degree(contextual.sh_degree)
         step = self.iteration
-        ppisp = self.ppisp
+        ppisp, warp = self.ppisp, self.warp
         slot = ppisp.slot(contextual.ppisp_view_index, step) if ppisp is not None else None
+        warp_slot = warp.slot(contextual.ppisp_view_index, step) if warp is not None else None
         output = self.buffers.raster.output_image
         gradient = self.buffers.loss.image_gradient
         group = self.commands.marker_group
@@ -458,17 +480,27 @@ class TrainingPipeline:
             with group("forward"):
                 self.record_forward(camera, contextual)
             with group("loss"):
-                rendered = ppisp.record_forward(output, slot) if slot is not None else output
-                self.record_loss(contextual, rendered=rendered)
+                rendered = ppisp.record_forward(output, slot, step) if slot is not None else output
+                self._loss_target = None
+                if warp_slot is not None:
+                    self.targets.flush()
+                    self._loss_target = warp.record_target(self.targets.active, rendered, warp_slot, camera)
+                self.record_loss(contextual, rendered=rendered, target=self._loss_target)
             with group("backward"):
+                # The warp reads the loss's gradient on the photo's own colours, before the ISP's backward
+                # rewrites it for the render.
+                if warp_slot is not None:
+                    warp.record_accumulate(rendered, gradient, warp_slot)
                 if slot is not None:
-                    ppisp.record_backward(output, gradient, slot)
+                    ppisp.record_backward(output, gradient, slot, step)
                 self.record_backward(contextual)
             if not self.fused_step:  # The fused step adds the regularizers itself (#94).
                 with group("regularization"):
                     self.regularizer.record()
             if not read_stats:
                 self._record_adam(lrs, contextual, slot, step)
+            if warp_slot is not None:
+                warp.record_solve(warp_slot)
         if read_stats:
             # Debug: read the gradients before Adam consumes them, then step.
             self.runtime.wait_for_idle()

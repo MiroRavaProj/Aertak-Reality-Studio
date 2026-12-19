@@ -150,6 +150,17 @@ EXPECTED_DEFAULTS = {
     "ppisp_response": True,
     "ppisp_chroma_lr": 0.01,
     "ppisp_optimizer": "adagrad",
+    # The bilateral grid (#76) is off until a benchmark shows it helps.
+    "ppisp_grid": False,
+    "ppisp_grid_tv": 10.0,
+    "ppisp_grid_lr": 0.04,
+    "ppisp_grid_start": 1000,
+    # The calibration warp (#77) is off until a benchmark shows it helps.
+    "calibration_warp": False,
+    "calibration_warp_grid": 9,
+    "calibration_warp_start": 1000,
+    "calibration_warp_step": 0.5,
+    "calibration_warp_smooth": 0.05,
     "appearance_start": "anchor",
     "sample_mode": "sadgs",
     "run_name": None,
