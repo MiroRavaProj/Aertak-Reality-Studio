@@ -87,8 +87,8 @@ OPACITY_CHOICES = ("auto", "reset", "reg", "both")  # The train step's opacity c
 
 
 def opacity_settings(choice: str | None) -> dict:
-    """The run arguments of the train step's opacity control: "auto" leaves the Large scene preset's
-    (the regularizer and the dead-splat test); none, as in steps saved before it was a setting and in
+    """The run arguments of the train step's opacity control: "auto" leaves the scene presets' (today the
+    resets, see LARGE_SCENE_OPACITY_DEFAULT); none, as in steps saved before it was a setting and in
     a refinement, means the resets those trained with."""
     from engine.frontend.settings import LARGE_SCENE_OPACITY, SETTINGS_MAP
     if choice == "auto":

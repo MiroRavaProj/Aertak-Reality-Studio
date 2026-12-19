@@ -27,6 +27,7 @@ TOOL = Tool(
         Setting("opacity_control", "Faint splats", "auto", ("auto", "reset", "reg", "both"),
                 ("Automatic", "Opacity resets", "Opacity regularizer", "One reset, then the regularizer"),
                 advanced=True,
-                about="How splats that are not needed fade and get removed. Automatic: the opacity "
-                      "regularizer and the dead-splat test, sharper with fewer floaters on large surveys."),
+                about="How splats that are not needed fade and get removed. Automatic: what the "
+                      "presets choose, the opacity resets. The regularizer gave fewer floaters on a drone survey, "
+                      "but less detail on a video."),
     ))

@@ -142,10 +142,13 @@ REFERENCE_POINTS = 200_000
 LARGE_SCENE_IMAGES = 320
 DENSIFY_END_FRACTION = 0.6
 RESET_FRACTION = 0.15
-# The Large scene presets keep opacity honest with the decaying regularizer (#70) and the dead-splat
-# test (#68) instead of periodic resets: on a 274-photo survey tile +1.2 dB and a third less floater
-# area (#110). Small sets keep the resets, which measured better there.
+# The opacity regularizer (#70) and the dead-splat test (#68) in place of periodic resets, the values chosen
+# for large scenes (#110): on the whole Campogalliano survey (ultrafast) +0.65 dB and fewer floaters, but on
+# Frana (a 647-photo video, balanced, 10,000 steps) 0.15 dB lower than the resets. So the Large scene presets
+# keep the resets (LARGE_SCENE_OPACITY_DEFAULT off), and these values are what the "reg" and "both" choices
+# of the train step's Faint splats setting use.
 LARGE_SCENE_OPACITY: dict[str, Any] = {"opacity_control": "reg", "opacity_reg": 0.01, "dead_weight": 0.02}
+LARGE_SCENE_OPACITY_DEFAULT = False
 # The namespace attribute that lists the settings of LARGE_SCENE_OPACITY given explicitly (on the command
 # line, or by a panel or project that sized them already). They choose a method, so the standard value
 # given by name ("--opacity-control reset", "--dead-weight 0") is a choice that the scene sizing keeps.
@@ -262,7 +265,8 @@ def scale_for_scene(values: dict[str, Any], scene: SceneScale,
         cap = max(base, p.splat_cap)
         budget = max(base * c, min(3 * scene.points, cap))
         out["max_splats"] = _round_to(min(max(budget, base), cap), 50_000)
-    out.update((dest, value) for dest, value in LARGE_SCENE_OPACITY.items() if dest in out)
+    if LARGE_SCENE_OPACITY_DEFAULT:
+        out.update((dest, value) for dest, value in LARGE_SCENE_OPACITY.items() if dest in out)
     return out
 
 
