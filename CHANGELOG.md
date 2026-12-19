@@ -2,6 +2,21 @@
 
 Each release's section here is the top of its release page on GitHub.
 
+## 0.5.8
+
+This version is for Windows. The Mac app stays at 0.5.2 for now.
+
+**Fixed**
+- Training gives the same model at any scale of the scene. Lengths that were fixed in world units, such as the near plane, the smallest depth of the anti-aliasing filter and the closest-neighbour floor of new splats, now follow the scene's size, and the anti-aliasing filter no longer loses very small splats to rounding. A model without GPS trains as it did; a very small or very large scene no longer loses splats or quality (#105).
+
+**New, off by default**
+
+These controls against floaters are on the command line of the training. The benchmarks did not show them better on every scene, so they stay off until they do:
+- `--sh-smoothness` and `--colour-range` keep the colours of splats seen from few views within range (#74).
+- `--max-view-size` and `--view-size-penalty` limit how large a splat may look in a photo (#71).
+- `--dead-weight` removes splats that never contribute enough to any photo (#68).
+- `--opacity-control reg|both` and `--opacity-reg` replace the periodic opacity resets with a regularizer on the mean opacity (#70). `--opacity-reg` now weighs the mean opacity, so a value that was given before is about the number of splats times stronger than it was.
+
 ## 0.5.7
 
 This version is for Windows. The Mac app stays at 0.5.2 for now.
