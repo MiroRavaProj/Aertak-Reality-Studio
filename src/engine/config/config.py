@@ -247,16 +247,68 @@ class RecycleConfig:
         return self.growth == "budget"
 
 
+# --mean-noise-gate (#72): what the exploration noise's gate looks at.
+MEAN_NOISE_GATES = ("opacity", "peak")
+
+
+@dataclass(frozen=True)
+class MeanNoiseConfig:
+    """Exploration noise on the means of faint splats (#72), off by default.
+
+    Each step, after the mean's Adam update, a splat the step rendered moves by
+    ``scale_at(t) * gate * R diag(s) eps``, eps ~ N(0, I) from a hash of (seed, step, index): along its own axes, a
+    share of its own size, so the same at any model size (#105). The gate is 3DGS-MCMC's
+    ``sigmoid(-100 (opacity - self.opacity))``, open only for nearly transparent splats.
+    """
+    # lambda_n: the noise's standard deviation per axis, as a share of the splat's size along it, at the start
+    # of the run and with the gate open (0.1 moves a 1 cm splat about 1 mm per step). It cools with the position
+    # learning rate. 0 = off.
+    scale: float = 0.0
+    # The last step with noise; 0 = the last densify step (resolved by RunConfig).
+    until: int = 0
+    # The opacity at which the gate is half open.
+    opacity: float = 0.005
+    # "opacity", or "peak": the gate sees min(opacity, peak alpha * T) (#68), so an opaque splat that stays
+    # hidden behind others explores like a faint one. Tracks the peak, 4 B per splat.
+    gate: str = "opacity"
+    seed: int = 0
+
+    def __post_init__(self) -> None:
+        if self.gate not in MEAN_NOISE_GATES:
+            raise ValueError(f"mean-noise gate must be one of {MEAN_NOISE_GATES}, not {self.gate!r}")
+
+    @property
+    def enabled(self) -> bool:
+        return self.scale > 0.0
+
+    @property
+    def peak_gate(self) -> bool:
+        return self.enabled and self.gate == "peak"
+
+    def active(self, step: int) -> bool:
+        return self.enabled and step <= self.until
+
+    def scale_at(self, step: int, mean_lr_ratio: float) -> float:
+        """This step's dimensionless scale: lambda_n times the position learning rate over that of the first step
+        (``LearningRateSchedule.mean_ratio``), 0 after ``until``."""
+        if not self.active(step):
+            return 0.0
+        return float(self.scale * max(float(mean_lr_ratio), 0.0))
+
+
 def tracking_buffers(dead: DeadSplatConfig | None, opacity_reg: float = 0.0,
-                     view_size: ViewSizeConfig | None = None) -> dict[str, bool]:
+                     view_size: ViewSizeConfig | None = None,
+                     mean_noise: MeanNoiseConfig | None = None) -> dict[str, bool]:
     """Which optional per-splat buffers a run allocates at full size, keyed as ``buffers.allocate`` takes them.
 
-    ``peak_weight`` and ``last_rendered`` (#68) are 4 B per splat each; the opacity regularizer (#70) pulls only
-    the splats rendered this step, so it needs the rendered step too. ``view_size`` (#71) is the two view
-    distances, 8 B per splat."""
+    ``peak_weight`` and ``last_rendered`` (#68) are 4 B per splat each; the opacity regularizer (#70) and the
+    exploration noise (#72) act only on the splats rendered this step, so they need the rendered step too, and
+    the noise's peak gate the peak. ``view_size`` (#71) is the two view distances, 8 B per splat."""
     dead = dead or DeadSplatConfig()
+    noise = mean_noise or MeanNoiseConfig()
     return {"view_size": view_size is not None and view_size.tracked,
-            "peak_weight": dead.tracks_peak, "last_rendered": dead.enabled or opacity_reg > 0.0}
+            "peak_weight": dead.tracks_peak or noise.peak_gate,
+            "last_rendered": dead.enabled or opacity_reg > 0.0 or noise.enabled}
 
 
 @dataclass(frozen=True)
@@ -322,6 +374,8 @@ class IterationContextualVariables:
     ppisp_view_index: int | None = None
     # This step's opacity regularizer weight lambda(t) (#70); 0 = off.
     opacity_reg: float = 0.0
+    # This step's exploration-noise scale (#72, MeanNoiseConfig.scale_at); 0 = off.
+    mean_noise: float = 0.0
 
 
 @dataclass

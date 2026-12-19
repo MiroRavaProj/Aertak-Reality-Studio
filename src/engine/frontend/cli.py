@@ -12,11 +12,13 @@ from engine.backend.compute.device import default_backend
 from engine.common.lens import parse_strength
 from engine.config.config import (
     DENSIFY_GROWTHS,
+    MEAN_NOISE_GATES,
     OPACITY_CONTROLS,
     SPLIT_RULES,
     DeadSplatConfig,
     DensifyConfig,
     LossConfig,
+    MeanNoiseConfig,
     RasterConfig,
     RecycleConfig,
     RegularizationConfig,
@@ -195,6 +197,24 @@ def build_parser() -> argparse.ArgumentParser:
                          help="reset (default): the periodic opacity resets of --reset-every, as before; "
                               "reg: no resets, the regularizer alone (needs --opacity-reg); both: one reset "
                               "at --reset-every and the regularizer after it.")
+    noise = parser.add_argument_group(
+        "exploration noise (#72): random steps for the means of faint splats, so a splat in a poor spot either "
+        "finds a better one or fades and is pruned")
+    noise.add_argument("--mean-noise", type=float, default=MeanNoiseConfig.scale,
+                       help="lambda_n: after each Adam step, a faint splat the step rendered moves by lambda_n * "
+                            "lr_mean(t) / lr_mean(0) * gate * R diag(s) eps, eps ~ N(0, I) from a hash of (--seed, "
+                            "step, splat): along its own axes, a share of its own size (0.1 moves a 1 cm splat "
+                            "about 1 mm per step at the start). 0 = off (default).")
+    noise.add_argument("--mean-noise-until", type=int, default=MeanNoiseConfig.until,
+                       help="the last step with noise; 0 = --densify-to (default), so the end of the run is "
+                            "noise-free.")
+    noise.add_argument("--mean-noise-opacity", type=float, default=MeanNoiseConfig.opacity,
+                       help="the opacity at which the gate sigmoid(-100 (opacity - this)) is half open "
+                            "(default 0.005, as 3DGS-MCMC: shut above a few percent).")
+    noise.add_argument("--mean-noise-gate", choices=MEAN_NOISE_GATES, default=MeanNoiseConfig.gate,
+                       help="opacity (default): the gate sees the opacity; peak: min(opacity, peak alpha * T) "
+                            "(#68), so an opaque splat that stays hidden behind others explores too. Tracks the "
+                            "peak, 4 B per splat.")
     parser.add_argument("--scale-reg", type=float, default=RegularizationConfig.scale_weight)
     _shared(parser, "anisotropy_reg")
     _shared(parser, "export_cleanup")

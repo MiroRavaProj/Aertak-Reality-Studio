@@ -70,6 +70,14 @@ def validate_training_config(args: argparse.Namespace, *, n_cams: int, n_train: 
     if control != "reset" and opacity_reg <= 0.0:
         raise ConfigError(f"--opacity-control {control} replaces resets with the opacity regularizer: "
                           f"it needs --opacity-reg > 0.")
+    if float(getattr(args, "mean_noise", 0.0)) < 0.0:
+        raise ConfigError(f"--mean-noise must be >= 0 (0 = off), got {args.mean_noise}.")
+    if int(getattr(args, "mean_noise_until", 0) or 0) < 0:
+        raise ConfigError(f"--mean-noise-until must be >= 0 (0 = the last densify step), "
+                          f"got {args.mean_noise_until}.")
+    noise_opacity = float(getattr(args, "mean_noise_opacity", 0.005))
+    if not 0.0 < noise_opacity < 1.0:
+        raise ConfigError(f"--mean-noise-opacity must be in (0, 1), got {noise_opacity}.")
     dead_fraction = float(getattr(args, "max_dead_fraction", 0.02))
     if not 0.0 < dead_fraction <= 1.0:
         raise ConfigError(f"--max-dead-fraction must be in (0, 1], got {dead_fraction}.")
