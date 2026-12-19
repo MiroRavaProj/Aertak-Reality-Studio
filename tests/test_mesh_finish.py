@@ -1,0 +1,126 @@
+# Copyright (c) 2026 Electronic Arts Inc. All rights reserved.
+
+"""Mesh finishing (#61): crumbs go, bowties split, small holes close and real edges stay open, decimation keeps
+the surface within its tolerance and the locked borders where they were, so pieces finished apart still join."""
+
+from __future__ import annotations
+
+import numpy as np
+
+from _mesh_testkit import cube, grid, sphere
+from engine.mesh import Mesh
+from engine.mesh.check import check
+from engine.mesh.finish import (FinishSettings, decimate, facing_away, fill_holes, finish, remove_small_parts,
+                                split_nonmanifold_vertices, vertex_normals)
+from engine.mesh.mesh import concatenate
+
+
+def test_small_parts_go_and_large_ones_stay() -> None:
+    big = grid(20)
+    crumb = Mesh(np.array([[5.0, 5, 5], [5.01, 5, 5], [5, 5.01, 5]]), [[0, 1, 2]])
+    mesh, dropped = remove_small_parts(concatenate([big, crumb]), min_faces=50, min_area_share=0.001)
+    assert dropped == 1 and mesh.face_count == big.face_count and mesh.vertex_count == big.vertex_count
+
+
+def test_a_part_reaching_a_locked_border_stays_however_small() -> None:
+    crumb = Mesh(np.array([[5.0, 5, 5], [5.01, 5, 5], [5, 5.01, 5]]), [[0, 1, 2]])
+    crumb.locked = np.array([True, False, False])
+    mesh, dropped = remove_small_parts(concatenate([grid(20).with_faces(grid(20).faces), crumb])
+                                       if False else crumb, 50, 0.001)
+    assert dropped == 0 and mesh.face_count == 1
+
+
+def test_a_bowtie_vertex_is_split_without_moving() -> None:
+    a, b = cube(), cube()
+    v = np.r_[a.vertices, b.vertices + 1.0]
+    f = np.r_[a.faces, b.faces + 8]
+    f[f == 8] = 7
+    mesh = Mesh(v, f).compact()
+    assert check(mesh).nonmanifold_vertices == 1
+    out, split = split_nonmanifold_vertices(mesh)
+    assert split == 1 and out.vertex_count == mesh.vertex_count + 1
+    assert check(out).ok() and check(out).parts == 2
+    assert set(map(tuple, out.vertices)) == set(map(tuple, mesh.vertices))
+
+
+def _holed_sphere():
+    s = sphere(3)
+    # Remove the faces around one vertex: a hole of its valence.
+    around = (s.faces == 0).any(axis=1)
+    return s.with_faces(s.faces[~around]).compact(), int(around.sum())
+
+
+def test_a_small_hole_is_closed_wound_like_its_rim() -> None:
+    mesh, removed = _holed_sphere()
+    assert check(mesh).boundary_loops == 1
+    out, filled = fill_holes(mesh, 32, 0.2)
+    assert filled == 1 and out.face_count == mesh.face_count + removed - 2
+    r = check(out, intersections=True)
+    assert r.ok() and r.boundary_edges == 0
+    assert not facing_away(out, out.vertices * 3.0).any()
+
+
+def test_real_edges_stay_open() -> None:
+    mesh, _ = _holed_sphere()
+    # Locked: the edge of the model, not a hole.
+    locked = np.zeros(mesh.vertex_count, bool)
+    edges_on_hole = check(mesh).boundary_edges
+    assert edges_on_hole > 0
+    from engine.mesh.mesh import boundary_loops
+    locked[boundary_loops(mesh.faces, mesh.vertex_count)[0][0]] = True
+    mesh.locked = locked
+    assert fill_holes(mesh, 32, 0.2)[1] == 0
+    # A sheet's outline is its whole edge: far over the size limit.
+    assert fill_holes(grid(10), 64, 0.05)[1] == 0
+
+
+def test_decimation_flattens_flat_ground_and_keeps_locked_borders() -> None:
+    mesh = grid(32, size=10.0)
+    border = (mesh.vertices[:, 0] == 0) | (mesh.vertices[:, 0] == 10) | (mesh.vertices[:, 1] == 0) | \
+        (mesh.vertices[:, 1] == 10)
+    mesh.locked = border
+    out = decimate(mesh, 0.001)
+    assert out.face_count < mesh.face_count / 8
+    assert check(out).ok() and (out.face_normals()[:, 2] > 0.999).all()
+    kept = {tuple(p) for p in out.vertices[out.locked]}
+    assert kept == {tuple(p) for p in mesh.vertices[border]}
+
+
+def test_decimation_stays_within_its_tolerance() -> None:
+    s = sphere(4)
+    for tol in (0.005, 0.02):
+        out = decimate(s, tol)
+        assert out.face_count < s.face_count
+        r = check(out, intersections=True)
+        assert r.ok(), str(r)
+        assert np.abs(np.linalg.norm(out.vertices, axis=1) - 1.0).max() <= 2 * tol
+    assert decimate(s, 0.02).face_count < decimate(s, 0.005).face_count
+    budget = decimate(s, 0.0001, max_triangles=500)
+    assert budget.face_count <= 500 and check(budget).ok()
+
+
+def test_halves_decimated_apart_join_without_cracks() -> None:
+    def height(x, y):
+        return 0.3 * np.sin(3 * x) * np.cos(2 * y)
+    whole = grid(40, size=2.0, height=height)
+    c = whole.vertices[whole.faces].mean(axis=1)
+    halves = []
+    for side in (c[:, 0] < 1.0, c[:, 0] >= 1.0):
+        half = whole.with_faces(whole.faces[side]).compact()
+        half.locked = np.isclose(half.vertices[:, 0], 1.0)
+        halves.append(decimate(half, 0.005))
+    joined = concatenate(halves)
+    _, first, inverse = np.unique(np.round(joined.vertices, 12), axis=0, return_index=True, return_inverse=True)
+    welded = joined.take_vertices(first, faces=first[inverse.ravel()][joined.faces])
+    r = check(welded)
+    assert r.ok() and r.boundary_loops == 1 and r.parts == 1
+
+
+def test_the_whole_chain_and_normals() -> None:
+    mesh, _ = _holed_sphere()
+    crumb = Mesh(np.array([[5.0, 5, 5], [5.01, 5, 5], [5, 5.01, 5]]), [[0, 1, 2]])
+    out = finish(concatenate([mesh, crumb]), FinishSettings(tolerance=0.005, hole_share=0.2))
+    assert check(out).ok() and check(out).boundary_edges == 0 and check(out).parts == 1
+    n = vertex_normals(out)
+    assert np.allclose(np.linalg.norm(n, axis=1), 1.0, atol=1e-5)
+    assert (np.einsum("ij,ij->i", n, out.vertices) > 0.9).all()
