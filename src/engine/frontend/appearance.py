@@ -45,8 +45,13 @@ def appearance_record(ppisp, names: list[str]) -> dict:
     }
 
 
-def write_appearance(record: dict, run_dir: Path) -> Path:
-    path = Path(run_dir) / FILE
+def beside_model(model_path: Path) -> Path:
+    """Where a model file's record is kept: named after the model, as several models may share a folder."""
+    return Path(model_path).with_suffix(".appearance.json")
+
+
+def write_appearance(record: dict, run_dir: Path, path: Path | None = None) -> Path:
+    path = Path(path) if path is not None else Path(run_dir) / FILE
     fresh = path.with_suffix(".saving")
     fresh.write_text(json.dumps(record, indent=1), encoding="utf-8")
     fresh.replace(path)
@@ -62,6 +67,58 @@ def read_appearance(path: Path) -> dict | None:
     if not isinstance(record, dict) or not isinstance(record.get("photos"), list):
         return None
     return record
+
+
+def _summary(names: list[str], params: np.ndarray, colour: str) -> dict:
+    """The record's summary of these photos, as :func:`appearance_record` writes it."""
+    params = np.asarray(params, np.float64).reshape(-1, isp.PARAMS)
+    exposure = params[:, isp.EXPOSURE] if len(params) else np.zeros(1)
+    chroma = np.linalg.norm(params[:, isp.CHROMA], axis=1) if len(params) else np.zeros(0)
+    largest = [names[i] for i in np.argsort(-chroma)[:5]] if colour == isp.CHROMA_MODEL else []
+    return {
+        "exposure_std_stops": float(np.std(exposure)),
+        "exposure_min_stops": float(np.min(exposure)),
+        "exposure_max_stops": float(np.max(exposure)),
+        "largest_chroma": largest,
+    }
+
+
+def merge_appearance(records: list[dict]) -> dict | None:
+    """One record for the tiles of a survey. A photo trained in several tiles keeps the entry of the tile
+    that visited it most (the first on a tie). The tiles must share the gauge and the colour model: when
+    they do not, the first tile's record is kept as it is, marked ``"mixed": True``. None without a record."""
+    records = [r for r in records if isinstance(r, dict) and isinstance(r.get("photos"), list)]
+    if len(records) < 2:
+        return records[0] if records else None
+    first = records[0]
+    if any(r.get("gauge") != first.get("gauge") or r.get("colour") != first.get("colour") for r in records[1:]):
+        return {**first, "mixed": True}
+    kept: dict[str, dict] = {}
+    for record in records:
+        for photo in record["photos"]:
+            name = photo.get("name") if isinstance(photo, dict) else None
+            if name is None:
+                continue
+            if name not in kept or int(photo.get("visits", 0)) > int(kept[name].get("visits", 0)):
+                kept[name] = photo
+    names = list(kept)
+    params = np.zeros((len(names), isp.PARAMS))
+    for row, name in zip(params, names):
+        row[:] = photo_params({"photos": [kept[name]]}, name)
+    return {**first, "response": any(bool(r.get("response")) for r in records),
+            "photos": [kept[name] for name in names], "tiles": len(records),
+            "summary": _summary(names, params, first.get("colour"))}
+
+
+def copy_next_to_model(run_dir: Path | list[Path], model_path: Path) -> Path | None:
+    """``appearance.json`` of a training run, or the merged records of several (a survey's tiles), written
+    beside the model file (``<model>.appearance.json``) so the viewer finds it with the model. Replaces an older one there; None, and
+    nothing written, when no run has a record."""
+    run_dirs = [run_dir] if isinstance(run_dir, (str, Path)) else list(run_dir)
+    record = merge_appearance([read_appearance(Path(d) / FILE) for d in run_dirs])
+    if record is None:
+        return None
+    return write_appearance(record, Path(model_path).parent, beside_model(model_path))
 
 
 def photo_params(record: dict, name: str) -> np.ndarray | None:

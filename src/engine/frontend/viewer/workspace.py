@@ -21,6 +21,7 @@ from engine.frontend.refine import RefineOptions
 from engine.frontend.viewer import measure as M
 from engine.frontend.viewer.campath import PathEditor
 from engine.frontend.viewer.measure import MeasureSet, pick_surface
+from engine.frontend.viewer.photo_colours import PhotoColours
 from engine.frontend.viewer.tools import ClipBox, ClipGizmo, FlyTo, Handle, view_matrix
 
 PICK_BUDGET = 2_000_000
@@ -140,6 +141,8 @@ class Workspace:
         self.overlay_opacity = 0.5
         self.overlay_split = 0.5
         self.overlay_mode = "swipe"
+        # The photo looked through, in the colours training fitted to it (#75); off: canonical colours.
+        self.photo_colours = PhotoColours()
         self.photo_quality: dict[str, float] = {}
         # The same score with each photo's own colour taken out: what exposure cannot move.
         self.photo_quality_cc: dict[str, float] = {}
@@ -393,6 +396,14 @@ class Workspace:
         self.overlay = hit
         self.revision += 1
 
+    def overlay_look(self, run_dir: str = "", training: bool = False):
+        """The ISP of the photo looked through (#75), or why there is none; None without a photo.
+        ``run_dir``: the training run the model on screen came from, if any."""
+        if self.overlay is None:
+            return None
+        return self.photo_colours.look(self.overlay.name, run_dir=run_dir, model_path=self.model_path,
+                                       training=training)
+
     def photo_at(self, px: float, py: float) -> PhotoHit | None:
         """The photo whose cone is under the cursor."""
         spots = self.photo_spots
@@ -539,6 +550,7 @@ class Workspace:
         self.inspect_point, self.inspect_hits, self.overlay = None, [], None
         self.photo_quality = {}
         self.photo_quality_cc = {}
+        self.photo_colours = PhotoColours()
         self.model_path = ""
         self._points = None
         self._points_dirty = True

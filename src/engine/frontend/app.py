@@ -494,7 +494,7 @@ class TrainingApplication:
 
     def _write_appearance(self) -> None:
         """appearance.json: each training photo's fitted ISP as it was used, kept after training (#75)."""
-        ppisp = self._pipeline.ppisp
+        ppisp = getattr(self._pipeline, "ppisp", None)
         if ppisp is None:
             return
         from engine.frontend.appearance import appearance_record, write_appearance

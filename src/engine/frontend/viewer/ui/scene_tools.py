@@ -1009,7 +1009,7 @@ class SceneToolsUI:
         if ext is None or not ext.active:
             self._refine_section(view)
         self._measure_section()
-        self._photos_section()
+        self._photos_section(view)
         self._products_section(view)
         self._views_section()
         self.camera_path.section(view)
@@ -1212,7 +1212,7 @@ class SceneToolsUI:
             draw.add_text(imgui.ImVec2(tx, ty), self._u32(1, 1, 1, 0.95), text)
         return frac
 
-    def _photos_section(self) -> None:
+    def _photos_section(self, view) -> None:
         from imgui_bundle import imgui
         from slangpy.ui import imgui_bundle as bridge
         from engine.frontend.viewer.exports import quality_color
@@ -1272,6 +1272,7 @@ class SceneToolsUI:
             if ws.overlay_mode == "blend":
                 imgui.set_next_item_width(-1)
                 _, ws.overlay_opacity = imgui.slider_float("##ovop", ws.overlay_opacity, 0.0, 1.0, "photo %.2f")
+            self._photo_colours_toggle(view)
             if st._button(_label(self._icon("XMARK"), "Close photo")):
                 ws.overlay = None
         imgui.separator_text("Model vs photos")
@@ -1302,6 +1303,24 @@ class SceneToolsUI:
                 if imgui.selectable(f"{both}  {name}##q{name}", False)[0] and name in names:
                     ws.show_photo(names[name])
             imgui.text_disabled("Cameras on the minimap are coloured by score.")
+
+    def _photo_colours_toggle(self, view) -> None:
+        """The "In this photo's colours" checkbox (#75): disabled, with the reason, unless the model's
+        record has the photo."""
+        from imgui_bundle import imgui
+        from engine.frontend.viewer.photo_colours import LABEL, TOOLTIP
+        ws = self.ws
+        result = getattr(view, "result", None)
+        look = ws.overlay_look(getattr(result, "run_dir", ""), bool(getattr(view, "training_live", False)))
+        able = look is not None and look.params is not None
+        imgui.begin_disabled(not able)
+        changed, on = imgui.checkbox(LABEL, ws.photo_colours.on and able)
+        imgui.end_disabled()
+        if changed and able:
+            ws.photo_colours.on = on
+            self._invalidate()
+        if imgui.is_item_hovered(imgui.HoveredFlags_.allow_when_disabled.value):
+            imgui.set_tooltip(TOOLTIP if able or look is None else look.why)
 
     def _all_photo_hits(self):
         from engine.frontend.viewer.workspace import PhotoHit
