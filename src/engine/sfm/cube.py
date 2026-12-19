@@ -40,14 +40,10 @@ BELOW_FILE = "panoramas.json"  # Beside the training pictures: the part below th
 _FACE = re.compile(r"^(?P<photo>.+\.360\.[^/.]+)/(?:s(?P<set>[1-9][0-9]*)/)?(?P<face>" + "|".join(FACES) + r")\.jpg$")
 
 
-def _set_turn(s: int) -> np.ndarray:
-    """The turn of face set ``s``: set 0 is the cube itself; set 1 puts its corners at the middles of set 0's
-    faces (45 degrees about the vertical, then the cube's corner angle, 35.26 degrees, about the horizontal),
-    so that no direction is near a face's edge in both."""
-    if s == 0:
-        return np.eye(3)
-    if s != 1:
-        raise ValueError(f"face set {s}: there are two, 0 and 1")
+def _turned() -> np.ndarray:
+    """The turn of the second face set: its corners at the middles of the first one's faces (45 degrees about the
+    vertical, then the cube's corner angle, 35.26 degrees, about the horizontal), so that no direction is near a
+    face's edge in both."""
     c, d = math.cos(math.radians(45.0)), math.sin(math.radians(45.0))
     about_vertical = np.array([[c, 0, -d], [0, 1, 0], [d, 0, c]])
     up = math.atan(1 / math.sqrt(2))
@@ -56,12 +52,15 @@ def _set_turn(s: int) -> np.ndarray:
 
 
 MAX_SETS = 2
+_TURNS = np.concatenate([ROTATIONS, ROTATIONS @ _turned()])
 
 
 def turns(sets: int = 1) -> np.ndarray:
     """(6 * sets, 3, 3): a point x in the panorama's frame is ``turns(sets)[face] @ x`` on that face; face
     ``k + 6 * s`` is face ``k`` of set ``s``, and the first six are :data:`ROTATIONS`."""
-    return np.concatenate([ROTATIONS @ _set_turn(s) for s in range(max(1, sets))])
+    if not 1 <= sets <= MAX_SETS:
+        raise ValueError(f"{sets} face sets: there are 1 or {MAX_SETS}")
+    return _TURNS[:6 * sets].copy()
 
 
 def photo_name(name: str) -> str:
@@ -241,9 +240,9 @@ def place_of(head: bytes, width: int, height: int) -> Place | None:
 def black_rows(grey: np.ndarray) -> tuple[int, int]:
     """(rows at the top, rows at the bottom) of a grey picture that are black from edge to edge."""
     dark = grey.max(axis=1) <= BLACK
-    top = int(np.argmin(dark)) if not dark.all() else len(dark)
-    bottom = int(np.argmin(dark[::-1])) if not dark.all() else len(dark)
-    return top, bottom
+    if dark.all():
+        return len(dark), len(dark)
+    return int(np.argmin(dark)), int(np.argmin(dark[::-1]))
 
 
 @lru_cache(maxsize=4096)

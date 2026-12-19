@@ -167,14 +167,11 @@ def undistort_model(model_dir: Path, images: Path, out: Path, max_size: int,
                     tuple(out / "images" / cube.face_name(name, k) for k in range(len(cube.FACES))))
                 for name, cid in panoramas]
         cut_all(jobs, gpu, lambda done: progress(len(ordinary) + done, total), stopped, say)
-    elif panoramas:
+    if panoramas:
         from engine.data import panoramas as P
-        P.write(out / "images", add={name: P.Source(Path(originals[name]).resolve(), faces[cid])
-                                     for name, cid in panoramas})
+        P.write(out / "images", places=places, add=None if face_files else {
+            name: P.Source(Path(originals[name]).resolve(), faces[cid]) for name, cid in panoramas})
         progress(total, total)
-    if any(not p.whole for p in places.values()):
-        from engine.data import panoramas as P
-        P.write(out / "images", places=places)
     if stopped():
         raise RuntimeError("stopped")
     model.cameras_bin = io.write_cameras(cameras)
