@@ -268,6 +268,12 @@ class _ShaderWatcher:
             self._on_reload()
 
 
+def _depth_view_texture(device: spy.Device, width: int, height: int) -> spy.Texture:
+    return device.create_texture(format=spy.Format.rgba32_float, width=width, height=height,
+                                 usage=spy.TextureUsage.shader_resource | spy.TextureUsage.unordered_access,
+                                 label="depth_view")
+
+
 class _Presenter:
     """Scales the rendered sub-rect into the viewport and fills the background (one compute pass)."""
 
@@ -945,6 +951,21 @@ class Viewer:
             self.compare_label = ""
         self.workspace.compare_split = -1.0
         self.invalidate_scene()
+
+    def _depth_view(self, enc, width: int, height: int, camera) -> spy.Texture:
+        """Studio's depth view of the frame just rendered with depth (#50), into its own texture."""
+        raster = self._pipeline.rasterizer
+        tex = getattr(self, "_depth_tex", None)
+        if tex is None or tex.width < raster.alloc_width or tex.height < raster.alloc_height:
+            tex = self._depth_tex = _depth_view_texture(self.device, raster.alloc_width, raster.alloc_height)
+            self._depth_kernel = KernelLibrary(self.device, self._slang_session).kernel(
+                "viewer/depth_view.slang", "depthView")
+        focal = 0.5 * height * float(camera.proj_matrix[1, 1])
+        self._depth_kernel.dispatch(thread_count=[width, height, 1], command_encoder=enc,
+                                    depth_image=raster.depth_image, view_image=tex,
+                                    frame_dim=spy.uint2(width, height),
+                                    centre_depth=float(self._rig.cam.pivot_dist), focal_px=focal)
+        return tex
 
     def render_image(self, camera, width: int, height: int, *,
                      alpha: bool = False) -> np.ndarray | None:
@@ -1889,11 +1910,19 @@ class Viewer:
                     counter = self._pipeline.buffers.primitive.active_count.storage
                     if lod is not None:
                         enc.upload_buffer_data(counter, 0, np.array([lod], dtype=np.uint32))
-                    with self._pipeline.commands.attached(batch):
-                        self._pipeline.rasterize(camera)
+                    raster = self._pipeline.rasterizer
+                    raster.depth, raster.depth_origin = bool(self.view_settings.show_depth), 0.0
+                    try:
+                        with self._pipeline.commands.attached(batch):
+                            self._pipeline.rasterize(camera)
+                    finally:
+                        raster.depth = False
                     # The indirect-dispatch readback fallback can finish and replace the
                     # batch encoder inside rasterize: re-read it before any later use.
                     enc = batch.encoder
+                    self._depth_shown = None
+                    if self.view_settings.show_depth and raster.depth_image is not None:
+                        self._depth_shown = self._depth_view(enc, rw, rh, camera)
                     if lod is not None:
                         enc.upload_buffer_data(counter, 0, np.array([self._splat_count],
                                                                     dtype=np.uint32))
@@ -1919,8 +1948,9 @@ class Viewer:
                 sky = skybox.texture(enc, studio.sky_source(self.view_settings))
                 comparing = self._compare is not None and self.workspace.compare_split >= 0.0
                 buffers = self._pipeline.buffers     # None after an allocation that failed
+                shown = getattr(self, "_depth_shown", None) if self.view_settings.show_depth else None
                 present = presenter.record(
-                    enc, source=blank if buffers is None else buffers.raster.output_image,
+                    enc, source=blank if buffers is None else shown or buffers.raster.output_image,
                     src_size=(1, 1) if buffers is None else self._scene_size,
                     viewport=viewport, has_scene=self._has_data,
                     background=self.view_settings.background,
