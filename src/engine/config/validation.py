@@ -69,7 +69,7 @@ def validate_training_config(args: argparse.Namespace, *, n_cams: int, n_train: 
     control = getattr(args, "opacity_control", "reset")
     if control != "reset" and opacity_reg <= 0.0:
         raise ConfigError(f"--opacity-control {control} replaces resets with the opacity regularizer: "
-                          f"it needs --opacity-reg > 0.")
+                          f"it needs --opacity-reg > 0 (the Large scene presets use 0.01).")
     dead_fraction = float(getattr(args, "max_dead_fraction", 0.02))
     if not 0.0 < dead_fraction <= 1.0:
         raise ConfigError(f"--max-dead-fraction must be in (0, 1], got {dead_fraction}.")

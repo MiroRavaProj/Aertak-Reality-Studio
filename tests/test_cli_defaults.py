@@ -68,6 +68,8 @@ EXPECTED_DEFAULTS = {
     # The opacity regularizer (#70) and its decay; resets stay the default until a benchmark decides.
     "opacity_reg_decay": 1.0,
     "opacity_control": "reset",
+    # The opacity-method flags given on the command line, at any value: --scene-size large keeps them (#110).
+    "explicit_settings": (),
     "scale_reg": 0.0,
     "anisotropy_reg": 0.0,
     "max_anisotropy": 10.0,

@@ -10,8 +10,10 @@ from dataclasses import dataclass
 from typing import Any
 
 from engine.config.config import (
+    OPACITY_CONTROLS,
     QUALITY_STEPS,
     CompositorConfig,
+    DeadSplatConfig,
     RegularizationConfig,
     ScheduleConfig,
     ShaderSpecialization,
@@ -140,6 +142,14 @@ REFERENCE_POINTS = 200_000
 LARGE_SCENE_IMAGES = 320
 DENSIFY_END_FRACTION = 0.6
 RESET_FRACTION = 0.15
+# The Large scene presets keep opacity honest with the decaying regularizer (#70) and the dead-splat
+# test (#68) instead of periodic resets: on a 274-photo survey tile +1.2 dB and a third less floater
+# area (#110). Small sets keep the resets, which measured better there.
+LARGE_SCENE_OPACITY: dict[str, Any] = {"opacity_control": "reg", "opacity_reg": 0.01, "dead_weight": 0.02}
+# The namespace attribute that lists the settings of LARGE_SCENE_OPACITY given explicitly (on the command
+# line, or by a panel or project that sized them already). They choose a method, so the standard value
+# given by name ("--opacity-control reset", "--dead-weight 0") is a choice that the scene sizing keeps.
+EXPLICIT_SETTINGS = "explicit_settings"
 
 
 @dataclass(frozen=True)
@@ -252,12 +262,13 @@ def scale_for_scene(values: dict[str, Any], scene: SceneScale,
         cap = max(base, p.splat_cap)
         budget = max(base * c, min(3 * scene.points, cap))
         out["max_splats"] = _round_to(min(max(budget, base), cap), 50_000)
+    out.update((dest, value) for dest, value in LARGE_SCENE_OPACITY.items() if dest in out)
     return out
 
 
 SCALED_SETTINGS = ("iters", "densify_from", "densify_to", "reset_every",
                    "prune_blend_from", "extinction_hardness_warmup", "stbn_warmup_iters",
-                   "sh_band_interval", "max_splats", "prune_blend_weight")
+                   "sh_band_interval", "max_splats", "prune_blend_weight", *LARGE_SCENE_OPACITY)
 
 
 def scale_summary(scene: SceneScale, enabled: bool = True, preset: str = "balanced") -> str:
@@ -278,17 +289,23 @@ def scale_summary(scene: SceneScale, enabled: bool = True, preset: str = "balanc
 
 
 def apply_scene_scale(args: Any, scene: SceneScale) -> list[str]:
-    """CLI path for --scene-size large: size every setting still at its preset value; flags win."""
+    """CLI path for --scene-size large: size every setting still at its preset value; flags win.
+
+    The opacity method (``LARGE_SCENE_OPACITY``) is kept also when given at its standard value, and
+    ``--opacity-control reset`` given by name keeps the standard regularizer and dead-splat weights too."""
     if getattr(args, SCENE_SIZE, STANDARD) != LARGE or not scene.known:
         return []
     preset = getattr(args, PRESET, "balanced")
     base = preset_values(preset)
     base = {dest: base.get(dest, SETTINGS_MAP[dest].default) for dest in SCALED_SETTINGS}
     scaled = scale_for_scene(base, scene, preset)
+    kept = set(getattr(args, EXPLICIT_SETTINGS, ()) or ())
+    if "opacity_control" in kept and getattr(args, "opacity_control", None) == "reset":
+        kept.update(LARGE_SCENE_OPACITY)
     changes: list[str] = []
     for dest in SCALED_SETTINGS:
         current = getattr(args, dest, None)
-        if current is None or current != base[dest] or scaled[dest] == current:
+        if dest in kept or current is None or current != base[dest] or scaled[dest] == current:
             continue
         setattr(args, dest, scaled[dest])
         changes.append(f"{dest}: {SETTINGS_MAP[dest].display(current)} -> "
@@ -351,6 +368,30 @@ SETTINGS: tuple[Setting, ...] = (
             help="opacity-reset interval. Big-scale prune is disabled until after "
                  "the first reset.",
             minimum=0, maximum=200_000, speed=25, note="0 = never reset"),
+    Setting("opacity_control", "opacity control", "densify", str, default="reset", choices=OPACITY_CONTROLS,
+            about="How faint splats are removed. reset: periodic opacity resets. reg: no resets, the "
+                  "opacity regularizer instead. both: one reset, then the regularizer. Large scene: reg.",
+            help="reset (default): the periodic opacity resets of --reset-every, as before; "
+                 "reg: no resets, the regularizer alone (needs --opacity-reg); both: one reset "
+                 "at --reset-every and the regularizer after it. --scene-size large: reg."),
+    Setting("opacity_reg", "opacity regularizer", "densify", float, default=RegularizationConfig.opacity_weight,
+            about="Pulls the opacity of the splats in view down, less and less until the end of the run, "
+                  "so the unneeded ones fade and get pruned. Large scene: 0.01; 0 = off.",
+            help="lambda0 of an L1 pull on the opacity of the splats rendered this step, "
+                 "applied in the Adam step in float: it adds lambda(t) * (logit >= 0 ? 0.25 : "
+                 "sigmoid(1 - sigmoid)) / N to the logit's gradient (N live splats: lambda times "
+                 "the mean opacity, as 3DGS-MCMC), with lambda(t) = lambda0 (p + 1) (1 - t / T)^p. "
+                 "0 = off (default; --scene-size large: 0.01). Before #70 this pull vanished for "
+                 "opaque splats and acted on every splat of a visible cluster.",
+            minimum=0.0, maximum=1.0, speed=0.0005, fmt="%.4f", note="0 = off"),
+    Setting("dead_weight", "dead-splat floor", "densify", float, default=DeadSplatConfig.weight,
+            about="Densify steps remove splats that are never the main colour of any pixel (peak "
+                  "blend weight under this). Large scene: 0.02; 0 = off.",
+            help="on densify ticks, prune splats whose peak blend weight max(alpha * T) over "
+                 "every pixel, decayed with a half-life of one epoch, is under this (0.05 to "
+                 "start; it backs off by itself where many splats are faint). 0 = off (default; "
+                 "--scene-size large: 0.02).",
+            minimum=0.0, maximum=1.0, speed=0.001, fmt="%.3f", note="0 = off"),
     Setting("max_splats", "splat capacity", "densify", int, default=2_600_000,
             about="Most splats the model may grow to. GPU memory for this many is "
                   "reserved up front, and it is lowered if it does not fit.",
@@ -724,9 +765,14 @@ class TrainingSetup:
     def restore(self, values: dict[str, Any]) -> list[str]:
         """Put back saved values verbatim (a project's settings), skipping unknown or invalid ones.
 
-        No preset or scene rescaling runs: the saved numbers are what the user had."""
+        No preset or scene rescaling runs: the saved numbers are what the user had. A project saved
+        before the opacity method was a setting trained with resets: its missing values read as those."""
         skipped = []
         with self._lock:
+            if values:
+                for dest in LARGE_SCENE_OPACITY:
+                    if dest not in values:
+                        self._values[dest] = SETTINGS_MAP[dest].default
             for dest, value in values.items():
                 setting = SETTINGS_MAP.get(dest)
                 if setting is None:
@@ -739,7 +785,10 @@ class TrainingSetup:
         return skipped
 
     def apply_to(self, args: Any) -> list[str]:
+        """Put this store's values on ``args``. Once a scene is known they are sized to it already,
+        so the run's own scene sizing leaves the opacity method as it is here."""
         changes: list[str] = []
+        setattr(args, EXPLICIT_SETTINGS, tuple(LARGE_SCENE_OPACITY) if self._scene.known else ())
         for setting in SETTINGS:
             new = self.get(setting.setting_name)
             old = getattr(args, setting.setting_name, None)

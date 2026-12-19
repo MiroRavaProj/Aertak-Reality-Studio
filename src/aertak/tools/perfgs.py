@@ -24,4 +24,9 @@ TOOL = Tool(
                 about="Training steps per tile; 0 follows the quality."),
         Setting("max_splats", "Most splats", 0, minimum=0, maximum=40_000_000, advanced=True,
                 about="Splats per tile; 0 follows the quality."),
+        Setting("opacity_control", "Faint splats", "auto", ("auto", "reset", "reg", "both"),
+                ("Automatic", "Opacity resets", "Opacity regularizer", "One reset, then the regularizer"),
+                advanced=True,
+                about="How splats that are not needed fade and get removed. Automatic: the opacity "
+                      "regularizer and the dead-splat test, sharper with fewer floaters on large surveys."),
     ))

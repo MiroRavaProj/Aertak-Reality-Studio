@@ -11,7 +11,6 @@ from collections.abc import Sequence
 from engine.backend.compute.device import default_backend
 from engine.common.lens import parse_strength
 from engine.config.config import (
-    OPACITY_CONTROLS,
     DeadSplatConfig,
     DensifyConfig,
     LossConfig,
@@ -22,7 +21,7 @@ from engine.config.config import (
     ViewSizeConfig,
     VIEW_SIZE_HINGES,
 )
-from engine.frontend.settings import PRESET, SETTINGS_MAP, preset_values
+from engine.frontend.settings import EXPLICIT_SETTINGS, LARGE_SCENE_OPACITY, PRESET, SETTINGS_MAP, preset_values
 
 
 def _shared(parser: argparse.ArgumentParser, dest: str) -> None:
@@ -58,6 +57,10 @@ class _TrainerParser(argparse.ArgumentParser):
             result.scene = "datasets/360_v2/bicycle"
         if result.lens_strength is not None or result.natural_vignetting:
             result.auto_lens = False
+        # Which opacity-method flags were given, at any value: --scene-size large keeps those.
+        unset = object()
+        given = self.parse_known_args(args, argparse.Namespace(**dict.fromkeys(LARGE_SCENE_OPACITY, unset)))[0]
+        setattr(result, EXPLICIT_SETTINGS, tuple(d for d in LARGE_SCENE_OPACITY if getattr(given, d) is not unset))
         return result
 
 
@@ -142,10 +145,7 @@ def build_parser() -> argparse.ArgumentParser:
     _shared(parser, "prune_blend_from")
     dead = parser.add_argument_group(
         "dead-splat test (#68): prune the splats that are never the main contribution to any pixel")
-    dead.add_argument("--dead-weight", type=float, default=DeadSplatConfig.weight,
-                      help="on densify ticks, prune splats whose peak blend weight max(alpha * T) over "
-                           "every pixel, decayed with a half-life of one epoch, is under this (0.05 to "
-                           "start; it backs off by itself where many splats are faint). 0 = off (default).")
+    SETTINGS_MAP["dead_weight"].add_to(dead)
     dead.add_argument("--dead-after-epochs", type=float, default=DeadSplatConfig.after_epochs,
                       help="on densify ticks, prune splats no view rendered for this many epochs "
                            "(2 to start). 0 = off (default).")
@@ -159,20 +159,11 @@ def build_parser() -> argparse.ArgumentParser:
     _shared(parser, "reset_every")
     opacity = parser.add_argument_group(
         "opacity regularizer (#70): keep opacity honest without, or with fewer, opacity resets")
-    opacity.add_argument("--opacity-reg", type=float, default=RegularizationConfig.opacity_weight,
-                         help="lambda0 of an L1 pull on the opacity of the splats rendered this step, "
-                              "applied in the Adam step in float: it adds lambda(t) * (logit >= 0 ? 0.25 : "
-                              "sigmoid(1 - sigmoid)) / N to the logit's gradient (N live splats: lambda times "
-                              "the mean opacity, as 3DGS-MCMC), with lambda(t) = lambda0 (p + 1) (1 - t / T)^p. "
-                              "0 = off (default). Before #70 this pull vanished for opaque splats and acted on "
-                              "every splat of a visible cluster.")
+    SETTINGS_MAP["opacity_reg"].add_to(opacity)
     opacity.add_argument("--opacity-reg-decay", type=float, default=RegularizationConfig.opacity_decay,
                          help="the power p of the regularizer's decay to 0 at the end of the run "
                               "(default 1: linear; 2 front-loads it); 0 = a constant weight lambda0.")
-    opacity.add_argument("--opacity-control", choices=OPACITY_CONTROLS, default="reset",
-                         help="reset (default): the periodic opacity resets of --reset-every, as before; "
-                              "reg: no resets, the regularizer alone (needs --opacity-reg); both: one reset "
-                              "at --reset-every and the regularizer after it.")
+    SETTINGS_MAP["opacity_control"].add_to(opacity)
     parser.add_argument("--scale-reg", type=float, default=RegularizationConfig.scale_weight)
     _shared(parser, "anisotropy_reg")
     _shared(parser, "export_cleanup")
