@@ -50,6 +50,10 @@ class Frame:
         """This frame, still there after the next is read."""
         return self
 
+    def deep(self) -> np.ndarray:
+        """Its colour as finely as the video has it: BGR of 8 bits, or of 10 (0 to 1023, in 16) from a deeper one."""
+        return self.colour()
+
 
 class _Decoded(Frame):
     def __init__(self, frame, time: float, turns: int) -> None:
@@ -68,13 +72,22 @@ class _Decoded(Frame):
         return self._luma
 
     def colour(self) -> np.ndarray:
+        return self._colour("bgr24")
+
+    def deep(self) -> np.ndarray:
+        name = _PLANAR.get(self.frame.format.name, self.frame.format.name)
+        if name in _EIGHT_BITS:
+            return self.colour()
+        return self._colour("bgr48le") >> 6  # 16 bits, of which the video holds the upper 10.
+
+    def _colour(self, kind: str) -> np.ndarray:
         frame = self.frame
         if frame.format.name in _PLANAR:  # As a software decoder gives it: then the colour is the same to the bit.
             frame = frame.reformat(format=_PLANAR[frame.format.name])
         if frame.colorspace == UNSAID and min(frame.width, frame.height) >= HD_LINES:
-            picture = frame.reformat(format="bgr24", src_colorspace=BT709).to_ndarray()
+            picture = frame.reformat(format=kind, src_colorspace=BT709).to_ndarray()
         else:
-            picture = frame.to_ndarray(format="bgr24")  # As the video says: BT.709, BT.2020, or BT.601.
+            picture = frame.to_ndarray(format=kind)  # As the video says: BT.709, BT.2020, or BT.601.
         return np.ascontiguousarray(np.rot90(picture, self.turns)) if self.turns else picture
 
 

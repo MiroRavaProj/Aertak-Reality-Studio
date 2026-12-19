@@ -674,9 +674,10 @@ class StudioPanels:
         """``found``: what is in each chosen folder or video, None while it is being looked at. ``how``: let Aertak
         choose the frames, or one every ``every``, or about ``budget`` from all; from ``start`` to ``end`` seconds (0: the
         end) of one video,
-        shown at ``time``; ``blur`` and ``repeat``: leave out blurred and repeated photos."""
+        shown at ``time``; ``blur`` and ``repeat``: leave out blurred and repeated photos; ``colour``: the videos'
+        colour curve, "" for what each file says."""
         return {"found": {}, "videos": False, "how": 0, "every": 10, "budget": 300, "start": 0.0, "end": 0.0, "time": 0.0,
-                "blur": False, "repeat": True, "playing": False, "preview": None, "texture": None}
+                "blur": False, "repeat": True, "colour": "", "playing": False, "preview": None, "texture": None}
 
     @staticmethod
     def _look_in(found: dict, path: str) -> None:
@@ -710,6 +711,8 @@ class StudioPanels:
             how["video_blur"] = STUDIO_BLUR
         if d.get("repeat"):
             how["video_repeat"] = STUDIO_REPEAT
+        if d.get("colour"):
+            how["video_colour"] = d["colour"]
         return how
 
     @staticmethod
@@ -913,6 +916,14 @@ class StudioPanels:
         _, d["repeat"] = imgui.checkbox("Leave out repeated photos", d["repeat"])
         self._tip("Where the camera stands still, one photo instead of the same view again and again. A view that "
                   "moves, however plain, is no repeat.")
+        from engine.survey.colour import CHOICES
+        picked = self._combo("##colour", d["colour"], [("", "Colour: as the file says"),
+                                                       *((k, f"Colour: {v}") for k, v in CHOICES.items())],
+                             240 * st.scale)
+        if picked is not None:
+            d["colour"] = picked
+        self._tip("A video filmed in a log profile looks flat and grey: choose its curve, and the photos are turned "
+                  "into normal ones, from 10 bits where the video has them. HDR videos (HLG, PQ) say so themselves.")
         if around:
             st._dim("360°: its photos are panoramas. To leave out who or what carries the camera, set Hide below a 360° "
                     "camera in the alignment step's advanced settings.")

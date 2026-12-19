@@ -10,6 +10,7 @@ from pathlib import Path
 from aertak import APP_NAME
 from aertak.client import Client, ServiceError
 from aertak.projects import MODEL
+from engine.survey.colour import CHOICES
 from engine.survey.video import AUTO, SPACINGS, STUDIO_BLUR, STUDIO_REPEAT
 
 
@@ -56,6 +57,9 @@ def build() -> argparse.ArgumentParser:
     c.add_argument("--video-spacing", choices=SPACINGS, default="slide",
                    help="following the camera, a photo each time the picture slid so far (slide, the default) or as "
                         "each adds to the view: what is new, and the depth seen (view)")
+    c.add_argument("--video-colour", choices=list(CHOICES), default="", metavar="CURVE",
+                   help="the videos' colour, turned into normal photos: " + ", ".join(CHOICES) + " (default: what the "
+                        "file says: HLG and PQ are said, log curves seldom are)")
     c = command("run", "Process one or more projects.")
     c.add_argument("projects", nargs="+", metavar="project")
     c.add_argument("--preset", default="", help="see 'aertak presets'")
@@ -172,7 +176,7 @@ def act(a: argparse.Namespace) -> int:
                     videos=a.videos or None, video_rate=a.video_rate,
                     video_every=a.video_every, video_start=a.video_start, video_end=a.video_end,
                     video_blur=a.video_blur, video_repeat=a.video_repeat, video_photos=a.video_photos,
-                    video_spacing=a.video_spacing)
+                    video_spacing=a.video_spacing, video_colour=a.video_colour)
         while True:
             p = client.get(f"/projects/{p['id']}")
             chunk = _chunk(p, chunk["id"])

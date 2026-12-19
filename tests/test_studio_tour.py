@@ -274,3 +274,5 @@ def test_the_dialog_says_how_many_photos_a_video_gives(context, monkeypatch, tmp
     window.frames()
     assert "About 250 photos from 2 videos. They are saved in the project." in said
     assert window.ui._video_settings(dialog) == {"videos": True, "video_rate": 0, "video_photos": 250}
+    dialog["colour"] = "dji-dlog-m"
+    assert window.ui._video_settings(dialog)["video_colour"] == "dji-dlog-m"
