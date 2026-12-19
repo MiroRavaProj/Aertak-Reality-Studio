@@ -111,6 +111,37 @@ def between(groups: list[list[str]], most: int = MOST_BETWEEN) -> set[tuple[str,
     return out if len(out) <= most else set(sorted(out)[::len(out) // most + 1])
 
 
+def inlier_counts(database: Path) -> dict[tuple[str, str], int]:
+    """The verified inliers of every pair matched so far, by names (a < b)."""
+    with Database(database) as db:
+        name = {i: n for n, i in db.image_ids().items()}
+        out = {}
+        for pair, rows in db.db.execute("select pair_id, rows from two_view_geometries"):
+            a, b = divmod(pair, MAX_IMAGE_ID)
+            if a in name and b in name:
+                out[tuple(sorted((name[a], name[b])))] = int(rows)
+        return out
+
+
+def loop_partners(choice: ContentChoice, place: dict[str, tuple[int, int]], k: int, gap: int,
+                  min_score: int = MIN_SCORE) -> set[tuple[str, str]]:
+    """Each frame of a sequence (``place``: (sequence, position)) with its ``k`` best-scoring
+    content partners at least ``gap`` frames away or in another sequence or none: the pairs that
+    close a video's loops."""
+    names = choice.names
+    best: dict[int, list[tuple[int, int]]] = {}
+    for (i, j), c in choice.scores.items():
+        if c < min_score:
+            continue
+        a, b = place.get(names[i]), place.get(names[j])
+        if a is not None and b is not None and a[0] == b[0] and abs(a[1] - b[1]) < gap:
+            continue
+        for p, q in ((i, j), (j, i)):
+            if names[p] in place:
+                best.setdefault(p, []).append((c, -q))
+    return {tuple(sorted((names[p], names[-q]))) for p, scored in best.items() for _, q in heapq.nlargest(k, scored)}
+
+
 def tied_pairs(database: Path) -> list[tuple[str, str]]:
     """The pairs of photos that the matches so far tie together."""
     with Database(database) as db:

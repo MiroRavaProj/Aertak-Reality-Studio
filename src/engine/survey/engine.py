@@ -42,8 +42,9 @@ from engine.survey import aligner as K
 from engine.survey.frame import SiteFrame, look_point
 from engine.survey.pairs import ALL_PAIRS_UP_TO, PhotoSet
 from engine.survey.photos import labelled, list_photos, read_photo
-from engine.survey.retrieval import (PARTNERS, by_content, groups_apart, matched_with, outside_partners,
-                                     pairs_between, similar_pairs)
+from engine.survey.pairs import LOOP_GAP, LOOPS, is_sequence, next_pairs, window_pairs
+from engine.survey.retrieval import (PARTNERS, by_content, groups_apart, inlier_counts, loop_partners, matched_with,
+                                     outside_partners, pairs_between, similar_pairs)
 
 Log = Callable[[str], None]
 
@@ -247,7 +248,7 @@ class SurveyEngine(threading.Thread):
 
     def _match_pairs(self, found: Correspondences, names: list[str]) -> None:
         unlocated = self._unlocated(names)
-        self.choice = None
+        self.choice, self.frames = None, {}
         if unlocated and self.opts.pairs_by == "content":
             pairs = self._content_pairs(found, names, unlocated)
         else:
@@ -269,8 +270,25 @@ class SurveyEngine(threading.Thread):
         plain = [n for n in names if n not in panoramas]
         self.choice = by_content(found, plain)
         self.log(self.choice.describe(PARTNERS))
-        pairs |= {p for p in self.choice.named() if not unlocated.isdisjoint(p)}
-        pairs |= {p for p in self.photos.sequence_pairs([n for n in plain if n in unlocated])}
+        # Clips whose next frames verify are sequences (#80): along them a window and links
+        # 2..32 frames ahead, and their loops from content; the other photos keep their content pairs.
+        clips = self.photos.clips_of([n for n in plain if n in unlocated])
+        probe = sorted({p for seq in clips for p in next_pairs(seq)})
+        if probe:
+            self._step("matching", lambda: found.match(probe))
+            inliers = inlier_counts(self.database)
+            sequences = [seq for seq in clips if is_sequence(seq, inliers)]
+            self.frames = {n: (k, i) for k, seq in enumerate(sequences) for i, n in enumerate(seq)}
+            if clips:
+                self.log(f"{len(sequences):,} of {len(clips):,} clips are sequences: their next frames match "
+                         f"({len(self.frames):,} frames)")
+        content = {p for p in self.choice.named() if not unlocated.isdisjoint(p)}
+        pairs |= {p for p in content if not (p[0] in self.frames and p[1] in self.frames)}
+        if self.frames:
+            along = {p for seq in sequences for p in window_pairs(seq)}
+            loops = loop_partners(self.choice, self.frames, LOOPS, LOOP_GAP)
+            self.log(f"{len(along):,} pairs along the sequences, {len(loops):,} where they come back")
+            pairs |= along | loops
         return sorted(pairs)
 
     def _look_alike_pairs(self, names: list[str], unlocated: set[str]) -> list[tuple[str, str]]:
@@ -461,14 +479,14 @@ class SurveyEngine(threading.Thread):
         """The placed models from poses found from the matches alone: rotations averaged over the
         pairs and turned into the GPS frame, positions from GPS, then the refinement rounds."""
         gps = dict(zip(names, self._gps(names)))
-        got, rots, centres = self._step("mapping", lambda: self.adjuster.start_from_matches(names, gps))
+        got, rots, centres = self._step("mapping", lambda: self.adjuster.start_from_matches(names, gps, self.frames))
         looks = self._looks(got, centres)
         self._step("refining", lambda: self.adjuster.refine(got, rots, centres, looks, sparse))
         return self._step("placing", lambda: self._place(sparse))
 
     def _align_local(self, names: list[str], sparse: Path):
         """Photos without GPS: poses from the matches alone, levelled, at a drone-like scale."""
-        got, rots, centres = self._step("mapping", lambda: self.adjuster.start_from_matches(names, None))
+        got, rots, centres = self._step("mapping", lambda: self.adjuster.start_from_matches(names, None, self.frames))
         fit = A.level(centres, self._views(got, rots), LOCAL_SPACING)
         centres = fit.apply(centres)
         rots = rots @ fit.rotation.T

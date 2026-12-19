@@ -126,16 +126,103 @@ def test_a_group_left_apart_gets_its_best_partners_outside_it_not_every_pair():
     assert len(more) >= 3
 
 
-def test_video_frames_pair_with_the_next_frames_of_their_video(tmp_path):
-    from engine.survey.pairs import PhotoSet
+def _photos(tmp_path, names):
     from engine.survey.photos import Photo
-    photos = [Photo(name=f"{clip}/frame_{i:06d}.jpg", path=tmp_path / clip / f"frame_{i:06d}.jpg", lat=float("nan"),
-                    lon=float("nan"), alt=float("nan"), width=8, height=8, stream=clip, order=i)
-              for clip in ("a", "b") for i in range(5)]
-    photos.append(Photo(name="x/IMG_1.jpg", path=tmp_path / "x" / "IMG_1.jpg", lat=float("nan"), lon=float("nan"),
-                        alt=float("nan"), width=8, height=8, stream="x", order=0))
+    nan = float("nan")
+    return [Photo(name=n, path=tmp_path / n, lat=nan, lon=nan, alt=nan, width=8, height=8, stream=n.split("/")[0],
+                  order=k) for k, n in enumerate(names)]
+
+
+def test_clips_are_read_from_the_names_in_frame_order(tmp_path):
+    from engine.survey.pairs import PhotoSet
     s = PhotoSet(video_stride=1)
-    s.add(photos)
-    pairs = s.sequence_pairs(s.kept, following=2)
-    assert ("a/frame_000000.jpg", "a/frame_000002.jpg") in pairs and len(pairs) == 2 * (2 + 2 + 2 + 1)
-    assert not any("IMG" in a or "IMG" in b or a[0] != b[0] for a, b in pairs)
+    s.add(_photos(tmp_path, [f"a/frame_{i:06d}.jpg" for i in (3, 1, 2, 0)] + ["b/x_1.jpg", "b/x_2.jpg", "c/one.jpg"]))
+    assert s.clips_of(s.kept) == [[f"a/frame_{i:06d}.jpg" for i in range(4)]]  # b has 2 frames, c none.
+
+
+def test_window_pairs_are_the_next_frames_and_powers_of_two_ahead():
+    from engine.survey.pairs import window_pairs
+    seq = [f"f{i:03d}" for i in range(40)]
+    pairs = window_pairs(seq, window=8, powers=6)
+    ahead = {int(b[1:]) - int(a[1:]) for a, b in pairs}
+    assert ahead == set(range(1, 9)) | {16, 32}
+    assert ("f000", "f032") in pairs and ("f008", "f040") not in pairs
+    assert len(pairs) == sum(min(8, 39 - i) for i in range(40)) + (40 - 16) + (40 - 32)
+
+
+def test_a_clip_is_a_sequence_only_when_its_next_frames_match():
+    from engine.survey.pairs import is_sequence, next_pairs
+    seq = [f"f{i}" for i in range(11)]
+    links = next_pairs(seq)
+    assert is_sequence(seq, {p: 40 for p in links[:7]})       # 7 of 10
+    assert not is_sequence(seq, {p: 40 for p in links[:6]})   # 6 of 10: photos sorted by name
+    assert not is_sequence(seq, {p: 14 for p in links})       # too few inliers each
+    assert not is_sequence(["one"], {})
+
+
+def test_loops_come_from_content_partners_far_along_or_off_the_sequence():
+    from engine.survey.retrieval import ContentChoice, loop_partners
+    names = [f"f{i:03d}" for i in range(100)] + ["still"]
+    place = {n: (0, i) for i, n in enumerate(names[:100])}
+    scores = {(0, 1): 90, (0, 40): 30, (0, 80): 20, (0, 100): 10, (5, 50): 3, (10, 60): 50}
+    pairs = loop_partners(ContentChoice(names, [], scores), place, k=2, gap=32)
+    assert ("f000", "f001") not in pairs and ("f005", "f050") not in pairs  # Too near; below MIN_SCORE.
+    assert pairs == {("f000", "f040"), ("f000", "f080"), ("f010", "f060")}  # f000 keeps its 2 best: 30 and 20.
+
+
+def _edges(R, pairs, wrong=(), rng=None):
+    from scipy.spatial.transform import Rotation
+    from engine.sfm.mapper import Edge
+    out = []
+    for i, j in pairs:
+        rel = R[j] @ R[i].T
+        if (i, j) in wrong:
+            rel = Rotation.from_rotvec(rng.normal(size=3) * 0.8).as_matrix() @ rel
+        out.append(Edge(i, j, rel, np.array([1.0, 0, 0]), 100, np.zeros((0, 2), int)))
+    return out
+
+
+def _err(R, truth):
+    from engine.sfm.mapper import _log
+    turn = truth[0].T @ R[0]  # The averaged rotations are up to one world rotation.
+    return np.degrees(np.linalg.norm(_log(np.einsum("nab,bc,ndc->nad", R, turn.T, truth)), axis=1)).max()
+
+
+def test_pairs_whose_triangles_do_not_close_are_dropped_before_the_tree():
+    from scipy.spatial.transform import Rotation
+    from engine.sfm.mapper import average_rotations, closed_triangles
+    rng = np.random.default_rng(4)
+    n = 30
+    truth = Rotation.random(n, random_state=rng).as_matrix()
+    pairs = [(i, j) for i in range(n) for j in range(i + 1, min(n, i + 6))]
+    wrong = {pairs[k] for k in rng.choice(len(pairs), len(pairs) // 10, replace=False)}
+    edges = _edges(truth, pairs, wrong, rng)
+    closed, total = closed_triangles(n, edges)
+    bad = np.array([p in wrong for p in pairs])
+    assert (closed[bad] < 0.5 * total[bad]).all()
+    assert (closed[~bad] < 0.5 * total[~bad]).sum() <= 0.05 * (~bad).sum()  # A right pair beside two wrong ones.
+    R, reached, kept = average_rotations(n, edges)
+    assert reached.all() and not kept[bad].any() and _err(R, truth) < 0.01
+
+
+def test_video_order_keeps_a_wrong_loop_pair_from_bending_the_chain():
+    from scipy.spatial.transform import Rotation
+    from engine.sfm.mapper import average_rotations
+    rng = np.random.default_rng(5)
+    n = 60
+    steps = Rotation.from_rotvec(rng.normal(size=(n, 3)) * 0.03).as_matrix()
+    truth = [np.eye(3)]
+    for k in range(1, n):
+        truth.append(steps[k] @ truth[-1])
+    truth = np.array(truth)
+    chain = [(i, i + 1) for i in range(n - 1)]
+    loops = [(i, i + 40) for i in range(0, n - 40, 4)]
+    wrong = {loops[1]}
+    edges = _edges(truth, chain + loops, wrong, rng)
+    for e in edges:
+        if (e.i, e.j) in wrong:
+            e.inliers = 10_000  # Strong enough to be taken first without the order.
+    frames = np.stack([np.zeros(n, int), np.arange(n)], 1)
+    R, _, kept = average_rotations(n, edges, frames=frames, triangles=False)
+    k = (chain + loops).index(loops[1])
+    assert not kept[k] and _err(R, truth) < 0.01

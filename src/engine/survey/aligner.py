@@ -66,9 +66,11 @@ class Aligner:
     def stop(self) -> None:
         self._stop.set()
 
-    def start_from_matches(self, names: list[str], gps: dict[str, np.ndarray] | None = None):
+    def start_from_matches(self, names: list[str], gps: dict[str, np.ndarray] | None = None,
+                           frames: dict[str, tuple[int, int]] | None = None):
         """(names, rotations, centres) of the photos a global start reaches from the matches
-        alone (:mod:`engine.sfm.mapper`); centres from ``gps`` when given (NaN for a photo without)."""
+        alone (:mod:`engine.sfm.mapper`); centres from ``gps`` when given (NaN for a photo without).
+        ``frames``: (video, frame) of the frames of videos whose order holds (#80)."""
         from engine.sfm import mapper
         from engine.sfm import survey as S
         out = self.work / "start"
@@ -85,7 +87,8 @@ class Aligner:
                      if found else "focal length not recorded, and the matches do not tell it: starting from the usual "
                                    f"guess, {guess:,.0f} px")
         where = None if gps is None else np.array([gps[name] for name in sv.names], float)
-        rot, pos, ok = mapper.start(sv, where, self.log, self._stop.is_set, self.gpu)
+        order = None if not frames else np.array([frames.get(name, (-1, 0)) for name in sv.names], int)
+        rot, pos, ok = mapper.start(sv, where, self.log, self._stop.is_set, self.gpu, order)
         shutil.rmtree(out, ignore_errors=True)
         if ok.sum() < 3:
             raise AlignError("the photos do not overlap enough, or were all taken from the same place: "

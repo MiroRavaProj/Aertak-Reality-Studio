@@ -44,6 +44,9 @@ MIN_PARALLAX = np.radians(1.0)  # widest angle between a point's rays for it to 
 MIN_JOIN = 6  # pairs between two parts that must agree to join them,
 JOIN_SHARE = 0.2  # and their share of all the pairs between them: fewer agree by chance
 JOIN_DEGREES = 3.0  # how far a joining pair's direction may be off
+TRIANGLE_DEGREES = 5.0  # three pairs' rotations must close within this around a triangle,
+TRIANGLE_SHARE = 0.5  # in at least this share of the triangles a pair is in, or it is dropped (#86)
+WINDOW = 8  # video frames this close in their video are neighbours: the rotation tree takes them first (#80)
 STACKED, STACKED_SHARE = 1e-3, 0.05  # more than 5% of the photos within 1e-3 of the scale of another
 
 
@@ -135,14 +138,59 @@ def _log(R: np.ndarray) -> np.ndarray:
     return out
 
 
-def average_rotations(n: int, edges: list[Edge], iterations: int = 30) -> tuple[np.ndarray, np.ndarray]:
+def closed_triangles(n: int, edges: list[Edge], degrees: float = TRIANGLE_DEGREES) -> tuple[np.ndarray, np.ndarray]:
+    """(closed, triangles) of each pair: in how many of the view graph's triangles it is, and in how
+    many of those the three rotations compose to the identity within ``degrees`` (Zach et al. 2010)."""
+    at = {(e.i, e.j): k for k, e in enumerate(edges)}
+    nbr: list[set[int]] = [set() for _ in range(n)]
+    for e in edges:
+        nbr[e.i].add(e.j)
+        nbr[e.j].add(e.i)
+    rot = np.stack([e.rotation for e in edges])
+    triples = [(k, e.i, e.j, t) for k, e in enumerate(edges) for t in nbr[e.i] & nbr[e.j]]
+    closed, total = np.zeros(len(edges), int), np.zeros(len(edges), int)
+    if not triples:
+        return closed, total
+    k, i, j, t = np.array(triples).T
+
+    def rel(a, b):  # b from a: R_b R_a^T
+        forward = np.array([at.get((x, y), -1) for x, y in zip(a, b)])
+        backward = np.array([at.get((y, x), -1) for x, y in zip(a, b)])
+        return np.where((forward >= 0)[:, None, None], rot[forward], np.transpose(rot[backward], (0, 2, 1)))
+
+    loop = np.einsum("nab,nbc,ncd->nad", rel(t, i), rel(j, t), rel(i, j))
+    ok = np.degrees(np.linalg.norm(_log(loop), axis=1)) <= degrees
+    np.add.at(total, k, 1)
+    np.add.at(closed, k, ok.astype(int))
+    return closed, total
+
+
+def average_rotations(n: int, edges: list[Edge], iterations: int = 30, frames: np.ndarray | None = None,
+                      window: int = WINDOW, triangles: bool = True) -> tuple[np.ndarray, np.ndarray]:
     """World-to-camera rotations of the n photos (spanning tree, then iteratively reweighted
-    least squares on the pairs' errors in so(3)) and which photos the pairs reach."""
+    least squares on the pairs' errors in so(3)) and which photos the pairs reach. With
+    ``triangles``, pairs that fail most of their triangles are dropped first, and the tree prefers
+    pairs whose triangles close. ``frames``: (video, frame) of each photo (video -1 for none); the
+    tree then takes neighbouring frames first, and a pair of farther frames of one video whose
+    rotation disagrees with the chain of neighbours is dropped before it bends the rest."""
     ii = np.array([e.i for e in edges])
     jj = np.array([e.j for e in edges])
     Rij = np.stack([e.rotation for e in edges])
     weight = np.array([e.inliers for e in edges], float)
-    graph = coo_matrix((-weight, (ii, jj)), shape=(n, n)).tocsr()
+    allowed = np.ones(len(edges), bool)
+    tree_weight = weight.copy()
+    if triangles:
+        closed, total = closed_triangles(n, edges)
+        allowed = (total == 0) | (closed >= TRIANGLE_SHARE * total)
+        tree_weight = weight * (1 + closed)
+    same = near = np.zeros(len(edges), bool)
+    if frames is not None:
+        frames = np.asarray(frames)
+        same = (frames[ii, 0] >= 0) & (frames[ii, 0] == frames[jj, 0])
+        near = same & (np.abs(frames[ii, 1] - frames[jj, 1]) <= window)
+        tree_weight = tree_weight + near * (tree_weight.max() + 1)  # Neighbours first, the strongest of them first.
+    tree_weight = np.where(allowed, tree_weight, 0)
+    graph = coo_matrix((-tree_weight, (ii, jj)), shape=(n, n)).tocsr()
     tree = minimum_spanning_tree(graph)
     tree = (tree + tree.T).tocsr()
     root = int(np.argmax(np.bincount(np.r_[ii, jj], minlength=n)))
@@ -154,7 +202,11 @@ def average_rotations(n: int, edges: list[Edge], iterations: int = 30) -> tuple[
     for k in order[1:]:
         p = parent[k]
         R[k] = lookup[(p, k)] @ R[p] if (p, k) in lookup else lookup[(k, p)].T @ R[p]
-    use = reached[ii] & reached[jj]
+    use = reached[ii] & reached[jj] & allowed
+    loops = same & ~near
+    if loops.any():  # Against the chain the tree composed from neighbours.
+        r = _log(np.einsum("nab,ncb,ndc->nad", R[jj[loops]], R[ii[loops]], Rij[loops]))
+        use[np.flatnonzero(loops)[np.degrees(np.linalg.norm(r, axis=1)) > MAX_ROTATION_ERROR]] = False
     index = np.full(n, -1)
     free = reached.copy()
     free[root] = False
@@ -634,10 +686,11 @@ def place_among(sv, group: np.ndarray, R: np.ndarray, edges: list[Edge], kept: n
 
 
 def start(sv, gps: np.ndarray | None = None, say: Callable[[str], None] = print,
-          stopped: Callable[[], bool] = lambda: False, gpu=None) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+          stopped: Callable[[], bool] = lambda: False, gpu=None,
+          frames: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """(rotations, centres, registered) of every photo of ``sv``; the centres are the GPS ones
     when given, else in an arbitrary frame and scale. Photos whose GPS is NaN are placed among
-    the others (:func:`place_among`)."""
+    the others (:func:`place_among`). ``frames``: (video, frame) of each photo, video -1 for none."""
     n = len(sv.names)
     rot, pos, registered = np.tile(np.eye(3), (n, 1, 1)), np.zeros((n, 3)), np.zeros(n, bool)
     for photos in sv.groups:
@@ -646,7 +699,7 @@ def start(sv, gps: np.ndarray | None = None, say: Callable[[str], None] = print,
             say(f"{len(edges)} pairs give a relative pose for {len(photos)} photos")
         if not edges:
             continue
-        R, reached, kept = average_rotations(n, edges)
+        R, reached, kept = average_rotations(n, edges, frames=frames)
         group = np.asarray(photos)[reached[photos]]
         _, label = connected_components(coo_matrix(
             (np.ones(int(kept.sum())), (np.array([e.i for e in edges])[kept], np.array([e.j for e in edges])[kept])),
