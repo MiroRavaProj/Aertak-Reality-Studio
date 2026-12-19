@@ -91,7 +91,14 @@ def _heights(scene: _Scene, viewer, extent, cell: float, here, stop) -> np.ndarr
     from engine.frontend.viewer import exports as X
     render_surface = getattr(X, "render_surface", None)
     if render_surface is not None and hasattr(viewer, "render_depth"):
-        z = render_surface(viewer.render_depth, scene.plan, extent, cell, cancelled=lambda: (stop(), False)[1])
+        def median(cam, w, h, origin):
+            out = viewer.render_depth(cam, w, h, origin)
+            return None if out is None else out[2]
+        keep = None
+        if scene.region is not None:
+            region = scene.region
+            keep = lambda x, y: region.covers(np.c_[x.ravel(), y.ravel()]).reshape(x.shape)  # noqa: E731
+        z = render_surface(median, scene.plan, extent, cell, keep=keep, cancelled=lambda: (stop(), False)[1])
     else:
         z = X.elevation_model(scene.means[here], scene.plan, extent, cell)
     z = np.asarray(z, np.float64)

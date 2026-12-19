@@ -62,7 +62,7 @@ def _scene(local: bool) -> SimpleNamespace:
     means = np.c_[xy, z]
     frame = SiteFrame.unplaced() if local else SiteFrame.around(45.0, 11.0, 100.0)
     return SimpleNamespace(
-        result={"gsd": 0.05}, settings={"formats": "all"}, local=local, frame=frame,
+        result={"gsd": 0.05}, settings={"formats": "all"}, local=local, frame=frame, region=None,
         epsg=None if local else 32632, plan=X.PlanFrame.of((0.0, 0.0, 1.0), True), means=means,
         sites=[("orthophoto", (0.0, 10.0, 0.0, 10.0, 0.0, 8.0), np.ones(len(means), bool))],
         size=lambda length: f"{length:.3g}")
