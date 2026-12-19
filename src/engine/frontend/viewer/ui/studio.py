@@ -140,6 +140,7 @@ class ViewportSettings:
     show_gizmo: bool = True
     show_hints: bool = True
     show_pivot: bool = True
+    show_depth: bool = False  # the model's depth in colour instead of its colours (#50)
 
 
 @dataclass
@@ -1607,6 +1608,15 @@ class StudioUI:
         if s.sky:
             row("Turn the sky")
             self._sky_turn_slider()
+
+        row("Depth")
+        changed, v = imgui.checkbox("##depthview", s.show_depth)
+        if changed:
+            s.show_depth = v
+        if imgui.is_item_hovered():
+            imgui.set_tooltip("Shows how far the model is instead of its colours: near in blue, the orbit "
+                              "centre in green, far in red, shaded by the slope. Black where the model hides "
+                              "less than half of what is behind it, as in the surface model.")
 
         imgui.separator_text("Overlays")
         for label, attr in (("Statistics", "show_stats"), ("Axis gizmo", "show_gizmo"),

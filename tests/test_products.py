@@ -66,7 +66,32 @@ def _tags(path) -> dict:
 @pytest.fixture
 def painted(monkeypatch):
     """Stands in for the GPU: every pixel half grey."""
-    monkeypatch.setattr(O, "_renderer", lambda data: lambda cam, w, h: np.full((h, w, 4), (0.5, 0.5, 0.5, 1.0)))
+    monkeypatch.setattr(O, "_renderer", lambda data, depth=False: lambda cam, w, h: np.full((h, w, 4), (0.5, 0.5, 0.5, 1.0)))
+
+
+def _flat_at(height: float, hole=None):
+    """Stands in for the GPU's depth: a flat top at ``height`` (plan z) seen from each top-down camera,
+    with no surface where ``hole(x, y)`` holds."""
+    def renderer(data, depth=False):
+        assert depth
+
+        def median(cam, w, h, origin):
+            view = np.asarray(cam.view_matrix, np.float64)
+            rotation, shift = view[:3, :3], view[:3, 3]
+            eye = -rotation.T @ shift
+            out = np.full((h, w), eye[2] - height)
+            if hole is not None:
+                # pixel centres in plan coordinates: the camera looks down, north up the image
+                tan_y = 1.0 / float(np.asarray(cam.proj_matrix)[1, 1])
+                half_h = (eye[2] - height) * tan_y
+                cell = 2 * half_h / h
+                x = eye[0] + (np.arange(w) + 0.5 - w / 2) * cell
+                y = eye[1] - (np.arange(h) + 0.5 - h / 2) * cell
+                gx, gy = np.meshgrid(x, y)
+                out[hole(gx, gy)] = np.nan
+            return out
+        return median
+    return renderer
 
 
 def test_with_gps_the_products_are_in_utm(tmp_path, painted):
@@ -148,3 +173,37 @@ def test_a_scale_bar_without_gps_is_not_in_metres():
     from aertak.studio.flat import nice_length
     assert nice_length(130.0) == (100.0, "100 m")
     assert nice_length(130.0, True) == (100.0, "100 units")
+
+
+def test_the_surface_model_is_from_the_splat_centres_by_default(tmp_path, painted, capsys):
+    """#51: rendered heights were no closer to Metashape's on Charlie, so the centres stay the default."""
+    points, centres, _ = _scene()
+    O.surface(_job(tmp_path, UTM, points, centres, cell_cm=50.0))
+    out = capsys.readouterr().out
+    assert '"dsm_source": "centres"' in out and "from the splat centres" in out
+
+
+def test_the_surface_model_can_be_rendered(tmp_path, monkeypatch, capsys):
+    """#51: asked to, the DSM job takes its heights from the rendered depth: here a flat top 7.5 above the
+    frame's origin, with a hole where nothing hides the ground (NODATA there, not a guess)."""
+    points, centres, _ = _scene()
+    monkeypatch.setattr(O, "_renderer", _flat_at(7.5, hole=lambda x, y: (x > 6) & (x < 8)))
+    job = _job(tmp_path, UTM, points, centres, cell_cm=50.0, source="rendered")
+    O.surface(job)
+    dsm = Raster(tmp_path / "model" / "ortho" / "orthophoto_dsm.tif")
+    cells = dsm.window(0, 0, dsm.width, dsm.height)
+    oz = UTM.origin[2]
+    assert np.unique(cells[cells != NODATA].round(3)).tolist() == pytest.approx([7.5 + oz])
+    x = dsm.x0 + (np.arange(dsm.width) + 0.5) * dsm.pixel - UTM.origin[0]
+    holes = (cells == NODATA).any(axis=0)
+    assert holes[(x > 6.3) & (x < 7.7)].all() and not holes[(x < 5.7) | (x > 8.3)].any()
+    out = capsys.readouterr().out
+    assert '"dsm_source": "rendered"' in out and "cells of 50.0 cm, rendered" in out
+
+
+def test_only_rendered_heights_reserve_the_graphics_card():
+    """The queue asks each tool for its memory with the step's settings: the surface model from splat
+    centres needs no graphics card, rendered heights reserve what the orthophoto does."""
+    from aertak.tools import tool
+    assert tool("dsm").gpu_gb({}) == 0.0 and tool("dsm").gpu_gb({"source": "centres"}) == 0.0
+    assert tool("dsm").gpu_gb({"source": "rendered"}) == tool("ortho").gpu_gb({}) > 0.0
