@@ -419,8 +419,9 @@ def build_parser() -> argparse.ArgumentParser:
                         help="optimizer of the per-photo ISP: Adam with per-view bias correction, or AdaGrad")
     parser.add_argument("--appearance-start", choices=("anchor", "solve", "exif", "off"), default="anchor",
                         help="where each photo's ISP begins: 'anchor' = all at the mean of the survey-wide "
-                             "photometric solve (appearance-prior.json next to the scene), which also holds the "
-                             "model's colours there, so survey tiles match; 'solve' = each photo at its own "
+                             "photometric solve (appearance-prior.json next to the scene, written for a tiled survey), "
+                             "which also holds the model's colours there, so survey tiles match; neutral without "
+                             "one; 'solve' = each photo at its own "
                              "gains from it, else the camera's exposure; 'exif' = the camera's exposure; "
                              "'off' = neutral")
     parser.add_argument("--sample-mode", type=str, default="sadgs", choices=["ours", "sadgs"],

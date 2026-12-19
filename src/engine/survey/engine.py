@@ -595,15 +595,16 @@ class SurveyEngine(threading.Thread):
 
     def _tile(self):
         """Spatial tiles to train in turn, when there are more photos than one tile holds. The appearance
-        prior is solved meanwhile, and every tile gets a copy."""
+        prior is solved meanwhile, and every tile gets a copy. One tile has none: a single training needs
+        no colours shared with another, and starts neutral (measured the same on Charlie, Papi and Paestum)."""
         from engine.survey import appearance
         from engine.survey import tiles as T
+        model = io.read_model(self.scene / "sparse" / "0")
+        if T.load(model.names) <= T.TILE_PHOTOS:
+            return [], {}
         solving = threading.Thread(target=self._appearance, daemon=True, name="survey-appearance")
         solving.start()
         try:
-            model = io.read_model(self.scene / "sparse" / "0")
-            if T.load(model.names) <= T.TILE_PHOTOS:
-                return [], {}
             tiles, info = T.plan(self.scene, self.work / "tiles")
         finally:
             solving.join()

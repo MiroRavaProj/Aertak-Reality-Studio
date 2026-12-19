@@ -353,3 +353,24 @@ def test_srgb_decoding_matches_the_renderer():
     values = np.linspace(0.0, 1.0, 11)
     encoded = np.where(values <= 0.0031308, 12.92 * values, 1.055 * np.power(values, 1 / 2.4) - 0.055)
     assert srgb_to_linear(encoded) == pytest.approx(values, abs=1e-6)
+
+
+def test_a_survey_in_one_piece_is_not_solved(tmp_path, monkeypatch):
+    """One tile has no colours to share: the alignment does not wait for the solve (0.5 to 0.9 s on Papi and
+    Paestum), and the training starts neutral."""
+    from types import SimpleNamespace
+
+    from engine.survey import tiles as T
+    from engine.survey.engine import SurveyEngine, io
+    monkeypatch.setattr(io, "read_model", lambda path: SimpleNamespace(names=[f"{k}.jpg" for k in range(10)]))
+    solved = []
+    engine = SimpleNamespace(scene=tmp_path, work=tmp_path, _appearance=lambda: solved.append(True))
+    assert SurveyEngine._tile(engine) == ([], {})
+    assert not solved
+
+    monkeypatch.setattr(T, "TILE_PHOTOS", 4)
+    monkeypatch.setattr(T, "plan", lambda scene, work: ([], {"margin": 0.0}))
+    monkeypatch.setattr(A, "share", lambda scene, tiles: None)
+    engine.log = lambda text: None
+    SurveyEngine._tile(engine)
+    assert solved == [True]

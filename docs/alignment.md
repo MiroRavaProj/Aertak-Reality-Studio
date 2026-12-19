@@ -200,9 +200,10 @@ table per camera, run in threads; JPEG quality 98.
 
 ## Appearance
 
-After undistortion, while the tiles are planned, each photo's exposure and white balance are solved for
-the whole survey (#78, `engine/survey/appearance.py`). One point has one colour, so in linear light the
-colours one point has in the photos that show it differ only by each photo's gain per channel and the
+When a survey is split into tiles, each photo's exposure and white balance are solved for the whole survey
+while the tiles are planned (#78, `engine/survey/appearance.py`). A survey trained in one piece has no tiles
+to match and skips it: a neutral start trains as well there, and the alignment saves the solve's time.
+One point has one colour, so in linear light the colours one point has in the photos that show it differ only by each photo's gain per channel and the
 lens's cos⁴ falloff. Up to 300 points per photo, spread over the picture and shown by at least three photos,
 are sampled (3 × 3 binomial, sRGB values between 0.06 and 0.93), and the gains are fitted by robust (Huber)
 least squares in stops. The mean over photos of 2^gain is 1 in every channel. The scene keeps no 2D

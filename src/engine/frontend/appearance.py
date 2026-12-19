@@ -165,10 +165,12 @@ def start_params(scene_dir: Path, image_dir: Path, names: list[str], mode: str, 
     """Where the ISP of each of ``names`` begins, the anchor of its centred values, and where they came from.
 
     ``mode`` "anchor": every photo begins at the mean of the survey-wide photometric solve over ``names``
-    (``appearance-prior.json`` beside the scene, written by the alignment and copied into each tile, or solved
-    now from the scene's points), which also anchors the run, so a tile keeps the survey's appearance (#78)
-    while each photo's own ISP is learned from there; neutral when the solve is not good enough. "solve": each
-    photo begins at its own gains from the solve, else as "exif": the cameras' own exposures (#75), centred
+    (``appearance-prior.json`` beside the scene, written by the alignment of a tiled survey and copied into each
+    tile), which also anchors the run, so a tile keeps the survey's appearance (#78) while each photo's own ISP
+    is learned from there; neutral when there is none, as for a single training (measured the same on Charlie,
+    Papi and Paestum), or when the solve is not good enough. "solve": each photo begins at its own gains from
+    the solve (solved now from the scene's points when there is no file), else as "exif": the cameras' own
+    exposures (#75), centred
     and clamped to ``EXIF_REACH`` stops around their median. "off": neutral.
 
     "solve" starts are measured worse: the solve gives each photo one gain for the light its points send it,
@@ -181,6 +183,8 @@ def start_params(scene_dir: Path, image_dir: Path, names: list[str], mode: str, 
         path = Path(scene_dir) / survey.PRIOR_FILE
         prior = survey.read(path)
         how = "the survey's photometric solve"
+        if prior is None and mode == "anchor":
+            return None, None, "neutral (one training: no survey-wide solve to share)"
         if prior is None and (Path(scene_dir) / "sparse").is_dir():
             try:
                 prior = survey.solve(scene_dir)

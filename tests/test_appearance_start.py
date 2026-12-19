@@ -110,3 +110,15 @@ def test_anchor_without_a_good_solve_is_neutral(tmp_path):
     start, anchor, how = A.start_params(tmp_path, tmp_path, ["a.jpg", "b.jpg"], "anchor", isp.CHROMA_MODEL,
                                         "gain", log=lambda _: None)
     assert start is None and anchor is None and "neutral" in how
+
+
+def test_anchor_without_a_survey_solve_is_neutral_and_solves_nothing(tmp_path, monkeypatch):
+    """A single training has no prior file: it starts neutral, without spending time on a solve of its own."""
+    (tmp_path / "sparse").mkdir()
+
+    def solve(*_, **__):
+        raise AssertionError("solved")
+    monkeypatch.setattr(survey, "solve", solve)
+    start, anchor, how = A.start_params(tmp_path, tmp_path, ["a.jpg"], "anchor", isp.CHROMA_MODEL, "gain",
+                                        log=None)
+    assert (start, anchor) == (None, None) and how.startswith("neutral")
