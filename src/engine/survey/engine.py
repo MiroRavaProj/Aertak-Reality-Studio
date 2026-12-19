@@ -23,6 +23,7 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
@@ -78,6 +79,7 @@ class SurveyOptions:
     panoramas: str = "auto"  # engine.survey.photos.PANORAMAS
     hide_below: float = 0.0  # panoramas: degrees around straight down that are not used (who holds the camera)
     align_quality: str = DEFAULT_QUALITY  # engine.sfm.correspondences.QUALITY: the features' size and number
+    pair_poses: str = "opencv"  # photos without GPS: their pairs' poses by "opencv" on the processor, or from "rays" on the GPU (#86)
     pairs_by: str = "content"  # photos without GPS: "content" (#79), or "look-alike" (the window and VLAD before it)
 
 
@@ -106,6 +108,7 @@ class SurveyEngine(threading.Thread):
         self.adjuster = K.Aligner(self.work, self.images, self.database, self.log,
                                    options.chunk_photos, options.memory_gb, options.backend,
                                    options.cg_precision)
+        self.adjuster.pair_poses = options.pair_poses
         self.photos = PhotoSet(video_stride=options.video_stride, clips=options.clips)
         self.frame: SiteFrame | None = None
         self.stage = ""
@@ -122,6 +125,7 @@ class SurveyEngine(threading.Thread):
         self.placed_names: list[str] = []
         self.result: dict = {}
         self.error: Exception | None = None
+        self.trace = ""  # The error's traceback.
         self.done = threading.Event()
         self._cancel = threading.Event()
         self.on_change: Callable[[], None] = lambda: None
@@ -150,7 +154,9 @@ class SurveyEngine(threading.Thread):
             self._run()
         except Exception as error:                     # noqa: BLE001 - reported to the hub
             self.error = error
+            self.trace = traceback.format_exc()
             self.log(f"stopped: {error}")
+            self.log(self.trace.rstrip())  # Where it stopped: the run log has no other way to tell (#111).
         finally:
             self.stage = ""
             self.on_change()
@@ -224,7 +230,11 @@ class SurveyEngine(threading.Thread):
         missing = found.missing(names)
         if missing:
             self.log(f"{len(missing):,} of {len(names):,} photos gave no features "
-                     f"({', '.join(missing[:3])}...)")
+                     f"({', '.join(missing[:3])}...): left out")
+            # Nothing to match: kept, they were groups of their own and paired with every other (#111).
+            names = [n for n in names if n not in set(missing)]
+            if len(names) < 3:
+                raise RuntimeError(f"only {len(names)} photos gave features")
         self._match_pairs(found, names)
         models = None
         try:
@@ -253,6 +263,8 @@ class SurveyEngine(threading.Thread):
             pairs = self._content_pairs(found, names, unlocated)
         else:
             pairs = self._look_alike_pairs(names, unlocated)
+        kept = set(names)  # Not the photos without features, which the sequences still list (#111).
+        pairs = [p for p in pairs if p[0] in kept and p[1] in kept]
         self.pair_count = len(pairs)
         self.on_change()
         self.log(f"{len(pairs):,} photo pairs to match ({len(pairs) / len(names):.1f} per photo)")
@@ -634,6 +646,7 @@ class EngineProcess:
         self.looks = np.zeros((0, 2))
         self.result: dict = {}
         self.error: Exception | None = None
+        self.trace = ""  # The alignment process's traceback of its error.
         self.done = threading.Event()
         self.proc: subprocess.Popen | None = None
         self._cams = 0
@@ -698,6 +711,7 @@ class EngineProcess:
                 self.error = RuntimeError(f"the alignment process stopped (exit {code})")
         except Exception as error:                     # noqa: BLE001
             self.error = error
+            self.trace = traceback.format_exc()
         finally:
             self.stage = ""
             self.done.set()
@@ -710,6 +724,7 @@ class EngineProcess:
             self.frame = SiteFrame.from_json(st["frame"])
         if st["error"]:
             self.error = RuntimeError(st["error"])
+            self.trace = st.get("trace", "")
         if st["cameras"] != self._cams and (self.work / "cameras.npz").exists():
             with np.load(self.work / "cameras.npz") as z:
                 looks, dirs, site_of, eyes = z["looks"], z["dirs"], z["site_of"], z["eyes"]
@@ -760,7 +775,8 @@ def _serve(roots: str, out: str, options: str) -> None:
             "unusable": engine.unusable, "used": engine.used, "pair_count": engine.pair_count,
             "aligner": engine.aligner, "count": engine.count,
             "result": engine.result, "frame": engine.frame.to_json() if engine.frame else None,
-            "error": str(engine.error) if engine.error else "", "cameras": sent["cameras"]}})
+            "error": str(engine.error) if engine.error else "", "trace": engine.trace,
+            "cameras": sent["cameras"]}})
 
     engine.on_change = changed
     engine.run()

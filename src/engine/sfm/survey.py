@@ -110,6 +110,10 @@ class Survey:
             if a in at and b in at:
                 m = np.frombuffer(blob, np.uint32).reshape(r, 2).astype(np.int64)
                 i, j = at[a], at[b]
+                # Matches past a photo's keypoints: a pair with a photo without features, verified
+                # by an earlier version and kept in the database (#111). They are not matches.
+                if (m[:, 0] >= len(self.kp[i])).any() or (m[:, 1] >= len(self.kp[j])).any():
+                    continue
                 self.pairs.append((i, j, m) if i < j else (j, i, m[:, ::-1]))
         db.close()
         self.faces: list[np.ndarray | None] = [None] * n
@@ -132,15 +136,15 @@ class Survey:
         self.focals = self._find_focals(np.array([bool(cams[c][3]) for c in ids]))
         self._tracks()
 
-    def _find_focals(self, known: np.ndarray) -> list[tuple[float, float | None]]:
-        """Set the focal length of the cameras that do not record it from the matches; (guess, found)
-        of each in stored pixels, None where the matches do not tell it."""
+    def _find_focals(self, known: np.ndarray) -> list[tuple[float, float | None, str]]:
+        """Set the focal length of the cameras that do not record it from the matches; (guess, found, how)
+        of each in stored pixels, None where the matches do not tell it (see focal.estimate)."""
         from engine.sfm.focal import estimate
         out = []
         for c in np.flatnonzero(~known):
             photos = self.cameras == c
-            f = estimate(self.kp, self.pairs, photos, self.params[c, 2:4], float(max(self.sizes[photos][0])))
-            out.append((float(self.params[c, 0] * self.pixel[c]), None if f is None else f * self.pixel[c]))
+            f, how = estimate(self.kp, self.pairs, photos, self.params[c, 2:4], float(max(self.sizes[photos][0])))
+            out.append((float(self.params[c, 0] * self.pixel[c]), None if f is None else f * self.pixel[c], how))
             if f is not None:
                 self.params[c, :2] = f
                 self.found[int(c)] = float(f)

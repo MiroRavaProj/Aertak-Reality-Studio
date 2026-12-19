@@ -214,7 +214,7 @@ licenses for non-commercial use (https://github.com/NVlabs/SegFormer). For other
 
 The installer carries CPython (Python Software Foundation License, `runtime\python\LICENSE.txt`)
 and the packages the program runs on: SlangPy (Apache 2.0), NumPy and SciPy (BSD 3-Clause and
-others), OpenCV (Apache 2.0), Pillow (MIT-CMU), imgui-bundle (MIT), ONNX Runtime (MIT), FastAPI and Pydantic (MIT),
+others), OpenCV (Apache 2.0), PyAV (BSD 3-Clause, with FFmpeg under the LGPL 2.1 or later), Pillow (MIT-CMU), imgui-bundle (MIT), ONNX Runtime (MIT), FastAPI and Pydantic (MIT),
 Starlette and Uvicorn (BSD 3-Clause), with their dependencies, and plyfile (GPL 3.0 or later,
 used to read and write `.ply` files). Each package's licence is installed with it, in its
 `*.dist-info` folder under `runtime\python\Lib\site-packages`.

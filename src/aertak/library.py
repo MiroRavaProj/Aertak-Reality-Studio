@@ -158,13 +158,15 @@ class Library:
 
     def add_folders(self, project: Project, chunk_id: str, folders: list[str], keep: bool = False,
                     videos: bool | None = None, video_rate: float = AUTO, video_every: int = 0,
-                    video_start: float = 0.0, video_end: float = 0.0) -> None:
+                    video_start: float = 0.0, video_end: float = 0.0, video_blur: float = 0.0,
+                    video_repeat: int = 0) -> None:
         """Bring photo folders, photos and videos into a chunk, in the background. ``videos``: whether to use
         those in a folder too (see :func:`sources`); ``video_rate``: photos per second of video,
         0 to follow the camera; ``video_every``: instead, one photo every so many frames (1: all); of each video
-        from ``video_start`` to ``video_end`` seconds (0: its end)."""
+        from ``video_start`` to ``video_end`` seconds (0: its end); leaving out photos blurred by more than
+        ``video_blur`` pixels and those that differ from the last by fewer than ``video_repeat`` bits (0: none)."""
         chunk = project.chunk(chunk_id)
-        check_rate(video_rate, video_every, video_start, video_end)
+        check_rate(video_rate, video_every, video_start, video_end, video_blur, video_repeat)
         with self.lock:
             if chunk.get("adding"):
                 raise ValueError("photos are already being added")
@@ -199,7 +201,8 @@ class Library:
             if photos or path.is_dir():
                 entry = add_photos(project, chunk["id"], path, keep, told(path.name), photos)
             else:
-                entry = add_video(project, path, video_rate, told(path.name), video_every, video_start, video_end)
+                entry = add_video(project, path, video_rate, told(path.name), video_every, video_start, video_end,
+                                  video_blur, video_repeat)
             chunk["photos"].append(entry)
 
         def work() -> None:

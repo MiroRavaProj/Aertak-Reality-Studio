@@ -61,6 +61,7 @@ class Aligner:
         self.cg_precision = cg_precision
         self.gpu: Gpu | None = None  # The survey's, else one of its own per alignment.
         self.focal: list[dict] = []  # Each camera's focal length against its start, of the last refine.
+        self.pair_poses = "opencv"  # how the start finds its pairs' poses: mapper.relative_poses' route
         self._stop = threading.Event()
 
     def stop(self) -> None:
@@ -82,13 +83,14 @@ class Aligner:
             sv = S.Survey({"start": str(out / "start.npz"), "database": str(self.database)})
         except SystemExit as error:
             raise AlignError(str(error)) from None
-        for guess, found in sv.focals:
-            self.log(f"focal length not recorded: {found:,.0f} px from the matches (the usual guess is {guess:,.0f})"
+        for guess, found, how in sv.focals:
+            self.log(f"focal length not recorded: {found:,.0f} px from the matches"
+                     + (", all pairs fitted at once" if how == "graph" else "") + f" (the usual guess is {guess:,.0f})"
                      if found else "focal length not recorded, and the matches do not tell it: starting from the usual "
                                    f"guess, {guess:,.0f} px")
         where = None if gps is None else np.array([gps[name] for name in sv.names], float)
         order = None if not frames else np.array([frames.get(name, (-1, 0)) for name in sv.names], int)
-        rot, pos, ok = mapper.start(sv, where, self.log, self._stop.is_set, self.gpu, order)
+        rot, pos, ok = mapper.start(sv, where, self.log, self._stop.is_set, self.gpu, order, self.pair_poses)
         shutil.rmtree(out, ignore_errors=True)
         if ok.sum() < 3:
             raise AlignError("the photos do not overlap enough, or were all taken from the same place: "

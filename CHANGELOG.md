@@ -2,6 +2,76 @@
 
 Each release's section here is the top of its release page on GitHub.
 
+## 0.5.11
+
+This version is for Windows. The Mac app stays at 0.5.2 for now.
+
+**New, off by default**
+- **Faint splats** in Studio's advanced training settings chooses how splats that are not needed fade and get removed. Automatic keeps the presets' opacity resets. Opacity regularizer drops the resets for a gentle pull on every splat's opacity plus a test that removes splats that never show in any photo; One reset, then the regularizer, does both. On a drone survey the regularizer gave a sharper model, 0.65 dB higher, with a fifth less floater area below the ground and a third less in oversized splats. On a walking video it lost 0.15 dB, so it is not the default yet (#110).
+- The choice is kept in the project. A project or queued step from before keeps the resets.
+- On the command line, `--opacity-control`, `--opacity-reg` and `--dead-weight` are now stored settings. A value given on the command line is kept with `--scene-size large`, also when it equals the standard one.
+- `--split-rule long-axis` splits a splat along its longest axis. `--densify-growth recycle` or `budget`, with `--densify-mode simple`, moves splats that never show onto splits of busy ones instead of removing them. Both stay off: neither was better on every benchmark scene (#69).
+- `--mean-noise` gives faint splats small random steps, so a splat in a poor place can find a better one. It made no difference on the benchmark scenes (#72).
+
+## 0.5.10
+
+This version is for Windows. The Mac app stays at 0.5.2 for now.
+
+**Better**
+- Photos without GPS start sturdier. When two parts of a survey are aligned apart and then joined, the joined poses must now fit the photo pairs across the seam about as well as the pairs inside each part; a part joined on a few pairs that agree by chance stays apart, and its photos are placed one by one against the rest. A phone video places 99 of its 127 photos instead of 98 (#86).
+- Where a camera records no focal length and the photo pairs do not agree on one by themselves, it is now found from all the camera's pairs fitted at once, and kept when random halves of the photos agree on it. Before, the start fell back to 1.2 image widths (#86).
+
+**New, off by default**
+- **Pair poses without GPS** in Studio's advanced alignment settings: From the rays (graphics card) finds the pose of every pair of photos on the graphics card. It is faster and as close on most sets, but on video frames of flat ground more pairs come out wrong, so five points on the processor stay the default (#86).
+
+## 0.5.9
+
+This version is for Windows. The Mac app stays at 0.5.2 for now.
+
+**Better**
+- Photos are taken from a video about twice as fast, and up to six times on a long 1080p video: only the photos kept are written, frames are judged on their brightness alone, and a video larger than 1080p is decoded by the graphics card where it can. Frana's 5-minute walk takes 11 s instead of 62 s. The photos are the same as before, byte for byte, with a fixed rate or a part of the video (#91, #92).
+- The import uses less memory: 1.2 GB instead of 2.3 GB on a 4K video.
+
+**New, off by default**
+- **Leave out blurred photos** in Studio, or `--video-blur PX`, leaves out a photo smeared by a fast turn or a bump and keeps the sharp one nearest to it. It is off because on a hand-held walk the blurred photos of a turn may be the ones that tie it to the rest (#87).
+- **Leave out repeated photos** in Studio, or `--video-repeat BITS`, gives one photo where the camera stands still, for a tripod or a drone that hovers. It is off because on a slow walk it left out photos that held the model together (#89).
+
+## 0.5.8
+
+This version is for Windows. The Mac app stays at 0.5.2 for now.
+
+**Fixed**
+- Training gives the same model at any scale of the scene. Lengths that were fixed in world units, such as the near plane, the smallest depth of the anti-aliasing filter and the closest-neighbour floor of new splats, now follow the scene's size, and the anti-aliasing filter no longer loses very small splats to rounding. A model without GPS trains as it did; a very small or very large scene no longer loses splats or quality (#105).
+
+**New, off by default**
+
+These controls against floaters are on the command line of the training. The benchmarks did not show them better on every scene, so they stay off until they do:
+- `--sh-smoothness` and `--colour-range` keep the colours of splats seen from few views within range (#74).
+- `--max-view-size` and `--view-size-penalty` limit how large a splat may look in a photo (#71).
+- `--dead-weight` removes splats that never contribute enough to any photo (#68).
+- `--opacity-control reg|both` and `--opacity-reg` replace the periodic opacity resets with a regularizer on the mean opacity (#70). `--opacity-reg` now weighs the mean opacity, so a value that was given before is about the number of splats times stronger than it was.
+
+## 0.5.7
+
+This version is for Windows. The Mac app stays at 0.5.2 for now.
+
+**Fixed**
+- The alignment no longer stops with "index ... is out of bounds" when some photos give no features, such as the dark or blurred frames of a video without GPS. Those photos are now left out, and the others align as before. A project that failed this way aligns again without clearing anything (#111).
+- When an alignment stops on an error, the log now shows where it stopped, so a report tells us what went wrong.
+
+## 0.5.6
+
+This version is for Windows. The Mac app stays at 0.5.2 for now.
+
+**New**
+- **Pairs of photos without GPS** is a new advanced setting of the alignment step. **By what they show** (the default) compares a sample of each photo's features with every other photo's and matches each photo with the 24 that share the most. **Look-alike** pairs them as before, and stays for one release (#79).
+
+**Better**
+- Photos without GPS are matched with the photos that really overlap them, so there are 35–76 % fewer pairs to match. The sets we test align as well as before or better, and most of them faster: Charlie without GPS in 9.2 s instead of 11.9 s on an RTX 4090 (#79).
+- Frames of a video without GPS are matched along the video, and where the video comes back to a place it saw before. This works when the frames' names keep their order (#80).
+- Photos the first placement leaves out are now placed from the points they see, when enough of them agree. A phone video now places 98 of its 127 frames instead of 88, and all 648 frames of Frana are placed instead of 640. These two take a little longer, 25 s instead of 21 s and 192 s instead of 179 s, because there are more photos to adjust (#85).
+- A pair of photos whose turn does not fit with the pairs around it no longer bends the placement of the others. Pairs of photos taken from the same spot are used only for how the camera turned (#86).
+
 ## 0.5.5
 
 This version is for Windows. The Mac app stays at 0.5.2 for now.

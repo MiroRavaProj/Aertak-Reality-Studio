@@ -1,6 +1,10 @@
 # Copyright (c) 2026 Electronic Arts Inc. All rights reserved.
 
-"""The Large scene presets train with the opacity regularizer and the dead-splat test instead of resets (#110)."""
+"""The opacity method as a setting, and the Large scene presets' opacity values (#110).
+
+The Large scene presets keep the resets for now (LARGE_SCENE_OPACITY_DEFAULT off: worse on Frana); the tests
+below, but the one on what ships, check the sizing with the regularizer on, so it is ready when a benchmark
+turns it on."""
 from __future__ import annotations
 
 from types import SimpleNamespace
@@ -29,6 +33,24 @@ RESETS = {"opacity_control": "reset", "opacity_reg": 0.0, "dead_weight": 0.0}
 LARGE_DEFAULTS = {"opacity_control": "reg", "opacity_reg": 0.01, "dead_weight": 0.02}
 TILE = SceneScale(images=274, points=600_000)
 PRESETS = ("ultrafast", "balanced", "quality", "quality+")
+
+
+@pytest.fixture(autouse=True)
+def _large_opacity_on(request, monkeypatch) -> None:
+    if "shipped" not in request.node.name:
+        import engine.frontend.settings as settings
+        monkeypatch.setattr(settings, "LARGE_SCENE_OPACITY_DEFAULT", True)
+
+
+def test_the_shipped_large_presets_keep_the_resets() -> None:
+    import engine.frontend.settings as settings
+    assert settings.LARGE_SCENE_OPACITY_DEFAULT is False
+    for preset in PRESETS:
+        assert _opacity(_cli("--preset", preset, "--scene-size", "large")) == RESETS
+    assert _opacity(scale_for_scene(dict(RESETS), TILE, "balanced")) == RESETS
+    assert _opacity(_studio({"quality": "balanced", "opacity_control": "auto"})) == RESETS
+    # The train step's choices still give the regularizer.
+    assert _opacity(_studio({"quality": "balanced", "opacity_control": "reg"})) == LARGE_DEFAULTS
 
 
 def _opacity(values) -> dict:

@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "aertak-reality-studio"
-version = "0.5.5"
+version = "0.5.11"
 description = "Aertak Reality Studio: drone photos to aligned cameras, Gaussian splat models, orthophotos and surface models, on any Vulkan or D3D12 GPU"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -26,6 +26,9 @@ dependencies = [
     # build on purpose: we only use imread/cvtColor/resize, so the GUI variant
     # would add Qt/libGL for nothing (and break on headless Linux).
     "opencv-python-headless",
+    # Reading videos (engine.survey.frames): each frame's brightness as decoded, its colour only for the photos kept,
+    # and the graphics card's video decoder. A file it cannot open is read with OpenCV.
+    "av",
     # Still used for writing PNGs (ground truths, previews).
     "pillow",
     "plyfile",

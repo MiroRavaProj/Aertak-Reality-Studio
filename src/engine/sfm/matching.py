@@ -234,7 +234,10 @@ class Matcher:
         n, m = counts[pairs[:, 0]], counts[pairs[:, 1]]
         best_offset = np.concatenate([[0], np.cumsum(n + m)])
         b["best"].ensure(int(best_offset[-1]))
-        b["pairs"].write(np.stack([best_offset[:-1], n, best_offset[:-1] + n, m], 1).astype(np.uint32))
+        # A photo without features has nothing to match, and its pair's nearest is not run: the
+        # cross-check must then read no rows, or it reads what an earlier pair left there (#111).
+        checked = np.where((n > 0) & (m > 0), n, 0)
+        b["pairs"].write(np.stack([best_offset[:-1], checked, best_offset[:-1] + n, m], 1).astype(np.uint32))
         b["counts"].ensure(P)
         b["place"].ensure(P)
         b["matches"].ensure(1)

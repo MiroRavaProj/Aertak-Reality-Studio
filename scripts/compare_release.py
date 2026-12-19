@@ -3,6 +3,7 @@
     python scripts/compare_release.py prepare [--data DIR]
     python scripts/compare_release.py run --before REF_OR_FOLDER --after REF_OR_FOLDER --out DIR [options]
     python scripts/compare_release.py report DIR
+    python scripts/compare_release.py seed DIR... [--as REF]
 
 ``prepare`` copies the benchmark datasets under DIR (default D:\\Aertak Research\\bench\\data) and never writes into
 their sources: Charlie (photos and its ready training scene), Papi (photos) and Paestum (unzipped).
@@ -17,10 +18,18 @@ else with this Python.
 Before each run it waits until no other process uses the graphics card; a run that had to share it is marked
 shared. It records the alignment's wall time and registered photos, the training's wall time, splats, held-out
 PSNR and SSIM, and the peak dedicated video memory of its own processes (Windows' GPU Process Memory counter).
-It runs the after side's first seed once more to check that the results repeat (times aside): the same numbers
-and the same trained model, byte for byte, by the SHA-256 of its .ply. It writes
-``results.md`` with before, after, the difference and PASS or FAIL by the campaign's limits. Finished runs are
-kept: run again with the same --out to resume. ``report`` writes results.md again from runs.json.
+With --repeat it runs the after side's first seed once more to check that the results repeat (times aside):
+the same numbers and the same trained model, by the SHA-256 of its .ply (#107). It writes ``results.md`` with
+before, after, the difference and PASS or FAIL by the campaign's limits. Finished runs are kept: run again with
+the same --out to resume. ``report`` writes results.md again from runs.json.
+
+The before side is usually a release that was already measured, so its runs are kept in a cache
+(D:\\Aertak Research\\bench\\cache\\<commit>\\<dataset>-seed<n>.json) and reused: only the after side trains. A
+cached run is reused when everything that decides its numbers is the same: the commit, the API, the graphics
+card and its driver, the benchmark's settings and the dataset's photos (``cache_key``). A run that shared the
+graphics card is never cached. To see that the card still runs at the cached speed, the first cached run is run
+again; if its alignment or training time is more than 3% away from the cache, the whole before side runs again
+and refreshes the cache. --fresh-before always runs it again. ``seed`` fills the cache from finished benchmarks.
 """
 from __future__ import annotations
 
@@ -58,6 +67,19 @@ LIMITS = {"psnr_db": 0.05, "ssim": 0.002, "time_fraction": 0.03, "vram_fraction"
 BUSY_PERCENT = 5.0
 QUIET_SECONDS = 15
 
+# The cache of measured runs. CACHE_VERSION changes whenever what a run measures, or how, changes.
+CACHE = BENCH / "cache"
+CACHE_VERSION = 1
+# A cached before side is reused only while the card's speed is within this of the cache's.
+DRIFT_FRACTION = 0.03
+# The alignment (scripts/baseline.py align) and the training's arguments besides scene, API and seed.
+ALIGN_ARGS = ("align",)
+TRAIN_ARGS = ("--preset", "balanced", "--downsample", "1", "--eval", "1", "--eval-holdout-stride", "8",
+              "--stbn-source", "white", "--no-viewer", "--run-report", "--save-ply")
+# The fields of a record that results.md and the verdict use: a cached record must hold them all.
+RECORD_FIELDS = ("align_wall_s", "registered", "photos", "train_wall_s", "splats", "psnr", "ssim",
+                 "peak_vram_bytes", "model_sha256")
+
 
 # ---------------------------------------------------------------- data
 
@@ -88,36 +110,62 @@ def prepare(data: Path, frana: bool = False) -> dict[str, Path]:
     return folders
 
 
-def _prepare_frana(folder: Path) -> Path:
-    """Frana's photos, taken from the video once by this checkout's import with the Studio's defaults.
-
-    Both sides then align and train the same photos. A release that changes the import compares the
-    imports by itself.
-    """
-    photos = folder / "photos"
-    if _photos(photos):
-        return folder
+def _prepare_frana(folder: Path, c: Checkout | None = None) -> Path:
+    """Frana's photos, taken from the video once by a checkout's import with its Studio's defaults: ``c``'s, kept
+    apart for each side and commit (``frana/<side>-<commit>``), so a release that changes the import is measured with
+    it; without ``c``, this checkout's, in ``frana`` itself."""
     video = folder / SOURCES["frana"].name
     if not video.is_file() or video.stat().st_size != SOURCES["frana"].stat().st_size:
         folder.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(SOURCES["frana"], video)
-    work = folder / "import"
-    shutil.rmtree(work, ignore_errors=True)
     repo = Path(__file__).resolve().parents[1]
-    env = dict(os.environ, PYTHONPATH=str(repo / "src"), AERTAK_HOME=str(work / "home"),
+    here = folder / f"{c.side}-{c.commit[:12]}" if c else folder
+    photos = here / "photos"
+    if _photos(photos):
+        return here
+    python, src = (c.python, c.folder / "src") if c else (Path(sys.executable), repo / "src")
+    work = here / "import"
+    shutil.rmtree(work, ignore_errors=True)
+    env = dict(os.environ, PYTHONPATH=str(src), AERTAK_HOME=str(work / "home"),
                AERTAK_FEEDBACK_URL="http://127.0.0.1:9/none")
+    flags = studio_video_flags(python, env)
+    began = time.perf_counter()
     try:
-        for command in (["new", "frana", "--in", str(work)], ["add", "frana", str(video)]):
-            subprocess.run([sys.executable, "-m", "aertak.cli", *command], env=env, check=True)
+        for command in (["new", "frana", "--in", str(work)], ["add", "frana", str(video), *flags]):
+            subprocess.run([str(python), "-m", "aertak.cli", *command], env=env, check=True)
     finally:
         # The commands started a background service for this home: stop it, or it keeps the folder open.
-        subprocess.run([sys.executable, "-m", "aertak.cli", "server", "stop"], env=env, check=False)
+        subprocess.run([str(python), "-m", "aertak.cli", "server", "stop"], env=env, check=False)
+    took = time.perf_counter() - began
     taken = [p for p in (work / "frana" / "photos").rglob("*") if p.suffix.lower() in PHOTO_SUFFIXES]
     photos.mkdir(parents=True, exist_ok=True)
     for p in sorted(taken):
         shutil.move(p, photos / p.name)
     shutil.rmtree(work, ignore_errors=True)
-    return folder
+    (here / "import.json").write_text(json.dumps({"flags": flags, "photos": len(taken), "seconds": round(took, 1)},
+                                                 indent=2), encoding="utf-8")
+    print(f"[frana] {c.side if c else 'this checkout'}: {len(taken)} photos from the video in {took:.1f} s "
+          f"({' '.join(flags) or 'the command line defaults'})", flush=True)
+    return here
+
+
+# What Studio's import dialog asks for by default, as ``aertak add`` flags: its settings by name.
+STUDIO_FLAGS = {"video_rate": "--video-rate", "video_every": "--video-every", "video_blur": "--video-blur",
+                "video_repeat": "--video-repeat"}
+_STUDIO_DEFAULTS = ("import json\nfrom aertak.studio.ui import StudioPanels as S\n"
+                    "print(json.dumps(S._video_settings(S._video_choices())))")
+
+
+def studio_video_flags(python: Path, env: dict) -> list[str]:
+    """The flags that make ``aertak add`` import a video as that checkout's Studio does by default; none (the command
+    line's defaults) when its Studio cannot say."""
+    try:
+        done = subprocess.run([str(python), "-c", _STUDIO_DEFAULTS], env=env, capture_output=True, text=True,
+                              timeout=120)
+        settings = json.loads(done.stdout.strip().splitlines()[-1]) if done.returncode == 0 else {}
+    except (OSError, subprocess.TimeoutExpired, ValueError, IndexError):
+        settings = {}
+    return [x for key, flag in STUDIO_FLAGS.items() if key in settings for x in (flag, f"{settings[key]:g}")]
 
 
 def _photos(folder: Path) -> list[Path]:
@@ -466,7 +514,7 @@ def one_run(c: Checkout, dataset: str, folder: Path, seed: int, where: Path, api
     align = where / "align"
     progress = progress or Progress()
     progress.say("aligning")
-    code, wall, watch = run_logged([str(c.python), str(c.folder / "scripts" / "baseline.py"), "align",
+    code, wall, watch = run_logged([str(c.python), str(c.folder / "scripts" / "baseline.py"), *ALIGN_ARGS,
                                     str(folder / "photos"), str(align), "--api", api],
                                    where, env, where / "align.log", counters)
     if code:
@@ -487,9 +535,7 @@ def one_run(c: Checkout, dataset: str, folder: Path, seed: int, where: Path, api
     train.mkdir()
     env["AERTAK_RUN_DIR"] = str(train / "runs")
     command = [str(c.python), "-m", "engine.frontend.app", "--scene", str(scene), "--backend", api,
-               "--preset", "balanced", "--downsample", "1", "--eval", "1", "--eval-holdout-stride", "8",
-               "--seed", str(seed), "--stbn-source", "white", "--stbn-seed", str(seed), "--no-viewer",
-               "--run-report", "--save-ply"]
+               *TRAIN_ARGS, "--seed", str(seed), "--stbn-seed", str(seed)]
     progress.say("training")
     code, wall, watch = run_logged(command, train, env, where / "train.log", counters, progress)
     text = (where / "train.log").read_text(encoding="utf-8")
@@ -519,6 +565,83 @@ def _model_digest(ply: Path) -> str:
             digest.update(block)
     ply.unlink()
     return digest.hexdigest()
+
+
+# ---------------------------------------------------------------- the cache of measured runs
+
+def gpu_identity() -> dict:
+    """The graphics card's name and driver; empty when they cannot be read (then nothing is cached)."""
+    try:
+        done = subprocess.run(["nvidia-smi", "--query-gpu=name,driver_version", "--format=csv,noheader"],
+                              capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        return {}
+    lines = [line for line in done.stdout.splitlines() if line.strip()] if done.returncode == 0 else []
+    if len(lines) != 1:
+        return {}                     # none, or several cards: which one ran is not known
+    name, _, driver = lines[0].rpartition(",")
+    return {"name": name.strip(), "driver": driver.strip()}
+
+
+def dataset_fingerprint(folder: Path) -> str:
+    """The photos' names and sizes, hashed: a dataset copied again, or Frana imported again, is the same only
+    when its photos are."""
+    digest = hashlib.sha256()
+    for p in _photos(folder / "photos"):
+        digest.update(f"{p.name}\0{p.stat().st_size}\n".encode())
+    return digest.hexdigest()
+
+
+def cache_key(commit: str, dataset: str, seed: int, api: str, gpu: dict, fingerprint: str) -> dict:
+    """What decides a run's numbers. A cached run is reused only when its key is equal to this."""
+    return {"cache_version": CACHE_VERSION, "commit": commit, "dataset": dataset, "seed": int(seed), "api": api,
+            "gpu": dict(gpu), "align_args": list(ALIGN_ARGS), "train_args": list(TRAIN_ARGS),
+            "photos": fingerprint}
+
+
+def cache_path(key: dict, root: Path | None = None) -> Path:
+    return (root or CACHE) / key["commit"] / f"{key['dataset']}-seed{key['seed']}.json"
+
+
+def cacheable(record: dict, key: dict | None) -> bool:
+    return (key is not None and bool(key["gpu"]) and not record.get("shared") and not record.get("repeat")
+            and all(record.get(k) not in (None, "") for k in RECORD_FIELDS))
+
+
+def cache_store(record: dict, key: dict | None, root: Path | None = None, measured: str = "") -> bool:
+    """Keep a run that did not share the card; False when it cannot be kept."""
+    if not cacheable(record, key):
+        return False
+    kept = {k: v for k, v in record.items() if k not in ("cached", "repeat")}
+    path = cache_path(key, root)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    entry = {"key": key, "measured": measured or time.strftime("%Y-%m-%d"), "record": kept}
+    path.write_text(json.dumps(entry, indent=2), encoding="utf-8")
+    return True
+
+
+def cache_load(key: dict | None, root: Path | None = None) -> dict | None:
+    """The cached record for ``key``, marked with the date it was measured; None when there is none to reuse."""
+    if key is None or not key["gpu"]:
+        return None
+    path = cache_path(key, root)
+    try:
+        entry = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    record = entry.get("record", {})
+    if entry.get("key") != key or not cacheable(record, key):
+        return None
+    return dict(record, cached=entry.get("measured", ""))
+
+
+def drift(fresh: dict, cached: dict) -> list[str]:
+    """How far a fresh run's times are from the cached run's, when more than DRIFT_FRACTION (empty: no drift)."""
+    found = []
+    for k, name in (("align_wall_s", "alignment"), ("train_wall_s", "training")):
+        if float(cached[k]) and abs(float(fresh[k]) / float(cached[k]) - 1) > DRIFT_FRACTION:
+            found.append(f"{name} {float(fresh[k]):.1f} s against {float(cached[k]):.1f} s cached")
+    return found
 
 
 # ---------------------------------------------------------------- results
@@ -609,6 +732,7 @@ def write_results(out: Path, records: list[dict], sides: dict[str, str], version
              f"API: {', '.join(sorted({r['api'] for r in records}))}. Times are wall times; the alignment's "
              "includes starting Python. Peak VRAM is the dedicated video memory of our own processes "
              "(Windows' GPU Process Memory counter).", ""]
+    lines += [*sides.get("notes", []), ""] if sides.get("notes") else []
     datasets = [d for d in DATASETS + EXTRA_DATASETS if any(r["dataset"] == d for r in main)]
     failures: dict[str, list[str]] = {}
     for dataset in datasets:
@@ -625,7 +749,8 @@ def write_results(out: Path, records: list[dict], sides: dict[str, str], version
         for side in ("before", "after"):
             for r in rows[side]:
                 cells = [_show(k, f, r.get(k)) for k, _, f, _ in METRICS]
-                lines.append(f"| {side} {r['seed']} | " + " | ".join(cells) + f" | {'yes' if r['shared'] else ''} |")
+                name = f"{side} {r['seed']}" + (f" (cached, {r['cached']})" if r.get("cached") else "")
+                lines.append(f"| {name} | " + " | ".join(cells) + f" | {'yes' if r['shared'] else ''} |")
         if rows["before"] and rows["after"]:
             for name, picked in (("before", rows["before"]), ("after", rows["after"])):
                 cells = [_show(k, f, mean(picked, k)) for k, _, f, _ in METRICS]
@@ -636,10 +761,11 @@ def write_results(out: Path, records: list[dict], sides: dict[str, str], version
             lines += ["", "PASS" if not failures[dataset] else "FAIL: " + ", ".join(failures[dataset])]
         lines.append("")
     shared = [r for r in records if r["shared"]]
-    lines += ["## Repeatability", "",
-              "The same side and seed run again; everything but the times should be identical.", ""]
-    lines += repeats(records) or ["(no repeated runs)"]
-    lines.append("")
+    found = repeats(records)
+    if found:
+        lines += ["## Repeatability", "",
+                  "The same side and seed run again; everything but the times should be identical.", "",
+                  *found, ""]
     complete = bool(datasets) and all(d in failures for d in datasets)
     overall = ("PASS" if complete and not any(failures.values()) else
                "FAIL" if any(failures.values()) else "INCOMPLETE")
@@ -660,7 +786,7 @@ def write_results(out: Path, records: list[dict], sides: dict[str, str], version
 def run(a: argparse.Namespace) -> None:
     out = a.out
     out.mkdir(parents=True, exist_ok=True)
-    data = prepare(a.data, frana=a.frana)
+    data = prepare(a.data)
     sides = {"before": checkout("before", a.before, out, a.before_python),
              "after": checkout("after", a.after, out, a.after_python)}
     for c in sides.values():
@@ -669,22 +795,80 @@ def run(a: argparse.Namespace) -> None:
     if not counters.ok:
         print("[gpu] WARNING: the GPU counters cannot be read: no VRAM figures, no waiting for a free card",
               flush=True)
-    meta = {"before": sides["before"].label, "after": sides["after"].label, "version": a.version}
-    (out / "sides.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
+    meta = {"before": sides["before"].label, "after": sides["after"].label, "version": a.version, "notes": []}
     plan = [(seed, dataset, side, False) for seed in a.seeds for dataset in a.datasets for side in ("before", "after")]
     if a.frana:
         plan += [(a.seeds[0], "frana", side, False) for side in ("before", "after")]
+        frana = {side: _prepare_frana(a.data / "frana", c) for side, c in sides.items()}
     if a.repeat:
         plan += [(a.seeds[0], dataset, "after", True) for dataset in a.datasets]
+
+    def photos(side: str, dataset: str) -> Path:
+        """Frana's photos are each side's own import; the other datasets are the same for both."""
+        return frana[side] if dataset == "frana" else data[dataset]
+
+    # The before side from the cache, when it was measured here with the same settings. A folder with
+    # uncommitted changes is not its commit, so it is neither read from the cache nor kept in it.
+    before = sides["before"]
+    gpu = gpu_identity()
+    keys: dict[tuple, dict | None] = {}
+    if gpu and "uncommitted" not in before.label:
+        for seed, dataset, side, again in plan:
+            if side == "before":
+                keys[(seed, dataset)] = cache_key(before.commit, dataset, seed, a.api, gpu,
+                                                  dataset_fingerprint(photos("before", dataset)))
+    hits = {} if a.fresh_before else {k: r for k, key in keys.items() if (r := cache_load(key)) is not None}
+    if a.fresh_before:
+        meta["notes"].append("The before side was run again (--fresh-before), and the cache refreshed.")
+    probe = next(((seed, dataset) for seed, dataset, side, _ in plan if side == "before" and (seed, dataset) in hits),
+                 None)
+
     records = []
-    for number, (seed, dataset, side, again) in enumerate(plan, start=1):
-        c = sides[side]
+    checked_ok: set[tuple] = set()    # the speed check, when it passed: the cache keeps its own reference
+    measured: dict[tuple, dict] = {}  # the speed check's record, taken again in its place in the plan
+
+    def measure(number: int, seed: int, dataset: str, side: str, again: bool) -> dict:
         where = out / dataset / f"{side}-seed{seed}{'-again' if again else ''}"
         label = f"[run {number}/{len(plan)}] {dataset} seed {seed} {side}{' again' if again else ''}"
         print(label, flush=True)
-        record = one_run(c, dataset, data[dataset], seed, where, a.api, counters, a.wait_minutes * 60,
+        record = one_run(sides[side], dataset, photos(side, dataset), seed, where, a.api, counters, a.wait_minutes * 60,
                          Progress(label))
         record["repeat"] = again
+        if side == "before" and not again and (seed, dataset) not in hits and (seed, dataset) not in checked_ok:
+            cache_store(record, keys.get((seed, dataset)))
+        return record
+
+    if probe is not None:
+        # The card's speed against the cache's, on one before run.
+        cached = hits.pop(probe)
+        print(f"[cache] {len(hits) + 1} before runs are cached; checking the card's speed on {probe[1]} "
+              f"seed {probe[0]}", flush=True)
+        checked_ok.add(probe)
+        checked = measure(0, probe[0], probe[1], "before", False)
+        measured[probe] = checked
+        moved = drift(checked, cached) if not checked["shared"] else ["the check shared the graphics card"]
+        if moved:
+            print(f"[cache] not reused: {'; '.join(moved)}. The before side runs again.", flush=True)
+            meta["notes"].append(f"The cached before side was not reused ({'; '.join(moved)}): it was run again, "
+                                 "and the cache refreshed.")
+            hits.clear()
+            checked_ok.clear()
+            cache_store(checked, keys.get(probe))
+        else:
+            meta["notes"].append(
+                f"Before runs marked cached were measured on that date with the same commit, graphics card, driver "
+                f"and settings; {probe[1]} seed {probe[0]} was run again and its times are within "
+                f"{100 * DRIFT_FRACTION:.0f}% of the cache's.")
+    (out / "sides.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
+
+    for number, (seed, dataset, side, again) in enumerate(plan, start=1):
+        if side == "before" and not again and (seed, dataset) in hits:
+            record = dict(hits[(seed, dataset)], side="before", label=before.label, repeat=False)
+            print(f"[run {number}/{len(plan)}] {dataset} seed {seed} before: cached, {record['cached']}", flush=True)
+        elif side == "before" and not again and (seed, dataset) in measured:
+            record = measured[(seed, dataset)]
+        else:
+            record = measure(number, seed, dataset, side, again)
         records.append(record)
         (out / "runs.json").write_text(json.dumps(records, indent=2), encoding="utf-8")
         print(f"    {record['registered']}/{record['photos']} aligned in {record['align_wall_s']:.1f} s, "
@@ -692,6 +876,59 @@ def run(a: argparse.Namespace) -> None:
               f"SSIM {record['ssim']:.4f}, peak {record['peak_vram_bytes'] / 2**20:,.0f} MB"
               f"{', SHARED' if record['shared'] else ''}", flush=True)
     print(write_results(out, records, meta, a.version))
+
+
+VERSION_ONLY = {"CHANGELOG.md", "pyproject.toml", "src/aertak/__init__.py"}
+
+
+def same_code(commit: str, other: str, repo: Path) -> bool:
+    """Whether two commits differ only by a release's version and changelog (a release commit on top of the
+    commit that was measured)."""
+    if commit == other:
+        return True
+    names = set(_git(repo, "diff", "--name-only", commit, other).splitlines())
+    if not names or not names <= VERSION_ONLY:
+        return False
+    changed = [line for line in _git(repo, "diff", "-U0", commit, other, "--", "pyproject.toml",
+                                     "src/aertak/__init__.py").splitlines()
+               if line[:1] in "+-" and not line.startswith(("+++", "---"))]
+    return all(re.match(r'^[+-](version|__version__) = "[0-9.]+"$', line) for line in changed)
+
+
+def seed(folders: list[Path], data: Path, as_ref: str = "", root: Path | None = None) -> int:
+    """Fill the cache from finished benchmarks: their runs that did not share the card and hold every field.
+
+    The runs must have been measured on this card and driver (the records do not say which), with this
+    script's settings. ``as_ref``: keep them as that commit's, when it differs from theirs only by a release's
+    version and changelog."""
+    repo = Path(__file__).resolve().parents[1]
+    gpu = gpu_identity()
+    if not gpu:
+        raise SystemExit("the graphics card cannot be read: nothing to key the cache with")
+    target = _git(repo, "rev-parse", f"{as_ref}^{{commit}}") if as_ref else ""
+    if as_ref and not target:
+        raise SystemExit(f"{as_ref} is not a git ref of {repo}")
+    folders_by_name = {"charlie": data / "charlie-88-v1", "papi": data / "papi-45", "paestum": data / "paestum-116-v1",
+                       "frana": data / "frana"}
+    kept = 0
+    for folder in folders:
+        for record in json.loads((folder / "runs.json").read_text(encoding="utf-8")):
+            commit = record.get("commit", "")
+            if target and not same_code(commit, target, repo):
+                continue
+            where = folder / record["dataset"] / f"{record['side']}-seed{record['seed']}"
+            measured = time.strftime("%Y-%m-%d", time.localtime((where / "run.json").stat().st_mtime)) \
+                if (where / "run.json").is_file() else ""
+            folder_of = folders_by_name[record["dataset"]]
+            if record["dataset"] == "frana" and _photos(own := folder_of / f"{record['side']}-{commit[:12]}" / "photos"):
+                folder_of = own.parent  # that side's own import of the video
+            key = cache_key(target or commit, record["dataset"], record["seed"], record["api"], gpu,
+                            dataset_fingerprint(folder_of))
+            if cache_load(key, root) is None and cache_store(record, key, root, measured):
+                kept += 1
+                print(f"[cache] {key['commit'][:9]} {record['dataset']} seed {record['seed']} from {folder}",
+                      flush=True)
+    return kept
 
 
 def report(out: Path) -> None:
@@ -711,20 +948,29 @@ def main() -> None:
     c.add_argument("--after", required=True, help="folder of an Aertak checkout, or a git ref")
     c.add_argument("--out", type=Path, required=True, help=r"e.g. D:\Aertak Research\bench\runs\0.5.3")
     c.add_argument("--data", type=Path, default=BENCH / "data")
-    c.add_argument("--datasets", type=lambda s: s.split(","), default=list(DATASETS))
+    c.add_argument("--datasets", type=lambda s: [d for d in s.split(",") if d], default=list(DATASETS),
+                   help="comma-separated; empty (\"\") with --frana for Frana alone")
     c.add_argument("--seeds", type=lambda s: [int(x) for x in s.split(",")], default=[0, 1])
     c.add_argument("--api", default="vulkan", choices=("vulkan", "d3d12", "metal"))
     c.add_argument("--before-python", default="", help="default: the checkout's runtime, else this Python")
     c.add_argument("--after-python", default="")
     c.add_argument("--wait-minutes", type=float, default=30.0,
                    help="longest wait for a free graphics card before a run; then it runs, marked shared")
-    c.add_argument("--no-repeat", dest="repeat", action="store_false",
-                   help="skip running the after side's first seed again (the repeatability check)")
+    c.add_argument("--repeat", dest="repeat", action="store_true", default=False,
+                   help="also run the after side's first seed again, to check that the results repeat (#107)")
+    c.add_argument("--no-repeat", dest="repeat", action="store_false", help=argparse.SUPPRESS)
+    c.add_argument("--fresh-before", action="store_true",
+                   help="run the before side even when it is cached, and refresh the cache")
     c.add_argument("--frana", action="store_true",
                    help="also Frana (a video, about 6M splats), seed 0 only: for the releases the plan names")
     c.add_argument("--version", default="", help="for the title of results.md")
     c = sub.add_parser("report")
     c.add_argument("out", type=Path)
+    c = sub.add_parser("seed", help="fill the cache from finished benchmarks measured on this card")
+    c.add_argument("folders", type=Path, nargs="+", help="output folders of finished runs")
+    c.add_argument("--as", dest="as_ref", default="",
+                   help="keep the runs as this ref's, if it differs from theirs only by the version and changelog")
+    c.add_argument("--data", type=Path, default=BENCH / "data")
     a = parser.parse_args()
     if a.do == "prepare":
         prepare(a.data, frana=a.frana)
@@ -733,6 +979,8 @@ def main() -> None:
         if unknown:
             raise SystemExit(f"unknown datasets: {', '.join(sorted(unknown))}")
         run(a)
+    elif a.do == "seed":
+        print(f"[cache] {seed(a.folders, a.data, a.as_ref)} runs kept")
     else:
         report(a.out)
 
