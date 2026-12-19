@@ -2,6 +2,17 @@
 
 Each release's section here is the top of its release page on GitHub.
 
+## 0.5.10
+
+This version is for Windows. The Mac app stays at 0.5.2 for now.
+
+**Better**
+- Photos without GPS start sturdier. When two parts of a survey are aligned apart and then joined, the joined poses must now fit the photo pairs across the seam about as well as the pairs inside each part; a part joined on a few pairs that agree by chance stays apart, and its photos are placed one by one against the rest. A phone video places 99 of its 127 photos instead of 98 (#86).
+- Where a camera records no focal length and the photo pairs do not agree on one by themselves, it is now found from all the camera's pairs fitted at once, and kept when random halves of the photos agree on it. Before, the start fell back to 1.2 image widths (#86).
+
+**New, off by default**
+- **Pair poses without GPS** in Studio's advanced alignment settings: From the rays (graphics card) finds the pose of every pair of photos on the graphics card. It is faster and as close on most sets, but on video frames of flat ground more pairs come out wrong, so five points on the processor stay the default (#86).
+
 ## 0.5.9
 
 This version is for Windows. The Mac app stays at 0.5.2 for now.

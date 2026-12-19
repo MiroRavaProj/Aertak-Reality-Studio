@@ -269,3 +269,65 @@ def test_level_sets_extent():
     rotations = np.tile(np.diag([1.0, -1.0, -1.0]), (11, 1, 1))
     fit = A.level(centres, rotations, extent=100.0)
     assert fit.scale == pytest.approx(100.0 / (1.1 * 15.0))
+
+
+def _two_parts(seed=5, n=20):
+    """Cameras around a scene, the second half placed in a frame of its own: (centres, R, main, part,
+    local, seen, edges, (scale, turn, shift))."""
+    from engine.sfm import mapper
+    from engine.sfm import reference as ref
+    rng = np.random.default_rng(seed)
+    centres = np.c_[rng.uniform(-20, 20, (n, 2)), rng.uniform(25, 35, n)]
+    R = ref.so3_exp(np.c_[rng.normal(0, 0.1, (n, 2)), rng.uniform(-np.pi, np.pi, n)])
+    main, part = set(range(n // 2)), set(range(n // 2, n))
+    turn = ref.so3_exp(np.array([[0.2, -0.4, 1.1]]))[0]
+    scale, shift = 2.5, np.array([4.0, -3.0, 1.0])
+    local = {p: turn.T @ (centres[p] - shift) / scale for p in part}
+    seen = R.copy()
+    for p in part:
+        seen[p] = R[p] @ turn
+    edges = []
+    for i in range(n):
+        for j in range(i + 1, n):
+            t = R[j] @ (centres[i] - centres[j])
+            edges.append(mapper.Edge(i, j, R[j] @ R[i].T, t / np.linalg.norm(t), 100, np.zeros((0, 2), int)))
+    return centres, R, main, part, local, seen, edges, (scale, turn, shift)
+
+
+def test_a_join_fits_its_seam_as_well_as_its_parts_and_a_wrong_one_does_not():
+    from engine.sfm import mapper
+    from engine.sfm import reference as ref
+    centres, R, main, part, local, seen, edges, fit = _two_parts()
+    placed = {p: centres[p] for p in main}
+    across, inner, count = mapper.seam_shares(placed, local, seen, edges, fit)
+    assert (across, inner, count) == (1.0, 1.0, 100)
+    scale, turn, shift = fit
+    wrong = (scale, ref.so3_exp(np.array([[0.0, 0.0, 0.3]]))[0] @ turn, shift + [6.0, 0, 0])
+    across, inner, _ = mapper.seam_shares(placed, local, seen, edges, wrong)
+    assert inner == 1.0 and across < mapper.SEAM_SHARE
+
+
+def test_a_part_whose_seam_does_not_hold_is_left_apart(monkeypatch):
+    """#86: join only demands that some pairs across agree; once joined, the seam must fit about as
+    well as the parts, or the part shows the place twice. Its photos stay to be placed from points."""
+    from engine.sfm import mapper
+    from engine.sfm import reference as ref
+    centres, R, main, part, local, seen, edges, fit = _two_parts()
+    scale, turn, shift = fit
+    wrong = (scale, ref.so3_exp(np.array([[0.0, 0.0, 0.3]]))[0] @ turn, shift + [6.0, 0, 0])
+    monkeypatch.setattr(mapper, "pose_tracks", lambda *a: None)
+    monkeypatch.setattr(mapper, "seed_positions", lambda *a: None)
+    monkeypatch.setattr(mapper, "place_rest", lambda sv, group, core, at, *a: (core, at))
+    monkeypatch.setattr(mapper, "MIN_CORE", 2)
+    for answer, joined in ((fit, 20), (wrong, 10)):
+        cores = iter([(np.array(sorted(main)), centres[sorted(main)]),
+                      (np.array(sorted(part)), np.array([local[p] for p in sorted(part)]))])
+        monkeypatch.setattr(mapper, "consistent_positions", lambda *a, c=cores: next(c, None))
+        monkeypatch.setattr(mapper, "join", lambda *a, x=answer: x)
+        photos, _, _, said = mapper.place_all(None, np.arange(20), seen, edges, None)
+        assert len(photos) == joined
+    assert "1 part whose seam did not hold" in said
+    cores = iter([(np.array(sorted(main)), centres[sorted(main)]),
+                  (np.array(sorted(part)), np.array([local[p] for p in sorted(part)]))])
+    monkeypatch.setattr(mapper, "consistent_positions", lambda *a, c=cores: next(c, None))
+    assert len(mapper.place_all(None, np.arange(20), seen, edges, None, seam=False)[0]) == 20

@@ -58,7 +58,7 @@ def _distance(E, a, b):
 
 
 def _estimate(kp, pairs):
-    f = F.estimate(kp, pairs, np.ones(len(kp), bool), CENTRE, WIDTH)
+    f, _ = F.estimate(kp, pairs, np.ones(len(kp), bool), CENTRE, WIDTH)
     return None if f is None else f / WIDTH
 
 
@@ -105,3 +105,49 @@ def test_groups_the_matches_leave_apart_are_paired():
     big = [[f"a{k:04d}" for k in range(900)], [f"b{k:04d}" for k in range(100)]]
     assert 1000 < len(between(big, 5000)) <= 5000
     assert not between([names])
+
+
+def _fundamentals(f, n=40, wrong=0, seed=1, cameras=None):
+    """F (for centred points, in image widths) of ``n`` random pairs of cameras of focal lengths ``f``
+    (per camera; ``cameras`` (n, 2) says whose), ``wrong`` of them random."""
+    rng = np.random.default_rng(seed)
+    f = np.atleast_1d(np.asarray(f, float))
+    cameras = np.zeros((n, 2), int) if cameras is None else np.asarray(cameras)
+    out = []
+    for k, (a, b) in enumerate(cameras):
+        R = ref.so3_exp(rng.normal(0, 0.3, (1, 3)))[0]
+        t = rng.normal(size=3)
+        tx = np.array([[0, -t[2], t[1]], [t[2], 0, -t[0]], [-t[1], t[0], 0]])
+        Fk = np.diag([1 / f[b], 1 / f[b], 1.0]) @ tx @ R @ np.diag([1 / f[a], 1 / f[a], 1.0])
+        if k < wrong:
+            Fk = rng.normal(size=(3, 3))
+        out.append(Fk / np.linalg.norm(Fk))
+    return np.array(out), cameras
+
+
+@pytest.mark.parametrize("f", [0.45, 0.7, 1.5])
+def test_the_view_graph_fits_the_focal_length_all_pairs_share(f):
+    Fs, cameras = _fundamentals(f, wrong=6)
+    got, done, _ = F.calibrate(Fs, cameras, np.array([1.2]), np.array([True]))
+    assert done[0] and got[0] == pytest.approx(f, rel=1e-3)
+
+
+def test_the_view_graph_fits_two_cameras_through_the_pairs_between_them():
+    cameras = np.array([[0, 0]] * 20 + [[1, 1]] * 20 + [[0, 1]] * 20)
+    Fs, _ = _fundamentals([0.8, 1.6], n=60, cameras=cameras)
+    got, done, _ = F.calibrate(Fs, cameras, np.array([1.2, 1.2]), np.array([True, True]))
+    assert done.all() and np.allclose(got, [0.8, 1.6], rtol=1e-3)
+    got, done, _ = F.calibrate(Fs, cameras, np.array([0.8, 1.2]), np.array([False, True]))  # One known.
+    assert done.tolist() == [False, True] and np.allclose(got, [0.8, 1.6], rtol=1e-3)
+    got, done, _ = F.calibrate(Fs[:2], cameras[:2], np.array([1.2, 1.2]), np.array([True, True]))
+    assert not done.any() and np.allclose(got, 1.2)  # Too few pairs: left at the start.
+
+
+def test_where_the_vote_abstains_the_view_graph_tells_the_focal_length(monkeypatch):
+    """#86: one camera's pairs fitted at once, from several starts, kept when most random halves agree."""
+    kp, pairs = _around(0.73, wrong=0.25)
+    monkeypatch.setattr(F, "vote", lambda *a: None)
+    f, how = F.estimate(kp, pairs, np.ones(len(kp), bool), CENTRE, WIDTH)
+    assert how == "graph" and f / WIDTH == pytest.approx(0.73, rel=0.03)
+    f, how = F.estimate(kp, pairs, np.ones(len(kp), bool), CENTRE, WIDTH, graph=False)
+    assert (f, how) == (None, "")

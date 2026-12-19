@@ -20,6 +20,7 @@ def align(job: Job, aligner: str) -> None:
                             video_stride=int(s.get("video_stride", 2)), cache=str(job["cache"]),
                             backend=config.gpu_api(), cg_precision=int(s.get("cg_precision", 1)),
                             clips=bool(s.get("clips", False)), pairs_by=str(s.get("pairs_by", "content")),
+                            pair_poses=str(s.get("pair_poses", "opencv")),
                             panoramas=str(s.get("panoramas", "auto")),
                             hide_below=float(s.get("hide_below", 0)), sky=sky.wanted(job),
                             align_quality=str(s.get("align_quality", "balanced")))

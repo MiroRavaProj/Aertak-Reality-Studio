@@ -80,3 +80,46 @@ def test_ligt_finds_the_centres_from_rays_alone() -> None:
     rel = C - C[0]
     scale = np.linalg.norm(rel) / np.linalg.norm(got)
     assert np.abs(got * scale - rel).max() < 1e-6 * np.abs(rel).max()
+
+
+def _photos_of_a_scene(n: int = 8, seed: int = 0):
+    """A survey-like object of n photos of a scene with depth, every pair matched (0.3 px of noise)."""
+    from types import SimpleNamespace
+    rng = np.random.default_rng(seed)
+    R, C = _cameras(n, seed)
+    points = np.c_[rng.uniform(-25, 25, (3000, 2)), rng.uniform(-6, 6, 3000)]
+    f, c = 1000.0, 500.0
+    kp, seen = [], []
+    for k in range(n):
+        x = (points - C[k]) @ R[k].T
+        uv = f * x[:, :2] / x[:, 2:] + c + rng.normal(0, 0.3, (len(points), 2))
+        seen.append((x[:, 2] > 0) & (np.abs(uv - c) < 500).all(1))
+        kp.append(uv)
+    pairs = []
+    for i in range(n):
+        for j in range(i + 1, n):
+            both = np.flatnonzero(seen[i] & seen[j])
+            if len(both) >= 50:
+                pairs.append((i, j, np.column_stack([both, both])))
+    sv = SimpleNamespace(names=[f"p{k}" for k in range(n)], kp=kp, pairs=pairs, faces=[None] * n,
+                         cameras=np.zeros(n, int), params=np.array([[f, f, c, c, 0, 0, 0, 0]]),
+                         bearings=lambda p: np.column_stack([(kp[p] - c) / f, np.ones(len(kp[p]))]))
+    return sv, R, C
+
+
+def test_pair_poses_from_rays_are_as_close_as_the_essential_matrix():
+    """#86: the GPU route's poses (here its processor twin) on ordinary photos, against OpenCV's."""
+    sv, R, C = _photos_of_a_scene()
+    photos = np.arange(len(sv.names))
+    errors = {}
+    for route in ("opencv", "rays"):
+        edges = mapper.relative_poses(sv, photos, route=route)
+        assert len(edges) == len(sv.pairs) and not any(e.rotation_only for e in edges)
+        turn = _angle(np.stack([e.rotation for e in edges]), np.stack([R[e.j] @ R[e.i].T for e in edges]))
+        t = np.stack([R[e.j] @ (C[e.i] - C[e.j]) for e in edges])
+        t /= np.linalg.norm(t, axis=1, keepdims=True)
+        way = np.degrees(np.arccos(np.clip((np.stack([e.direction for e in edges]) * t).sum(1), -1, 1)))
+        errors[route] = turn, way
+    turn, way = errors["rays"]
+    assert turn.max() < 1.0 and way.max() < 0.5
+    assert np.median(turn) <= np.median(errors["opencv"][0]) and np.median(way) <= np.median(errors["opencv"][1])

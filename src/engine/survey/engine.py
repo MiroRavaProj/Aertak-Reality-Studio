@@ -79,6 +79,7 @@ class SurveyOptions:
     panoramas: str = "auto"  # engine.survey.photos.PANORAMAS
     hide_below: float = 0.0  # panoramas: degrees around straight down that are not used (who holds the camera)
     align_quality: str = DEFAULT_QUALITY  # engine.sfm.correspondences.QUALITY: the features' size and number
+    pair_poses: str = "opencv"  # photos without GPS: their pairs' poses by "opencv" on the processor, or from "rays" on the GPU (#86)
     pairs_by: str = "content"  # photos without GPS: "content" (#79), or "look-alike" (the window and VLAD before it)
 
 
@@ -107,6 +108,7 @@ class SurveyEngine(threading.Thread):
         self.adjuster = K.Aligner(self.work, self.images, self.database, self.log,
                                    options.chunk_photos, options.memory_gb, options.backend,
                                    options.cg_precision)
+        self.adjuster.pair_poses = options.pair_poses
         self.photos = PhotoSet(video_stride=options.video_stride, clips=options.clips)
         self.frame: SiteFrame | None = None
         self.stage = ""
