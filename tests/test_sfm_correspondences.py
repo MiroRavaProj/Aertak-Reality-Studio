@@ -12,7 +12,7 @@ from engine.backend.compute.gpu import CommandRecorder, GpuRuntime
 from engine.backend.compute.kernels import KernelLibrary
 from engine.sfm.correspondences import Correspondences, camera_prior
 from engine.sfm.database import Database, pair_id
-from engine.sfm.features import Sift
+from engine.sfm.features import Features, Sift
 from engine.sfm.gpu import Gpu
 from engine.sfm import matching
 from engine.sfm.matching import Matcher
@@ -116,6 +116,23 @@ def test_unrelated_photos_do_not_match(gpu):
     (result,) = Matcher(gpu.commands, gpu.kernels).match(features, np.array([[W, H], [W, H]], float),
                                                          np.array([[0, 1]]))
     assert result.config == 1 and len(result.inliers) == 0
+
+
+def test_a_photo_without_features_gets_no_matches(gpu):
+    """#111: the pair's nearest is not run, so the cross-check must not read what an earlier pair
+    left in its place: there it found matches into a photo without keypoints."""
+    a, b = pair_of_views()
+    sift = Sift(gpu.commands, gpu.kernels)
+    features = [sift.extract(x.astype(np.float32) / 255) for x in (a, b)]
+    features.append(Features(np.zeros((0, 6), np.float32), None))
+    sizes = np.array([[W, H]] * 3, float)
+    matcher = Matcher(gpu.commands, gpu.kernels)
+    # The same pair twice leaves, where (0, 2) is placed next, 0's nearest in 1 and 1's in 0.
+    matcher.match(features, sizes, np.array([[0, 1], [0, 1]]))
+    first, empty, back = matcher.match(features, sizes, np.array([[0, 1], [0, 2], [2, 1]]))
+    assert len(first.inliers) >= 100
+    assert len(empty.matches) == 0 and len(empty.inliers) == 0 and empty.config == matching.DEGENERATE
+    assert len(back.matches) == 0 and len(back.inliers) == 0
 
 
 def test_camera_prior_from_the_35mm_focal_length(tmp_path):

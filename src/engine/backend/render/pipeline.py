@@ -17,6 +17,7 @@ from engine.backend.compute.gpu import CommandRecorder, GpuRuntime
 from engine.backend.compute.kernels import KernelLibrary
 from engine.backend.densify.morton import MortonReorder
 from engine.backend.densify.opacity import OpacityReset
+from engine.backend.densify.peak import PeakTracker
 from engine.backend.densify.removal import RemovalPruner
 from engine.backend.densify.simple_densifier import SimpleDensifier
 from engine.backend.densify.statistics import DensifyStatistics
@@ -25,6 +26,7 @@ from engine.backend.memory import buffers
 from engine.backend.memory.arena import ArenaCommitter
 from engine.backend.memory.primitive_io import PrimitiveIO, gaussian_records
 from engine.backend.optimize.adam import AdamOptimizer
+from engine.backend.optimize.colour_stats import colour_gradient_statistics
 from engine.backend.optimize.regularization import Regularizer
 from engine.backend.render.backward import RasterBackward
 from engine.backend.render.losses import ImageLoss
@@ -38,11 +40,14 @@ from engine.common.sh import sh_degree_from_rest_floats, sh_rest_coeffs
 from engine.config.config import (
     AdamLRs,
     AppearanceConfig,
+    DeadSplatConfig,
     IterationContextualVariables,
     LossConfig,
     RasterConfig,
     RegularizationConfig,
     StbnConfig,
+    ViewSizeConfig,
+    tracking_buffers,
 )
 from engine.config.config_types import DensificationMode
 from engine.data.dataset import Camera
@@ -65,33 +70,38 @@ def default_sort_pairs(max_splats: int, viewer_only: bool = False) -> int:
 
 
 def _pipeline_sizes(max_splats: int, width: int, height: int, sh_degree: int, structure_aware: bool,
-                    viewer_only: bool, max_sort_pairs: int | None, ppisp_view_count: int) -> dict:
+                    viewer_only: bool, max_sort_pairs: int | None, ppisp_view_count: int,
+                    tracking: dict | None = None) -> dict:
     sizes = {"max_splats": max_splats, "width": width, "height": height,
              "max_sort_pairs": max_sort_pairs or default_sort_pairs(max_splats, viewer_only),
              "sh_rest_floats": sh_rest_coeffs(sh_degree) * 3}
     if not viewer_only:
         sizes["structure_aware"] = structure_aware
         sizes["ppisp_view_count"] = ppisp_view_count
+        sizes.update(tracking or {})
     return sizes
 
 
 def estimate_pipeline_bytes(module: spy.Module, *, max_splats: int, width: int,
                             height: int, sh_degree: int, structure_aware: bool = False,
                             viewer_only: bool = False, max_sort_pairs: int | None = None,
-                            ppisp_view_count: int = 0) -> int:
-    """Base GPU bytes a pipeline of this shape allocates (no GPU work)."""
+                            ppisp_view_count: int = 0, tracking: dict | None = None) -> int:
+    """Base GPU bytes a pipeline of this shape allocates (no GPU work).
+
+    ``tracking`` names the per-splat tracking buffers the run uses (``config.tracking_buffers``)."""
     sizes = _pipeline_sizes(max_splats, width, height, sh_degree, structure_aware, viewer_only,
-                            max_sort_pairs, ppisp_view_count)
+                            max_sort_pairs, ppisp_view_count, tracking)
     return buffers.estimate_allocation_bytes(module, viewer_only=viewer_only, **sizes)
 
 
 def estimate_pipeline_largest_buffer(module: spy.Module, *, max_splats: int, width: int,
                                      height: int, sh_degree: int, structure_aware: bool = False,
                                      viewer_only: bool = False, max_sort_pairs: int | None = None,
-                                     ppisp_view_count: int = 0) -> tuple[str, int]:
+                                     ppisp_view_count: int = 0,
+                                     tracking: dict | None = None) -> tuple[str, int]:
     """The label and bytes of the largest single buffer a pipeline of this shape allocates."""
     sizes = _pipeline_sizes(max_splats, width, height, sh_degree, structure_aware, viewer_only,
-                            max_sort_pairs, ppisp_view_count)
+                            max_sort_pairs, ppisp_view_count, tracking)
     return buffers.estimate_largest_buffer(module, viewer_only=viewer_only, **sizes)
 
 
@@ -122,6 +132,9 @@ class TrainingPipeline:
         densify_mode: DensificationMode = DensificationMode.SIMPLE,
         slang_session: spy.SlangSession | None = None,
         ppisp_views: Sequence[int] = (),
+        view_size_config: ViewSizeConfig | None = None,
+        dead_splats: DeadSplatConfig | None = None,
+        peak_half_life: float = 1.0,
     ) -> None:
         self.device = device
         self.slang_session = device.slang_session if slang_session is None else slang_session
@@ -144,6 +157,11 @@ class TrainingPipeline:
         self.raster_config = raster_config
         self.loss_config = loss_config or LossConfig()
         self.regularization_config = regularization_config or RegularizationConfig()
+        # The view-relative size limit (#71); the viewer renders and never tracks it.
+        self.view_size_config = ViewSizeConfig() if viewer_only else (view_size_config or ViewSizeConfig())
+        # Debug (--colour-grad-stats): Adam steps whose colour gradients are read back first.
+        self.colour_grad_stats_at: frozenset[int] = frozenset()
+        self.colour_grad_stats: tuple[int, dict] | None = None
         rest = (initial_state or {}).get("features_rest")
         if appearance_config is None and rest is not None and "active_sh_degree" in initial_state:
             appearance_config = AppearanceConfig(sh_degree=sh_degree_from_rest_floats(rest.shape[1]))
@@ -154,6 +172,11 @@ class TrainingPipeline:
         self._sh_rest_floats = sh_rest_coeffs(self.appearance_config.sh_degree) * 3
         self._structure_aware = densify_mode == DensificationMode.STRUCTURE_AWARE
         self._ppisp_views = () if viewer_only else tuple(ppisp_views)
+        self.dead_splats = dead_splats or DeadSplatConfig()
+        # The optional per-splat buffers (#68, #70, #71), at full size only when the run uses them.
+        self._tracking = tracking_buffers(self.dead_splats, self.regularization_config.opacity_weight,
+                                          self.view_size_config)
+        self._peak_half_life = peak_half_life
 
         self.stbn = (StbnMask.disabled(device) if viewer_only
                      else StbnMask.for_config(device, self.stbn_config))
@@ -180,6 +203,7 @@ class TrainingPipeline:
         if not self.viewer_only:
             sizes["structure_aware"] = self._structure_aware
             sizes["ppisp_view_count"] = len(self._ppisp_views)
+            sizes.update(self._tracking)
         return sizes
 
     def _allocate(self) -> buffers.GaussianBuffers:
@@ -208,6 +232,7 @@ class TrainingPipeline:
         self.simple_densifier = self.structure_densifier = self.morton = None
         self.removal_pruner = None
         self.ppisp = None
+        self.peak = None
         if self.viewer_only:
             return
 
@@ -225,27 +250,35 @@ class TrainingPipeline:
             image_gradient=b.loss.image_gradient, tracking=b.densification, sh=b.sh,
             scan=self.scan, capacity=capacity, max_sort_pairs=self.max_sort_pairs,
             per_splat=self.use_persplat_backward, per_bucket=self.use_flat_bucket_backward,
-            stbn_compacted=self.stbn_config.backward_compacted)
+            stbn_compacted=self.stbn_config.backward_compacted,
+            track_view_distance=self.view_size_config.tracked)
         self.regularizer = Regularizer(
             commands, kernels, primitive=b.primitive, gradients=b.gradients,
             cluster_visible=visible, config=self.regularization_config, capacity=capacity)
         self.optimizer = AdamOptimizer(
             commands, kernels, primitive=b.primitive, adam=b.adam, gradients=b.gradients,
             sh=b.sh, cluster_visible=visible, capacity=capacity,
-            width=self.width, height=self.height)
+            width=self.width, height=self.height, regularization=self.regularization_config,
+            view_size=self.view_size_config, tracking=b.densification,
+            last_rendered=b.densification.last_rendered)
         self.densify_stats = DensifyStatistics(
             commands, kernels, primitive=b.primitive, resources=b.densification,
             gradients=b.gradients, cluster_visible=visible, capacity=capacity,
-            width=self.width, height=self.height)
+            width=self.width, height=self.height, track_view_distance=self.view_size_config.tracked)
+        self.densify_stats.reset_view_distances()
         self.mip_filter = MipFilter(self.device, commands, kernels, primitive=b.primitive,
                                     resources=b.mip, capacity=capacity)
+        self.peak = PeakTracker(commands, kernels, primitive=b.primitive, resources=b.densification,
+                                capacity=capacity, half_life_steps=self._peak_half_life)
+        peak = self.peak if self.peak.carries else None
         self.opacity_reset = OpacityReset(commands, kernels, primitive=b.primitive,
-                                          adam=b.adam, capacity=capacity)
+                                          adam=b.adam, capacity=capacity, peak=peak)
         arena = ArenaCommitter(commands, kernels, b.densification.scratch_arena, capacity)
         self.simple_densifier = SimpleDensifier(
             commands, kernels, primitive=b.primitive, adam=b.adam,
             resources=b.densification, eta=b.eta, sh=b.sh, scan=self.scan, arena=arena,
             width=self.width, height=self.height, capacity=capacity)
+        self.simple_densifier.peak = peak
         if b.eta is not None:
             self.structure_densifier = StructureDensifier(
                 commands, kernels, primitive=b.primitive, adam=b.adam,
@@ -253,9 +286,13 @@ class TrainingPipeline:
                 gradients=b.gradients, raster=b.raster, sh=b.sh, scan=self.scan,
                 arena=arena, opacity=self.opacity_reset, width=self.width,
                 height=self.height, capacity=capacity)
+            self.structure_densifier.peak = peak
+        for densifier in (self.simple_densifier, self.structure_densifier):
+            if densifier is not None:
+                densifier.view_size_clip(self.view_size_config)
         self.morton = MortonReorder(
             commands, kernels, primitive=b.primitive, adam=b.adam, eta=b.eta, sh=b.sh,
-            sort=self.sort, scan=self.scan, arena=arena, capacity=capacity)
+            sort=self.sort, scan=self.scan, arena=arena, capacity=capacity, peak=peak)
         self.removal_pruner = RemovalPruner(
             commands, kernels, rasterizer=self.rasterizer, raster=b.raster,
             scores=b.densification.blend_weight, primitives=self.primitives,
@@ -304,6 +341,7 @@ class TrainingPipeline:
         if not self.viewer_only and reset_optimizer:
             self.optimizer.clear_state()
             self.optimizer.reset()
+            self.peak.reset()
             if self.ppisp is not None:
                 self.ppisp.reset()
         if self.buffers.sh_enabled:
@@ -362,9 +400,18 @@ class TrainingPipeline:
                          target=self.targets.active,
                          stbn_kwargs=self._stbn_kwargs(contextual))
 
-    def record_backward(self, contextual: IterationContextualVariables) -> None:
-        self.backward.record(contextual, self._stbn_kwargs(contextual))
+    def record_backward(self, contextual: IterationContextualVariables, step: int | None = None) -> None:
+        """``step`` is the training step being taken (the Adam step that follows); the dead-splat tracking
+        (#68) stamps it on the splats it renders."""
         variables = contextual.densification_variables
+        track_peak = variables is not None and variables.track_peak
+        # The opacity regularizer (#70) pulls only the splats rendered this step.
+        track_rendered = (variables is not None and variables.track_rendered) or contextual.opacity_reg > 0.0
+        peak = None
+        if track_peak or track_rendered:
+            peak = self.peak.begin_step(self.iteration + 1 if step is None else step,
+                                        track_peak=track_peak, track_rendered=track_rendered)
+        self.backward.record(contextual, self._stbn_kwargs(contextual), peak)
         if variables is not None and variables.structure_tensor_texture is not None:
             structure = variables.structure_tensor_texture
             if not isinstance(structure, spy.Texture):
@@ -392,6 +439,7 @@ class TrainingPipeline:
         output = self.buffers.raster.output_image
         gradient = self.buffers.loss.image_gradient
         group = self.commands.marker_group
+        read_stats = step + 1 in self.colour_grad_stats_at
         with self.commands.recording("train_step"):
             with group("forward"):
                 self.record_forward(camera, contextual)
@@ -404,10 +452,20 @@ class TrainingPipeline:
                 self.record_backward(contextual)
             with group("regularization"):
                 self.regularizer.record()
-            with group("adam"):
-                self.optimizer.record(lrs, contextual.sh_degree)
-                if slot is not None:
-                    ppisp.record_step(slot, step, update=lrs.color != 0.0)
+            if not read_stats:
+                self._record_adam(lrs, contextual.sh_degree, slot, step, contextual.opacity_reg)
+        if read_stats:
+            # Debug: read the gradients before Adam consumes them, then step.
+            self.runtime.wait_for_idle()
+            self.colour_grad_stats = (step + 1, colour_gradient_statistics(self, contextual.sh_degree))
+            with self.commands.recording("train_step_adam"):
+                self._record_adam(lrs, contextual.sh_degree, slot, step, contextual.opacity_reg)
+
+    def _record_adam(self, lrs: AdamLRs, sh_degree: int, slot, step: int, opacity_reg: float = 0.0) -> None:
+        with self.commands.marker_group("adam"):
+            self.optimizer.record(lrs, sh_degree, opacity_reg)
+            if slot is not None:
+                self.ppisp.record_step(slot, step, update=lrs.color != 0.0)
 
     def rasterize(self, camera: Camera,
                   contextual: IterationContextualVariables | None = None) -> None:

@@ -111,7 +111,10 @@ void projectGaussian3DTo2D(
     {
         float3 s2 = scale0 * scale0;                 // pre-filter squared scale
         float3 s2f = s2 + filter_3D * filter_3D;
-        float coef3d = sqrt((s2.x * s2.y * s2.z) / (s2f.x * s2f.y * s2f.z));
+        // Per-axis ratios: the product of three squared scales leaves float range for very small or very
+        // large splats (below ~1e-6 or above ~1e6 units), which made the compensation depend on the scene's size.
+        float3 ratio = s2 / s2f;
+        float coef3d = sqrt(ratio.x * ratio.y * ratio.z);
         // 2D compensation as in SADGS (the mip-splatting original differs slightly).
         float det1 = max(1e-6, cov2d_det);           // post-dilation det
         float det0 = max(1e-6, (a - kernel_size) * (c - kernel_size) - b * b);

@@ -274,7 +274,7 @@ def test_photos_stay_on_the_gpu_only_with_plenty_of_memory(monkeypatch, free, st
     monkeypatch.setattr("engine.frontend.app.estimate_pipeline_largest_buffer", lambda *_, **__: ("", 0))
     app = TrainingApplication(build_parser().parse_args(["--no-viewer", "--max-splats", "1000000"]))
     app.device = SimpleNamespace(info=SimpleNamespace(adapter_name="", type=spy.DeviceType.vulkan))
-    app.config = SimpleNamespace(ppisp=False, densify_mode=None)
+    app.config = SimpleNamespace(ppisp=False, densify_mode=None, view_size=SimpleNamespace(tracked=False))
     scene = SimpleNamespace(train_indices=range(2), width=1600, height=1200, initial_gaussian_count=10)
     assert app._plan_memory(scene, None) == 1_000_000
     assert app._stream_targets is streamed
@@ -301,7 +301,7 @@ def test_photos_in_ram_count_where_the_gpu_shares_it(monkeypatch, capsys) -> Non
     for kind, over in ((spy.DeviceType.vulkan, False), (spy.DeviceType.metal, True)):
         app = TrainingApplication(build_parser().parse_args(["--no-viewer", "--max-splats", "5000000"]))
         app.device = SimpleNamespace(info=SimpleNamespace(adapter_name="", type=kind))
-        app.config = SimpleNamespace(ppisp=False, densify_mode=None)
+        app.config = SimpleNamespace(ppisp=False, densify_mode=None, view_size=SimpleNamespace(tracked=False))
         assert app._plan_memory(scene, None) == 5_000_000
         assert ("more than the budget" in capsys.readouterr().out) is over
 
@@ -318,7 +318,7 @@ def test_less_memory_means_fewer_splats_only_where_the_gpu_has_its_own(monkeypat
     scene = SimpleNamespace(train_indices=range(77), width=1600, height=1200, initial_gaussian_count=10)
     app = TrainingApplication(build_parser().parse_args(["--no-viewer", "--max-splats", "2600000"]))
     app.device = SimpleNamespace(info=SimpleNamespace(adapter_name="", type=kind))
-    app.config = SimpleNamespace(ppisp=False, densify_mode=None)
+    app.config = SimpleNamespace(ppisp=False, densify_mode=None, view_size=SimpleNamespace(tracked=False))
     capacity, out = app._plan_memory(scene, None), capsys.readouterr().out
     assert app._stream_targets
     if kind == spy.DeviceType.metal:

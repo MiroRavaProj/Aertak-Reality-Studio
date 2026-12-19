@@ -23,6 +23,7 @@ from engine.backend.densify.morton import morton_bounds
 from engine.backend.densify.structure_tensor import StructureTensor
 from engine.backend.memory.budget import (
     GIB, allocated_bytes, available_bytes, fit_capacity, host_memory_bytes, in_use, max_buffer_bytes)
+from engine.backend.optimize.colour_stats import format_colour_gradient_statistics, parse_step_list
 from engine.backend.platform import query_video_memory
 from engine.backend.render.pipeline import (
     TrainingPipeline,
@@ -31,6 +32,9 @@ from engine.backend.render.pipeline import (
     estimate_pipeline_largest_buffer,
 )
 from engine.config.config import (
+    MIP_MIN_DEPTH_PER_EXTENT,
+    POSITION_UNIT_PER_EXTENT,
+    tracking_buffers,
     DensificationProperties,
     IterationContextualVariables,
     StbnVariables,
@@ -590,6 +594,7 @@ class TrainingApplication:
         self._pipeline.rasterizer.natural_vignetting = self.args.natural_vignetting if strength is None else strength
         self._pipeline.mip_filter.set_cameras(
             [scene.colmapScene.images[i].camera for i in scene.train_indices])
+        self._pipeline.colour_grad_stats_at = parse_step_list(getattr(self.args, "colour_grad_stats", ""))
 
     def _grows_only_inside(self, points: dict) -> bool:
         """Whether splats around the region stay as they are: detail in them would be left out in the end.
@@ -612,13 +617,18 @@ class TrainingApplication:
         streamed_bytes = (len(scene.train_indices) * scene.width * scene.height * 4
                           if self.device.info.type == spy.DeviceType.metal else 0)
         ppisp_view_count = len(scene.train_indices) if self._config.ppisp else 0
+        # The optional per-splat buffers (#68, #70, #71), counted only when the run uses them.
+        regularization = getattr(self._config, "regularization", None)
+        tracking = tracking_buffers(getattr(self._config, "dead_splats", None),
+                                    regularization.opacity_weight if regularization is not None else 0.0,
+                                    getattr(self._config, "view_size", None))
 
         def cost(capacity: int) -> int:
             shape = {"max_splats": capacity, "width": scene.width,
                      "height": scene.height, "sh_degree": args.sh_degree}
             total = estimate_pipeline_bytes(
                 module, structure_aware=structure, max_sort_pairs=args.max_sort_pairs,
-                ppisp_view_count=ppisp_view_count, **shape)
+                ppisp_view_count=ppisp_view_count, tracking=tracking, **shape)
             if not args.no_viewer:
                 total += estimate_pipeline_bytes(module, viewer_only=True, **shape)
             return total + (streamed_bytes if self._stream_targets else resident_bytes)
@@ -628,7 +638,7 @@ class TrainingApplication:
                      "height": scene.height, "sh_degree": args.sh_degree}
             found = estimate_pipeline_largest_buffer(
                 module, structure_aware=structure, max_sort_pairs=args.max_sort_pairs,
-                ppisp_view_count=ppisp_view_count, **shape)
+                ppisp_view_count=ppisp_view_count, tracking=tracking, **shape)
             if not args.no_viewer:
                 found = max(found, estimate_pipeline_largest_buffer(module, viewer_only=True, **shape),
                             key=lambda item: item[1])
@@ -771,6 +781,11 @@ class TrainingApplication:
         reporter.write_header()
 
         config = self._config
+        # Mean gradients in units of a hundredth of the scene extent (#105): the same at any scale, and the
+        # world unit at the size of every model without GPS, so Adam's epsilon weighs as it always did there.
+        self._pipeline.backward.position_unit = POSITION_UNIT_PER_EXTENT * float(scene.extent)
+        if self._pipeline.mip_filter is not None:
+            self._pipeline.mip_filter.min_depth = MIP_MIN_DEPTH_PER_EXTENT * float(scene.extent)
         self.learning_rate_schedule = LearningRateSchedule(
             base=config.base_lrs,
             extent=scene.extent,
@@ -803,6 +818,8 @@ class TrainingApplication:
             morton_world_max=scene.morton_max,
             extinction_hardness_schedule=self.extinction_hardness_schedule,
             queue_limiter=queue_limiter,
+            dead_splats=config.dead_splats,
+            epoch_steps=len(scene.train_indices),
         )
 
         self.runtime = TrainingRuntime(
@@ -851,7 +868,7 @@ class TrainingApplication:
                 "grow_scale3d": self.args.grow_scale3d,
             },
             "max_splats": self.args.max_splats,
-            "z_near_cull": self.args.z_near_cull,
+            "z_near_cull": resolved.raster.z_near_cull,
             "backend": self.args.backend,
             "seed": self.args.seed,
             "sample_mode": self.args.sample_mode,
@@ -1054,6 +1071,8 @@ class TrainingLoop:
         self.runtime = runtime
         self.densify_mode = config.densify_mode
         self.densify_config = config.densify
+        self.dead_splats = config.dead_splats
+        self.regularization = config.regularization
         self.ppisp_enabled = config.ppisp
         self.target_textures = target_textures
         self.structure_textures = structure_textures
@@ -1229,9 +1248,12 @@ class TrainingLoop:
                     structure_kwargs={"per_view_grad_thresh": (self.args.sad_freq_grad_threshold * self.scene.width * self.scene.height * 3.0) if score else None},
                     track_blend_weight=self._tracks_blend_weight(self.training_step),
                     track_screen_grad=self._tracks_screen_grad(self.training_step),
+                    track_peak=self._tracks_peak(self.training_step),
+                    track_rendered=self._tracks_rendered(self.training_step),
                 ),
                 contextual_stbn=self._stbn_variables(camera_index),
                 ppisp_view_index=camera_index if self.ppisp_enabled else None,
+                opacity_reg=self._opacity_reg(self.training_step),
             ),
         )
 
@@ -1248,6 +1270,9 @@ class TrainingLoop:
         with self.instrumentation.step(context, pipeline, self.runtime.queue_limiter):
             pipeline.train_step(context.camera_entry.camera, lrs=context.learning_rates,
                                 contextual=context.iteration_contextual_variables)
+        if pipeline.colour_grad_stats is not None:
+            print(format_colour_gradient_statistics(*pipeline.colour_grad_stats), flush=True)
+            pipeline.colour_grad_stats = None
         self.runtime.queue_limiter.record(pipeline.last_submit_id)
         if context.step_number % self.args.stream_every == 0:
             self.runtime.viewer.push_snapshot(pipeline)
@@ -1357,6 +1382,23 @@ class TrainingLoop:
         first_window = schedule.blend_prune_start - schedule.densify_every
         return (schedule.prune_blend_weight > 0.0
                 and first_window < training_step <= schedule.densify_to)
+
+    def _in_densify_window(self, training_step: int) -> bool:
+        return (self.densify_mode != DensificationMode.NONE
+                and self.args.densify_from < training_step <= self.args.densify_to)
+
+    def _tracks_peak(self, training_step: int) -> bool:
+        """The dead-splat test's peak (#68) is read on densify ticks only: tracked in their window."""
+        return self.dead_splats.tracks_peak and self._in_densify_window(training_step)
+
+    def _tracks_rendered(self, training_step: int) -> bool:
+        return self.dead_splats.enabled and self._in_densify_window(training_step)
+
+    def _opacity_reg(self, training_step: int) -> float:
+        """lambda(t) of the opacity regularizer (#70); with --opacity-control both, only after its reset."""
+        start = self.schedule.first_reset() if self.schedule.config.opacity_control == "both" else 0
+        return self.regularization.opacity_weight_at(
+            training_step, self.schedule.config.optimization_steps, start)
 
     def _tracks_screen_grad(self, training_step: int) -> bool:
         """No densify tick reads the screen gradient after the last one."""

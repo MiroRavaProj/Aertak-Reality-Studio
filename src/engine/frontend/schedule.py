@@ -44,8 +44,7 @@ class TrainingSchedule:
         do_densify = (c.densify_mode != DensificationMode.NONE
                   and c.densify_from < it <= c.densify_to
                       and (it - c.densify_from) % c.densify_every == 0)
-        do_opacity_reset = (c.reset_every > 0 and it % c.reset_every == 0
-                            and c.densify_from <= it <= c.densify_to)
+        do_opacity_reset = self.resets_at(it)
         # Reset wins: a reset iter never also densifies.
         if do_densify and do_opacity_reset:
             do_densify = False
@@ -61,7 +60,7 @@ class TrainingSchedule:
             do_preview = it == c.iterations or any(
                 tick > 0 and tick % c.preview_every == 0
                 and (not c.iterations or tick < c.iterations)
-                and it - tick == (350 if c.reset_every > 0 and tick % c.reset_every == 0 else 50)
+                and it - tick == (350 if self.resets_at(tick, windowed=False) else 50)
                 for tick in (it - 50, it - 350))
 
         if c.render_all_every > 0:
@@ -80,9 +79,10 @@ class TrainingSchedule:
         mip_after_densify = c.mip_enabled and do_densify
         mip_periodic = (c.mip_enabled and it > c.densify_to and it % 100 == 0
                         and (it < c.optimization_steps - 100 or (c.until_convergence and it > c.optimization_steps)))
+        after_reset = do_densify and self._reset_in_window(it)
         blend_prune = (do_densify and c.prune_blend_weight > 0.0
                        and it >= c.blend_prune_start
-                       and not self._reset_in_window(it))
+                       and not after_reset)
 
         return IterationEvents(
             iteration=it,
@@ -98,6 +98,7 @@ class TrainingSchedule:
             mip_after_densify=mip_after_densify,
             mip_periodic=mip_periodic,
             blend_prune=blend_prune,
+            after_reset=after_reset,
         )
 
     def last_structure_tick(self) -> int:
@@ -112,6 +113,25 @@ class TrainingSchedule:
                         break
         return self._last_structure
 
+    def resets_at(self, it: int, windowed: bool = True) -> bool:
+        """Whether the opacity resets at ``it``. ``windowed=False`` leaves out the densify window, as the
+        preview delay always did. --opacity-control reg never resets; both resets once, at the first
+        multiple of reset_every in the window."""
+        c = self._cfg
+        if c.reset_every <= 0 or c.opacity_control == "reg" or it <= 0 or it % c.reset_every:
+            return False
+        if c.opacity_control == "both" and it != self.first_reset():
+            return False
+        return not windowed or c.densify_from <= it <= c.densify_to
+
+    def first_reset(self) -> int:
+        """The first reset step of the window (0 when none fits in it)."""
+        c = self._cfg
+        if c.reset_every <= 0:
+            return 0
+        first = c.reset_every * max(1, -(-c.densify_from // c.reset_every))
+        return first if first <= c.densify_to else 0
+
     def _reset_in_window(self, it: int) -> bool:
         """Whether an opacity reset fired during the densify window ending at
         ``it`` (a reset replaces its tick, so that window spans two intervals)."""
@@ -120,7 +140,7 @@ class TrainingSchedule:
             return False
         last_reset = (it - 1) // c.reset_every * c.reset_every
         return (last_reset > 0 and last_reset >= it - c.densify_every
-                and c.densify_from <= last_reset <= c.densify_to)
+                and self.resets_at(last_reset))
 
 class LearningRateSchedule:
     """Each step's Adam learning rates. The mean LR decays log-linearly to 1% over ``mean_steps``

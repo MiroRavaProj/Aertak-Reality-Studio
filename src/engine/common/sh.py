@@ -21,6 +21,18 @@ SH_REST_COEFFS_MAX = sh_rest_coeffs(SH_MAX_DEGREE)
 SH_REST_FLOATS_MAX = SH_REST_COEFFS_MAX * 3
 
 
+def sh_band_of_rest_float(s: int) -> int:
+    """The band (1 to 3) of rest float ``s``: three floats (RGB) per coefficient, band-ordered."""
+    k = s // 3
+    return 1 if k < 3 else (2 if k < 8 else 3)
+
+
+def sh_band_roughness(s: int) -> float:
+    """Angular roughness l(l+1) of rest float ``s``'s band, relative to band 1 (mirrors shBandRoughness)."""
+    band = sh_band_of_rest_float(s)
+    return band * (band + 1) / 2.0
+
+
 def sh_degree_from_rest_floats(rest_floats: int) -> int:
     """Inverse of ``3 * sh_rest_coeffs(degree)``."""
     if rest_floats <= 0:
