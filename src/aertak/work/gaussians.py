@@ -389,25 +389,40 @@ def train(job: Job) -> None:
         return T.crop(data, T.owner(np.asarray(data["means"])[:, :2], tiles) == k) if len(tiles) > 1 else data
 
     parts = _parts(job, jobs, keep, one)
+    appearance, facts, matrices = _appearance(job, [k for k, _ in jobs])
+    if matrices is not None:  # The tiles' models brought to one colour where they meet (#78).
+        from engine.survey.seams import recolour
+        parts = [(k, recolour(p, m)) for (k, p), m in zip(parts, matrices)]
     data = T.concat([p for _, p in parts])
     if not len(data["means"]):
         raise RuntimeError("nothing was found in the reconstruction region")
-    appearance, facts = _appearance(job, [k for k, _ in jobs])
     _save(job, data, result["frame"]["origin"], appearance, seconds=round(time.perf_counter() - started, 1),
           **facts)
 
 
-def _appearance(job: Job, tiles: list[int]) -> tuple[dict | None, dict]:
-    """The tiles' fitted photo colours as one record, and how far the tiles disagree where they meet (#78)."""
+def _appearance(job: Job, tiles: list[int]) -> tuple[dict | None, dict, list | None]:
+    """The tiles' fitted photo colours as one record, how far the tiles disagree where they meet (#78), and,
+    when that is above the limits, the colour matrix of each tile that brings them together (else None)."""
     from engine.frontend.appearance import merge_appearance, read_appearance
     from engine.survey import seams
     records = [read_appearance(job.temp / f"tile_{k + 1}.appearance.json") for k in tiles]
-    facts = {}
+    facts, matrices = {}, None
     if len(tiles) > 1:
         found = seams.check(records)
-        job.log(f"[seams] {found.summary()}" + ("" if found.passed or not found.seams else ": a step may show"))
         facts["seams"] = found.to_json()
-    return merge_appearance(records), facts
+        if found.passed or not found.seams:
+            job.log(f"[seams] {found.summary()}")
+        else:
+            fitted = seams.corrections(records)
+            after = fitted and seams.check(records, fitted)
+            if after and after.worst_luminance < found.worst_luminance:
+                matrices = fitted
+                job.log(f"[seams] {found.summary()}; tile colours matched: {after.summary()}")
+                facts["seams_matched"] = {**after.to_json(),
+                                          "matrices": [np.round(m, 6).tolist() for m in fitted]}
+            else:
+                job.log(f"[seams] {found.summary()}: a step may show")
+    return merge_appearance(records), facts, matrices
 
 
 def refine(job: Job) -> None:
