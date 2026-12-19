@@ -57,6 +57,13 @@ def validate_training_config(args: argparse.Namespace, *, n_cams: int, n_train: 
     if blend_weight < 0.0:
         raise ConfigError(
             f"--prune-blend-weight must be >= 0 (0 = off), got {blend_weight}.")
+    for flag in ("dead_weight", "dead_after_epochs"):
+        value = float(getattr(args, flag, 0.0))
+        if value < 0.0:
+            raise ConfigError(f"--{flag.replace('_', '-')} must be >= 0 (0 = off), got {value}.")
+    dead_fraction = float(getattr(args, "max_dead_fraction", 0.02))
+    if not 0.0 < dead_fraction <= 1.0:
+        raise ConfigError(f"--max-dead-fraction must be in (0, 1], got {dead_fraction}.")
 
     # Modulo divisors only on the structure-aware path.
     if mode == DensificationMode.STRUCTURE_AWARE:

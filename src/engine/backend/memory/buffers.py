@@ -38,6 +38,7 @@ ETA_ACCUM_COMPONENTS = ("n_high", "n_low", "max_x", "max_y", "max_z")
 DEFAULT_MAX_SORT_PAIRS = 16_776_960
 PPISP_PARAMS = 6
 PPISP_GRADIENT_SHARDS = 64
+DEAD_RULES = 3   # the dead-splat counters: peak weight, not rendered, not finite
 
 
 def ceil_div(a: int, b: int) -> int:
@@ -202,6 +203,11 @@ class DensificationResources:
     pre_count: spy.Tensor
     post_count: spy.Tensor
     dispatch_args: spy.Tensor
+    # The dead-splat test (#68): one word per splat each when the run uses them, else one word in all, so
+    # they cost no memory when off. Float bits of the decayed peak blend weight, and the last rendered step.
+    peak_weight: spy.Tensor | None = None
+    last_rendered: spy.Tensor | None = None
+    dead_count: spy.Tensor | None = None   # splats found dead on a tick: [weight, not rendered, not finite]
 
 
 @dataclass
@@ -449,6 +455,8 @@ def allocate(
     _allocator=None,
     *,
     ppisp_view_count: int = 0,
+    peak_weight: bool = False,
+    last_rendered: bool = False,
 ) -> GaussianBuffers:
     """Allocate everything forward, backward, Adam and densification use."""
     types = _reflect_types(shared_data_module)
@@ -528,6 +536,10 @@ def allocate(
         pre_count=allocator.uint_buffer("densification.pre_count", 1),
         post_count=allocator.uint_buffer("densification.post_count", 1),
         dispatch_args=allocator.indirect_buffer("densification.dispatch_args"),
+        peak_weight=allocator.uint_buffer("densification.peak_weight", max_splats if peak_weight else 1),
+        last_rendered=allocator.uint_buffer(
+            "densification.last_rendered", max_splats if last_rendered else 1),
+        dead_count=allocator.uint_buffer("densification.dead_count", DEAD_RULES),
     )
     adam = AdamResources(adam_state, allocator.indirect_buffer("adam_dispatch_args"))
     mip = MipResources(

@@ -54,6 +54,10 @@ class DensificationProperties:
     track_blend_weight: bool = False
     # Accumulate the per-step screen gradient densification thresholds on.
     track_screen_grad: bool = True
+    # Keep each splat's decayed peak blend weight max(alpha * T) (the dead-splat test, #68).
+    track_peak: bool = False
+    # Store the step on each splat the backward renders (the not-rendered test, #68).
+    track_rendered: bool = False
             
 
 @dataclass(frozen=True)
@@ -94,6 +98,45 @@ class RegularizationConfig:
         if not self.colour_range or self.colour_range_weight <= 0.0:
             return 0.0, 0.0
         return self.colour_range_weight, COLOUR_RANGE_LOW_FACTOR * self.colour_range_weight
+
+
+# A splat is "large" in the dead-splat statistics above this share of the scene extent (1 m at 100 m).
+LARGE_SPLAT_PER_EXTENT = 0.01
+
+
+@dataclass(frozen=True)
+class DeadSplatConfig:
+    """The dead-splat test of the densify ticks (#68), off by default.
+
+    A splat is dead when its peak contribution w = max alpha * T, decayed with a half-life of one epoch,
+    is under ``weight``; when no view rendered it for ``after_epochs`` epochs; or when its mean, scale
+    or rotation is not finite. ``stats`` only measures: a log line per tick, nothing is removed by it.
+    """
+    weight: float = 0.0               # the starting floor tau on w; 0 = rule 2 off
+    after_epochs: float = 0.0         # 0 = rule 3 off
+    max_dead_fraction: float = 0.02   # above this share dead by rule 2, the floor backs off
+    min_weight: float = 0.005         # the lowest the floor backs off to
+    stats: bool = False
+
+    @property
+    def tracks_peak(self) -> bool:
+        return self.weight > 0.0 or self.stats
+
+    @property
+    def prunes(self) -> bool:
+        """Whether densify ticks remove dead splats (``stats`` alone only measures)."""
+        return self.weight > 0.0 or self.after_epochs > 0.0
+
+    @property
+    def enabled(self) -> bool:
+        """Whether the backward tracks the peak or the rendered step, for the test or its statistics."""
+        return self.tracks_peak or self.after_epochs > 0.0
+
+
+def tracking_buffers(dead: DeadSplatConfig | None) -> dict[str, bool]:
+    """Which per-splat tracking buffers a run allocates at full size (4 B per splat each)."""
+    dead = dead or DeadSplatConfig()
+    return {"peak_weight": dead.tracks_peak, "last_rendered": dead.enabled}
 
 
 @dataclass(frozen=True)
@@ -137,6 +180,7 @@ class IterationEvents:
     mip_after_densify: bool   # recompute the 3D filter inside the densify block
     mip_periodic: bool         # standalone periodic recompute past densify_to
     blend_prune: bool = False  # this densify tick also prunes by blend weight
+    after_reset: bool = False  # an opacity reset fell in the window this densify tick ends
 
 @dataclass(frozen=True)
 class StbnVariables:

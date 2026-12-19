@@ -33,6 +33,7 @@ from engine.backend.render.pipeline import (
 )
 from engine.config.config import (
     MIP_MIN_DEPTH_PER_EXTENT,
+    tracking_buffers,
     DensificationProperties,
     IterationContextualVariables,
     StbnVariables,
@@ -615,13 +616,15 @@ class TrainingApplication:
         streamed_bytes = (len(scene.train_indices) * scene.width * scene.height * 4
                           if self.device.info.type == spy.DeviceType.metal else 0)
         ppisp_view_count = len(scene.train_indices) if self._config.ppisp else 0
+        # The dead-splat tracking buffers (#68), counted only when the run uses them.
+        tracking = tracking_buffers(self._config.dead_splats)
 
         def cost(capacity: int) -> int:
             shape = {"max_splats": capacity, "width": scene.width,
                      "height": scene.height, "sh_degree": args.sh_degree}
             total = estimate_pipeline_bytes(
                 module, structure_aware=structure, max_sort_pairs=args.max_sort_pairs,
-                ppisp_view_count=ppisp_view_count, **shape)
+                ppisp_view_count=ppisp_view_count, tracking=tracking, **shape)
             if not args.no_viewer:
                 total += estimate_pipeline_bytes(module, viewer_only=True, **shape)
             return total + (streamed_bytes if self._stream_targets else resident_bytes)
@@ -631,7 +634,7 @@ class TrainingApplication:
                      "height": scene.height, "sh_degree": args.sh_degree}
             found = estimate_pipeline_largest_buffer(
                 module, structure_aware=structure, max_sort_pairs=args.max_sort_pairs,
-                ppisp_view_count=ppisp_view_count, **shape)
+                ppisp_view_count=ppisp_view_count, tracking=tracking, **shape)
             if not args.no_viewer:
                 found = max(found, estimate_pipeline_largest_buffer(module, viewer_only=True, **shape),
                             key=lambda item: item[1])
@@ -810,6 +813,8 @@ class TrainingApplication:
             morton_world_max=scene.morton_max,
             extinction_hardness_schedule=self.extinction_hardness_schedule,
             queue_limiter=queue_limiter,
+            dead_splats=config.dead_splats,
+            epoch_steps=len(scene.train_indices),
         )
 
         self.runtime = TrainingRuntime(
@@ -1061,6 +1066,7 @@ class TrainingLoop:
         self.runtime = runtime
         self.densify_mode = config.densify_mode
         self.densify_config = config.densify
+        self.dead_splats = config.dead_splats
         self.ppisp_enabled = config.ppisp
         self.target_textures = target_textures
         self.structure_textures = structure_textures
@@ -1236,6 +1242,8 @@ class TrainingLoop:
                     structure_kwargs={"per_view_grad_thresh": (self.args.sad_freq_grad_threshold * self.scene.width * self.scene.height * 3.0) if score else None},
                     track_blend_weight=self._tracks_blend_weight(self.training_step),
                     track_screen_grad=self._tracks_screen_grad(self.training_step),
+                    track_peak=self._tracks_peak(self.training_step),
+                    track_rendered=self._tracks_rendered(self.training_step),
                 ),
                 contextual_stbn=self._stbn_variables(camera_index),
                 ppisp_view_index=camera_index if self.ppisp_enabled else None,
@@ -1367,6 +1375,17 @@ class TrainingLoop:
         first_window = schedule.blend_prune_start - schedule.densify_every
         return (schedule.prune_blend_weight > 0.0
                 and first_window < training_step <= schedule.densify_to)
+
+    def _in_densify_window(self, training_step: int) -> bool:
+        return (self.densify_mode != DensificationMode.NONE
+                and self.args.densify_from < training_step <= self.args.densify_to)
+
+    def _tracks_peak(self, training_step: int) -> bool:
+        """The dead-splat test's peak (#68) is read on densify ticks only: tracked in their window."""
+        return self.dead_splats.tracks_peak and self._in_densify_window(training_step)
+
+    def _tracks_rendered(self, training_step: int) -> bool:
+        return self.dead_splats.enabled and self._in_densify_window(training_step)
 
     def _tracks_screen_grad(self, training_step: int) -> bool:
         """No densify tick reads the screen gradient after the last one."""

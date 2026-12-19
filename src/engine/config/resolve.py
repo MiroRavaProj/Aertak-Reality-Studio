@@ -11,6 +11,7 @@ from engine.config.config import (
     NEAR_PER_EXTENT,
     AdamLRs,
     AppearanceConfig,
+    DeadSplatConfig,
     DensifyConfig,
     LossConfig,
     RasterConfig,
@@ -66,6 +67,7 @@ class RunConfig:
     # Scale and rotation LR multipliers at the first and the last step.
     scale_rotation_lr_decay: tuple[float, float]
     ppisp: bool = False
+    dead_splats: DeadSplatConfig = DeadSplatConfig()
 
     @classmethod
     def from_args(cls, args: argparse.Namespace, scene_extent: float) -> RunConfig:
@@ -122,6 +124,7 @@ class RunConfig:
                                    else args.position_lr_max_steps),
             scale_rotation_lr_decay=scale_rotation_lr_decay,
             ppisp=args.ppisp,
+            dead_splats=_dead_splats(args),
         )
 
 
@@ -189,6 +192,16 @@ def _sh_band_interval(args: argparse.Namespace, optimization_steps: int) -> int:
     if args.sh_degree <= 0:
         return max(1, optimization_steps)
     return max(1, optimization_steps // (2 * args.sh_degree))
+
+
+def _dead_splats(args: argparse.Namespace) -> DeadSplatConfig:
+    # getattr: namespaces built before #68 (tests, older callers) have none of these flags.
+    return DeadSplatConfig(
+        weight=float(getattr(args, "dead_weight", 0.0)),
+        after_epochs=float(getattr(args, "dead_after_epochs", 0.0)),
+        max_dead_fraction=float(getattr(args, "max_dead_fraction", DeadSplatConfig.max_dead_fraction)),
+        stats=bool(getattr(args, "dead_splat_stats", False)),
+    )
 
 
 def _stbn(args: argparse.Namespace) -> StbnConfig:

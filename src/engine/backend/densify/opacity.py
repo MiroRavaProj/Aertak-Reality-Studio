@@ -17,11 +17,15 @@ class OpacityReset(ComputePass):
     KERNELS = {"reset": ("densify/opacity_reset.slang", "resetOpacity")}
 
     def __init__(self, commands: CommandRecorder, kernels: KernelLibrary, *,
-                 primitive: PrimitiveStorage, adam: AdamResources, capacity: int) -> None:
+                 primitive: PrimitiveStorage, adam: AdamResources, capacity: int,
+                 peak=None) -> None:
         super().__init__(commands, kernels)
         self._primitive = primitive
         self._adam = adam
         self._capacity = capacity
+        # PeakTracker (#68): the peaks are scaled with the opacity, or every peak would be from before a
+        # reset and the dead test would find nothing until they decayed.
+        self._peak = peak
 
     def reset(self, cfg) -> None:
         """Clamp to ``cfg.t_opacity_reset_value``, or decay by ``cfg.reset_decay``
@@ -35,6 +39,8 @@ class OpacityReset(ComputePass):
         self._record(marker, float(value), _CLAMP)
 
     def _record(self, marker: str, value: float, mode: int) -> None:
+        if self._peak is not None:
+            self._peak.scale_for_opacity(value, mode)
         self._dispatch(self._k.reset, marker,
             thread_count=[self._capacity, 1, 1],
             gaussians=self._primitive.values.storage,

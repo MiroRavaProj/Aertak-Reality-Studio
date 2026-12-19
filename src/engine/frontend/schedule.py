@@ -80,9 +80,10 @@ class TrainingSchedule:
         mip_after_densify = c.mip_enabled and do_densify
         mip_periodic = (c.mip_enabled and it > c.densify_to and it % 100 == 0
                         and (it < c.optimization_steps - 100 or (c.until_convergence and it > c.optimization_steps)))
+        after_reset = do_densify and self._reset_in_window(it)
         blend_prune = (do_densify and c.prune_blend_weight > 0.0
                        and it >= c.blend_prune_start
-                       and not self._reset_in_window(it))
+                       and not after_reset)
 
         return IterationEvents(
             iteration=it,
@@ -98,6 +99,7 @@ class TrainingSchedule:
             mip_after_densify=mip_after_densify,
             mip_periodic=mip_periodic,
             blend_prune=blend_prune,
+            after_reset=after_reset,
         )
 
     def last_structure_tick(self) -> int:

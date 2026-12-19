@@ -7,6 +7,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+import numpy as np
+
+from engine.backend.densify.peak import adapt_dead_weight, dead_splat_stats
+from engine.config.config import LARGE_SPLAT_PER_EXTENT, DeadSplatConfig
 from engine.config.config_types import DensificationMode
 
 if TYPE_CHECKING:
@@ -46,6 +50,8 @@ class DensificationController:
         morton_world_max,
         extinction_hardness_schedule: "ExtinctionHardnessSchedule",
         queue_limiter: "QueueLimiter",
+        dead_splats: DeadSplatConfig | None = None,
+        epoch_steps: int = 1,
     ) -> None:
         self._pipeline = pipeline
         self._args = args
@@ -60,6 +66,10 @@ class DensificationController:
         self._morton_world_max = morton_world_max
         self._extinction_hardness_schedule = extinction_hardness_schedule
         self._queue_limiter = queue_limiter
+        self._dead = dead_splats or DeadSplatConfig()
+        self._epoch_steps = max(int(epoch_steps), 1)
+        # The dead-splat floor on the peak (#68), adapted tick by tick.
+        self.dead_floor = self._dead.weight
 
     def run(self, it: int, ev: "IterationEvents", cur_n_gaussians: int) -> DensifyOutcome:
         """Execute one densify tick and return its outcome; reporting is the caller's job."""
@@ -79,6 +89,7 @@ class DensificationController:
         extinction_hardness_schedule.notify_first_densification(it)
 
         stats = {}
+        dead_test = self._arm_dead_test(it, ev)
 
         sad_carry_eta = (mode == DensificationMode.STRUCTURE_AWARE
                          and not do_structure_step)
@@ -115,6 +126,8 @@ class DensificationController:
             )
         if pipeline.last_submit_id:
             queue_limiter.record(pipeline.last_submit_id)
+        if dead_test is not None:
+            stats = {**stats, **self._finish_dead_test(it, ev, dead_test)}
         commands = pipeline.commands
         with commands.recording("densify_tracking"), commands.marker_group("densify_tracking"):
             pipeline.densify_stats.clear()
@@ -138,3 +151,60 @@ class DensificationController:
 
         return DensifyOutcome(
             iteration=it, count=cur_n_gaussians, kind=kind, stats=stats)
+
+    def _arm_dead_test(self, it: int, ev: "IterationEvents") -> dict | None:
+        """Arm the dead-splat test for this tick (#68); returns what it was armed with, or None when off."""
+        dead, pipeline = self._dead, self._pipeline
+        tracker = pipeline.peak
+        if not dead.enabled or tracker is None or not tracker.carries:
+            return None
+        step = pipeline.iteration
+        stale_steps = round(dead.after_epochs * self._epoch_steps)
+        # The tick after a reset skips the peak rule: the reset itself lowered every peak.
+        floor = self.dead_floor if dead.weight > 0.0 and not ev.after_reset else 0.0
+        armed = {"step": step, "floor": floor, "stale_steps": stale_steps, "stats": None,
+                 "prunes": dead.prunes}
+        if dead.stats:
+            armed["stats"] = self._measure(step, stale_steps)
+        if dead.prunes:   # --dead-splat-stats alone removes nothing
+            tracker.arm_tick(min_weight=floor, stale_steps=stale_steps)
+            for densifier in (pipeline.simple_densifier, pipeline.structure_densifier):
+                if densifier is not None:
+                    densifier.set_tick_step(step)
+        return armed
+
+    def _measure(self, step: int, stale_steps: int) -> dict:
+        """Phase 1: what the test would remove on this tick, before anything is (one readback)."""
+        pipeline = self._pipeline
+        tracker = pipeline.peak
+        tracker.rebase_now(step)
+        records = pipeline.primitives.read()
+        peaks, last = tracker.read(records.shape[0])
+        if not tracker.tracks_peak:
+            peaks = np.ones(records.shape[0], np.float32)
+        floor = self.dead_floor if self._dead.weight > 0.0 else 0.05
+        report = dead_splat_stats(
+            peaks, last, records["opacity"], records["log_scale"], step=step, floor=floor,
+            stale_steps=stale_steps or 2 * self._epoch_steps, t_opacity=float(self._args.t_opacity),
+            large_scale=LARGE_SPLAT_PER_EXTENT * float(self._extent))
+        print(report.line(step, floor), flush=True)
+        return {f"dead_stats_{key}": value for key, value in report.record().items()}
+
+    def _finish_dead_test(self, it: int, ev: "IterationEvents", armed: dict) -> dict:
+        """Read the tick's dead counts back and adapt the floor for the next tick."""
+        if not armed["prunes"]:
+            return dict(armed["stats"] or {})
+        pipeline = self._pipeline
+        pipeline.runtime.wait_for_submit(pipeline.last_submit_id)
+        by_weight, by_stale, not_finite = (int(v) for v in pipeline.peak.read_dead_counts())
+        live = int(pipeline.buffers.densification.pre_count.storage.to_numpy().view(np.uint32)[0])
+        floor = armed["floor"]
+        if self._dead.weight > 0.0 and floor > 0.0:
+            self.dead_floor = adapt_dead_weight(
+                self.dead_floor, by_weight, live, start=self._dead.weight,
+                max_fraction=self._dead.max_dead_fraction, lowest=self._dead.min_weight)
+        if by_weight or by_stale or not_finite:
+            print(f"iter {it}: dead splats pruned: {by_weight:,} by peak < {floor:.4f}, "
+                  f"{by_stale:,} not rendered, {not_finite:,} not finite, of {live:,}", flush=True)
+        return {"dead_by_weight": by_weight, "dead_not_rendered": by_stale, "dead_not_finite": not_finite,
+                "dead_floor": floor, "dead_floor_next": self.dead_floor, **(armed["stats"] or {})}

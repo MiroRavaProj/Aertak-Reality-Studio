@@ -12,6 +12,7 @@ from engine.backend.compute.algorithms import PrefixScan
 from engine.backend.compute.gpu import CommandRecorder
 from engine.backend.compute.kernels import KernelLibrary
 from engine.backend.compute.passes import ComputePass
+from engine.backend.densify.peak import PeakTracker, dead_test_off
 from engine.backend.memory.arena import ArenaCommitter
 from engine.backend.memory.buffers import (
     AdamResources,
@@ -40,6 +41,8 @@ class Densifier(ComputePass):
         "scatter_compact_adam_rest": (_COMPACT, "scatterCompactAdamRestPlanes"),
         "scatter_compact_eta_only": (_COMPACT, "scatterCompactEtaOnly"),
     }
+    # The dead-splat test's tracker (#68); None leaves every rule off and carries nothing.
+    peak: PeakTracker | None = None
 
     def __init__(
         self,
@@ -68,6 +71,7 @@ class Densifier(ComputePass):
         self._width = width
         self._height = height
         self._capacity = capacity
+        self._tick_step = 0
         self.focus_on()
 
     def focus_on(self, center=(0.0, 0.0, 0.0), half=(EVERYWHERE,) * 3, yaw_deg: float = 0.0) -> None:
@@ -123,6 +127,22 @@ class Densifier(ComputePass):
             total=r.post_count.storage,
             num_gaussians_counter=self._primitive.active_count.storage)
         return offsets
+
+    def _dead_test(self) -> dict:
+        """The decide kernels' dead-splat bindings for this tick, rules off unless the tracker was armed."""
+        if self.peak is None:
+            r = self._resources
+            return {"peak_weight": r.peak_weight.storage, "last_rendered": r.last_rendered.storage,
+                    "dead_count": r.dead_count.storage, "dead_test": dead_test_off()}
+        return self.peak.record_tick(self._tick_step)
+
+    def set_tick_step(self, step: int) -> None:
+        """The step of the coming tick, in the unit the backward writes last_rendered in."""
+        self._tick_step = int(step)
+
+    def _inherit_tracking(self, tail_offsets: spy.Tensor) -> None:
+        if self.peak is not None:
+            self.peak.inherit(tail_offsets)
 
     def _build_prune_mask(self) -> None:
         r = self._resources
@@ -186,6 +206,10 @@ class Densifier(ComputePass):
                 self._sh.adam_rest, k.scatter_compact_adam_rest,
                 "scatter_compact_adam_rest", self._sh.moment_planes, live_count,
                 valid_mask=r.valid_mask.storage, scan=scan_offsets.storage)
+
+        if self.peak is not None and self.peak.carries:
+            self.peak.permute(self._arena, k.scatter_compact_adam_rest, "scatter_compact", live_count,
+                              valid_mask=r.valid_mask.storage, scan=scan_offsets.storage)
 
         self._snapshot_count(live_count, primitive.active_count)
         if carry_eta:

@@ -11,6 +11,7 @@ from collections.abc import Sequence
 from engine.backend.compute.device import default_backend
 from engine.common.lens import parse_strength
 from engine.config.config import (
+    DeadSplatConfig,
     DensifyConfig,
     LossConfig,
     RasterConfig,
@@ -136,6 +137,22 @@ def build_parser() -> argparse.ArgumentParser:
                          "of the distance, for soft backgrounds. Only active after the first opacity reset.")
     _shared(parser, "prune_blend_weight")
     _shared(parser, "prune_blend_from")
+    dead = parser.add_argument_group(
+        "dead-splat test (#68): prune the splats that are never the main contribution to any pixel")
+    dead.add_argument("--dead-weight", type=float, default=DeadSplatConfig.weight,
+                      help="on densify ticks, prune splats whose peak blend weight max(alpha * T) over "
+                           "every pixel, decayed with a half-life of one epoch, is under this (0.05 to "
+                           "start; it backs off by itself where many splats are faint). 0 = off (default).")
+    dead.add_argument("--dead-after-epochs", type=float, default=DeadSplatConfig.after_epochs,
+                      help="on densify ticks, prune splats no view rendered for this many epochs "
+                           "(2 to start). 0 = off (default).")
+    dead.add_argument("--max-dead-fraction", type=float, default=DeadSplatConfig.max_dead_fraction,
+                      help="share of splats dead by --dead-weight on one tick above which the floor "
+                           "backs off for the next tick (default 0.02).")
+    dead.add_argument("--dead-splat-stats", action="store_true", default=DeadSplatConfig.stats,
+                      help="measure only: log on each densify tick how many splats each dead-splat rule "
+                           "would remove, the peak's p10/p50/p90 and the share of large faint splats. "
+                           "Reads the splats back on every tick.")
     _shared(parser, "reset_every")
     parser.add_argument("--opacity-reg", type=float,
                         default=RegularizationConfig.opacity_weight)
