@@ -248,8 +248,11 @@ class PeakTracker(ComputePass):
         last = np.frombuffer(r.last_rendered.storage.to_numpy().tobytes(), dtype=np.uint32)
         return peaks[:count].copy(), last[:count].copy()
 
-    def inherit(self, tail_offsets: spy.Tensor) -> None:
-        """Children take their parent's values; right after a split, while the scan still holds."""
+    def inherit(self, tail_offsets: spy.Tensor, split_peak_scale: float = 1.0) -> None:
+        """Children take their parent's values; right after a split, while the scan still holds.
+
+        ``split_peak_scale`` is the opacity factor of a SPLIT's halves (k of the long-axis split, #69): the
+        parent's peak is scaled by it in both slots. 1 leaves the peaks as they are."""
         if not self.carries:
             return
         r = self._resources
@@ -259,7 +262,9 @@ class PeakTracker(ComputePass):
             pre_count_buf=r.pre_count.storage,
             post_count_buf=r.post_count.storage,
             **self.buffers(),
+            action=r.actions.storage,
             carry_peak=int(self.tracks_peak), carry_rendered=int(self.tracks_rendered),
+            split_peak_scale=float(split_peak_scale),
             max_splats=self._capacity)
 
     def permute(self, arena, kernel, marker: str, live_count: spy.Tensor, **permutation) -> None:

@@ -8,7 +8,7 @@ import math
 
 import slangpy as spy
 
-from engine.backend.compute.algorithms import PrefixScan
+from engine.backend.compute.algorithms import PrefixScan, RadixSort
 from engine.backend.compute.gpu import CommandRecorder
 from engine.backend.compute.kernels import KernelLibrary
 from engine.backend.compute.passes import ComputePass
@@ -21,6 +21,7 @@ from engine.backend.memory.buffers import (
     PrimitiveStorage,
     SphericalHarmonicsResources,
 )
+from engine.config.config import LONG_AXIS_OPACITY
 
 _DISPATCH = "densify/densify_dispatch.slang"
 _COMPACT = "densify/scatter_compact.slang"
@@ -44,6 +45,20 @@ class Densifier(ComputePass):
     }
     # The dead-splat test's tracker (#68); None leaves every rule off and carries nothing.
     peak: PeakTracker | None = None
+    # The SPLIT action's rule (#69): 0 = 3DGS, 1 = the long-axis halves with opacity k each.
+    split_rule: int = 0
+    split_opacity: float = LONG_AXIS_OPACITY[0]
+
+    def set_split(self, rule: int, opacity: float) -> None:
+        """The split rule and k of the coming ticks (recycle.SPLIT_RULE_IDS; k from recycle.split_opacity)."""
+        self.split_rule, self.split_opacity = int(rule), float(opacity)
+
+    def _split_kwargs(self) -> dict:
+        return {"split_rule": self.split_rule, "split_opacity": self.split_opacity}
+
+    def _split_peak_scale(self) -> float:
+        """What a SPLIT does to the parent's peak: the long-axis halves have k times its opacity."""
+        return self.split_opacity if self.split_rule == 1 else 1.0
 
     def __init__(
         self,
@@ -60,8 +75,10 @@ class Densifier(ComputePass):
         width: int,
         height: int,
         capacity: int,
+        sort: RadixSort | None = None,
     ) -> None:
         super().__init__(commands, kernels)
+        self._sort = sort   # recycling ticks draw their sources with it (#69)
         self._primitive = primitive
         self._adam = adam
         self._resources = resources
@@ -162,9 +179,9 @@ class Densifier(ComputePass):
         """The step of the coming tick, in the unit the backward writes last_rendered in."""
         self._tick_step = int(step)
 
-    def _inherit_tracking(self, tail_offsets: spy.Tensor) -> None:
+    def _inherit_tracking(self, tail_offsets: spy.Tensor, split_peak_scale: float = 1.0) -> None:
         if self.peak is not None:
-            self.peak.inherit(tail_offsets)
+            self.peak.inherit(tail_offsets, split_peak_scale)
 
     def _build_prune_mask(self) -> None:
         r = self._resources

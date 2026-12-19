@@ -4,6 +4,7 @@
 #include "../common/types.slang"
 #include "../common/math.slang"   // SH_C0, shDC
 #include "../common/view_size.slang"
+#include "mean_noise.slang"
 
 #include "common/execution.slang"
 
@@ -27,6 +28,14 @@ struct AdamConfig
     float colour_range_lo;
     // lambda(t) of the opacity regularizer on the splats rendered at `step` (#70); 0 turns it off.
     float opacity_reg;
+    // Exploration noise on the means of faint rendered splats (#72), see mean_noise.slang. mean_noise is this
+    // step's dimensionless scale, lambda_n * lr_mean(t) / lr_mean(0); 0 turns it off. mean_noise_opacity: the
+    // opacity at which the gate is half open. mean_noise_peak_scale > 0: the gate sees min(opacity, peak
+    // alpha * T), the stored peak times this factor (#68); 0 = opacity alone. mean_noise_seed: the run's seed.
+    float mean_noise;
+    float mean_noise_opacity;
+    float mean_noise_peak_scale;
+    uint mean_noise_seed;
     // View-relative size limit (#71). view_size_track != 0: fold this step's nearest camera distance into the
     // densify window and reset it. view_size_limit > 0: the hinge on the log-scales of splats over the limit,
     // view_size_penalty learning-rate steps per octave over it; decoupled (on the parameter, after the Adam
@@ -114,8 +123,11 @@ void adamStep(
     // projection_backward, and its minimum over the densify window. Read only with cfg.view_size_track.
     RWStructuredBuffer<uint> view_distance,
     RWStructuredBuffer<uint> view_distance_window,
-    // The step the backward last rendered each splat (#68); read only when cfg.opacity_reg > 0.
+    // The step the backward last rendered each splat (#68); read only when cfg.opacity_reg > 0 or
+    // cfg.mean_noise > 0.
     StructuredBuffer<uint> last_rendered,
+    // Float bits of each splat's stored peak alpha * T (#68); read only when cfg.mean_noise_peak_scale > 0.
+    StructuredBuffer<uint> peak_weight,
     uniform AdamConfig cfg,
     uniform float pixels_per_step)
 {
@@ -190,6 +202,19 @@ void adamStep(
 
     g.mean = adam_vec3(g.mean, g_mean, s.mean_m, s.mean_v,
                        cfg.lr_mean, cfg.bias_correction1, cfg.bias_correction2);
+
+    // Exploration noise (#72), from the shape and opacity the step rendered, on the parameter only: the moments
+    // keep describing the photo loss. A splat whose gate is shut is left bit for bit as Adam left it.
+    if (cfg.mean_noise > 0.0 && last_rendered[idx] == cfg.step)
+    {
+        float seen = sigmoid(g.opacity);
+        if (cfg.mean_noise_peak_scale > 0.0)
+            seen = min(seen, asfloat(peak_weight[idx]) * cfg.mean_noise_peak_scale);
+        float gate = meanNoiseGate(seen, cfg.mean_noise_opacity);
+        if (gate > MEAN_NOISE_MIN_GATE)
+            g.mean += meanNoiseStep(cfg.mean_noise, gate, g.log_scale, g.rot_quat,
+                                    meanNoiseNormal(meanNoiseKey(cfg.mean_noise_seed, cfg.step, idx)));
+    }
 
     // The view-size hinge, from the parameters the step rendered (before this update).
     float3 size_push = float3(0.0);

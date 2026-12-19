@@ -41,6 +41,7 @@ PPISP_GRADIENT_SHARDS = 64
 # A view distance no camera has set yet (common/view_size.slang).
 VIEW_DISTANCE_UNSEEN = 0xFFFFFFFF
 DEAD_RULES = 3   # the dead-splat counters: peak weight, not rendered, not finite
+RECYCLE_PLAN_WORDS = 8   # engine.backend.densify.recycle.PLAN_WORDS and recycle.slang's PLAN_WORDS
 
 
 def ceil_div(a: int, b: int) -> int:
@@ -214,6 +215,9 @@ class DensificationResources:
     peak_weight: spy.Tensor | None = None
     last_rendered: spy.Tensor | None = None
     dead_count: spy.Tensor | None = None   # splats found dead on a tick: [weight, not rendered, not finite]
+    # A recycling tick's counts (#69), engine.backend.densify.recycle.PLAN_*: 32 bytes in all. Its sort keys and
+    # dead list use the idle sort buffers, so recycling costs no memory per splat.
+    recycle_plan: spy.Tensor | None = None
 
 
 @dataclass
@@ -556,6 +560,7 @@ def allocate(
         last_rendered=allocator.uint_buffer(
             "densification.last_rendered", max_splats if last_rendered else 1),
         dead_count=allocator.uint_buffer("densification.dead_count", DEAD_RULES),
+        recycle_plan=allocator.uint_buffer("densification.recycle_plan", RECYCLE_PLAN_WORDS),
     )
     adam = AdamResources(adam_state, allocator.indirect_buffer("adam_dispatch_args"))
     mip = MipResources(
