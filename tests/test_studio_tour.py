@@ -269,3 +269,8 @@ def test_the_dialog_says_how_many_photos_a_video_gives(context, monkeypatch, tmp
                                                  "video_blur": video.STUDIO_BLUR, **rules}
     dialog["blur"] = dialog["repeat"] = False  # Every photo, as before 0.5.3.
     assert window.ui._video_settings(dialog) == {"videos": True, "video_rate": 0, "video_every": 15}
+    dialog["how"], dialog["budget"] = 2, 250  # About so many from them all.
+    said.clear()
+    window.frames()
+    assert "About 250 photos from 2 videos. They are saved in the project." in said
+    assert window.ui._video_settings(dialog) == {"videos": True, "video_rate": 0, "video_photos": 250}

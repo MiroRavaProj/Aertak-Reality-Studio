@@ -298,7 +298,7 @@ def _new_folder(project: Project, name: str) -> Path:
 
 
 def add_video(project: Project, video: Path, rate: float, progress=None, every: int = 0, start: float = 0.0,
-              end: float = 0.0, blur: float = 0.0, repeat: int = 0) -> dict:
+              end: float = 0.0, blur: float = 0.0, repeat: int = 0, view: bool = False, photos: int = 0) -> dict:
     """The entry for the photos taken from a video, ``rate`` per second (0 follows the camera) or one every ``every``
     frames, from ``start`` to ``end`` seconds (0: its end), without those blurred by more than ``blur`` pixels or
     differing from the last by fewer than ``repeat`` bits (0: none left out). They are always in the project; the video
@@ -307,12 +307,62 @@ def add_video(project: Project, video: Path, rate: float, progress=None, every: 
     video = Path(video).resolve()
     target = _new_folder(project, video.stem)
     try:
-        count = extract_apart(video, target, rate, progress, every, start, end, blur, repeat)
+        count = extract_apart(video, target, rate, progress, every, start, end, blur, repeat, view, photos)
     except BaseException:
         shutil.rmtree(target, ignore_errors=True)
         raise
     return {"folder": target.relative_to(project.folder).as_posix(), "from": str(video),
             "kept": False, "count": count}
+
+
+def add_planned(project: Project, videos: list[Path], photos: int, progress_for, start: float = 0.0,
+                end: float = 0.0, blur: float = 0.0, repeat: int = 0, view: bool = False) -> tuple[list[dict], list[str]]:
+    """The entries for about ``photos`` taken from these videos together, and what went wrong with some of them. They
+    are shared by length between ordinary and 360° videos, whose movements do not mean the same; the ordinary videos'
+    share is spaced alike over all of them (:func:`engine.survey.video.plan`), the 360° videos' evenly in time."""
+    from engine.survey.video import AUTO, MAX_RATE, MIN_RATE, extract_apart, plan, probe
+    entries, problems, kinds = [], [], {}
+    for video in videos:
+        try:
+            found = probe(video)
+            kinds.setdefault(found.panorama, []).append((Path(video).resolve(), found.length(start, end)))
+        except (OSError, ValueError) as error:
+            problems.append(str(error))
+    seconds = {kind: sum(s for _, s in them) for kind, them in kinds.items()}
+    share = {kind: max(1, round(photos * s / max(sum(seconds.values()), 1e-6))) for kind, s in seconds.items()}
+
+    def entry(target: Path, video: Path, count: int) -> dict:
+        return {"folder": target.relative_to(project.folder).as_posix(), "from": str(video), "kept": False,
+                "count": count}
+
+    for video, _ in kinds.get(True, []):  # 360°: evenly.
+        rate = min(MAX_RATE, max(MIN_RATE, share[True] / max(seconds[True], 1e-6)))
+        try:
+            entries.append(add_video(project, video, rate, progress_for(video.name), 0, start, end, blur, repeat))
+        except (OSError, ValueError) as error:
+            problems.append(str(error))
+    measured = []
+    for video, _ in kinds.get(False, []):
+        target = _new_folder(project, video.stem)
+        try:
+            measured.append((video, target, extract_apart(video, target, AUTO, progress_for(video.name), 0, start, end,
+                                                          blur, repeat, view, share[False], measure=True)))
+        except BaseException as error:
+            shutil.rmtree(target, ignore_errors=True)
+            if not isinstance(error, (OSError, ValueError)):
+                raise
+            problems.append(str(error))
+    chosen = plan([m for _, _, m in measured], share[False]) if measured else []
+    for (video, target, _), keep in zip(measured, chosen):
+        try:
+            entries.append(entry(target, video, extract_apart(video, target, AUTO, progress_for(video.name), 0, start,
+                                                              end, blur, repeat, view, share[False], chosen=keep)))
+        except BaseException as error:
+            shutil.rmtree(target, ignore_errors=True)
+            if not isinstance(error, (OSError, ValueError)):
+                raise
+            problems.append(str(error))
+    return entries, problems
 
 
 def add_photos(project: Project, chunk_id: str, folder: Path, keep: bool = False,

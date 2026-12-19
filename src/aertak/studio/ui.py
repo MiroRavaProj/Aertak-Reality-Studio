@@ -672,9 +672,10 @@ class StudioPanels:
     @staticmethod
     def _video_choices() -> dict:
         """``found``: what is in each chosen folder or video, None while it is being looked at. ``how``: let Aertak
-        choose the frames, or one every ``every``; from ``start`` to ``end`` seconds (0: the end) of one video,
+        choose the frames, or one every ``every``, or about ``budget`` from all; from ``start`` to ``end`` seconds (0: the
+        end) of one video,
         shown at ``time``; ``blur`` and ``repeat``: leave out blurred and repeated photos."""
-        return {"found": {}, "videos": False, "how": 0, "every": 10, "start": 0.0, "end": 0.0, "time": 0.0,
+        return {"found": {}, "videos": False, "how": 0, "every": 10, "budget": 300, "start": 0.0, "end": 0.0, "time": 0.0,
                 "blur": False, "repeat": True, "playing": False, "preview": None, "texture": None}
 
     @staticmethod
@@ -699,8 +700,10 @@ class StudioPanels:
     @staticmethod
     def _video_settings(d: dict) -> dict:
         how = {"videos": d["videos"] or None, "video_rate": AUTO}
-        if d["how"]:
+        if d["how"] == 1:
             how["video_every"] = d["every"]
+        elif d["how"] == 2:
+            how["video_photos"] = d["budget"]
         if d["start"] or d["end"]:
             how["video_start"], how["video_end"] = round(d["start"], 3), round(d["end"], 3)
         if d.get("blur"):
@@ -879,8 +882,10 @@ class StudioPanels:
         some = (f"{len(videos):,}{' 360°' if around == len(videos) else ''} video{'s' if len(videos) > 1 else ''}")
         tips = ("Takes more photos where the camera moves or turns fast, so that they still overlap, and fewer where "
                 "it is slow. Each is the sharpest frame of its moment.",
-                "The sharpest of each run of so many frames; 1 takes every frame.")
-        for n, name in enumerate(("Let Aertak choose", "One every")):
+                "The sharpest of each run of so many frames; 1 takes every frame.",
+                "As Let Aertak choose, spaced alike so that all the videos together give about this many: more where "
+                "the camera moves fast. 360° videos share them evenly in time.")
+        for n, name in enumerate(("Let Aertak choose", "One every", "About")):
             if n:
                 imgui.same_line()
             if imgui.radio_button(name, d["how"] == n):
@@ -893,6 +898,13 @@ class StudioPanels:
                 d["every"] = max(1, min(1000, every))
                 imgui.same_line()
                 imgui.text_unformatted("frames")
+            if n == 2:
+                imgui.same_line()
+                imgui.set_next_item_width(56 * st.scale)
+                _, photos = imgui.input_int("##photos", d["budget"], 0)
+                d["budget"] = max(1, min(100000, photos))
+                imgui.same_line()
+                imgui.text_unformatted("photos")
         _, d["blur"] = imgui.checkbox("Leave out blurred photos", d["blur"])
         self._tip(f"A photo blurred by more than {STUDIO_BLUR:g} pixels beyond what the camera always leaves is left out, "
                   "for the sharp one nearest to it if there is one. Never three in a row. Off by default: in a fast "
@@ -904,7 +916,9 @@ class StudioPanels:
         if around:
             st._dim("360°: its photos are panoramas. To leave out who or what carries the camera, set Hide below a 360° "
                     "camera in the alignment step's advanced settings.")
-        if d["how"]:
+        if d["how"] == 2:
+            st._dim(f"About {d['budget']:,} photos from {some}. They are saved in the project.")
+        elif d["how"]:
             rates = {v.fps / d["every"] for v in videos}
             rate = f", {rates.pop():.3g} a second" if len(rates) == 1 else ""
             st._dim(f"About {sum(v.taken(d['every'], d['start'], d['end']) for v in videos):,} photos from "

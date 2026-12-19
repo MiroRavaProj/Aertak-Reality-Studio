@@ -402,3 +402,17 @@ def test_4k_is_read_by_fewer_processes_on_a_small_computer(monkeypatch):
         monkeypatch.setattr(budget, "host_memory_bytes", lambda gb=gb: gb * 2**30)
         found[gb] = [video._workers(video.Video(60, 30, w, h)) for w, h in ((3840, 2160), (1920, 1080))]
     assert found == {8: [1, 6], 16: [3, 8], 64: [8, 8]}
+
+
+def test_videos_share_the_photos_asked_for(lib, tmp_path):
+    folder = tmp_path / "clips"
+    clip(folder / "one.mp4", 4.0), clip(folder / "two.mp4", 2.0)
+    chunk = add(lib, lib.create("House"), [folder], video_rate=0, video_photos=12)
+    assert "problem" not in chunk
+    counts = [p["count"] for p in chunk["photos"]]
+    assert [p["folder"] for p in chunk["photos"]] == ["photos/one", "photos/two"]
+    assert 9 <= sum(counts) <= 12 and counts[0] > counts[1]
+    one = add(lib, lib.create("Shed"), [folder / "one.mp4"], video_rate=0, video_photos=5, video_spacing="view")
+    assert 3 <= one["photos"][0]["count"] <= 5
+    with pytest.raises(ValueError):
+        lib.add_folders(lib.create("Barn"), "chunk-1", [str(folder)], video_spacing="sideways")
