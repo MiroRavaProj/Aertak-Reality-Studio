@@ -132,3 +132,17 @@ def test_surface_tiles_are_files_that_share_their_borders(tmp_path, monkeypatch)
         e = Edges(m.faces)
         assert e.count.max() <= 2
     assert sum(t["triangles"] for t in tiles) == parts[0]["triangles"]
+
+
+def test_a_model_lists_its_mesh_files_from_the_index(tmp_path) -> None:
+    from aertak.projects import Project
+    project = Project(tmp_path / "project.json", {"id": "p", "name": "p", "chunks": [{"id": "c1"}]})
+    item = {"id": "gs-1", "chunk": "c1", "steps": []}
+    folder = project.item_folder("c1", "gs-1") / "mesh"
+    folder.mkdir(parents=True)
+    assert project.mesh_files(item) == []
+    (folder / "mesh.glb").write_bytes(b"x")
+    (folder / "mesh.json").write_text(json.dumps({"files": ["mesh.glb", "mesh.ply"]}))
+    assert [p.name for p in project.mesh_files(item)] == ["mesh.glb"]      # only what is there
+    item["steps"] = [{"step": "mesh", "state": "running"}]
+    assert project.mesh_files(item) == []                                   # not while it is made
