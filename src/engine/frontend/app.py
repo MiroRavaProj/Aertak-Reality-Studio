@@ -496,8 +496,8 @@ class TrainingApplication:
         pipeline = self._pipeline
         peak_pairs, overflows = (
             int(v) for v in pipeline.buffers.sort.stats.storage.to_numpy().view(np.uint32))
-        # The depth sort orders the splats a view sees: its peak is the most splats any view saw (#119 #122).
-        peak_visible = int(pipeline.buffers.raster.depth_sort.stats.storage.to_numpy().view(np.uint32)[0])
+        # The most splats any view saw, against the capacity (#119 #122).
+        peak_visible = int(pipeline.buffers.raster.visible_stats.storage.to_numpy().view(np.uint32)[1])
         owned = sum(allocated_bytes(pipeline.buffers).values())
         summary = {"max_splats": pipeline.max_splats,
                    "max_sort_pairs": pipeline.max_sort_pairs,

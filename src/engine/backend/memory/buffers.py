@@ -142,6 +142,8 @@ class RasterResources:
     # Splats sorted front to back once per view; pairs are then emitted in that order.
     depth_sort: SortResources
     depth_count: spy.Tensor
+    # [splats the current view sees, most any view saw]: counted when the pairs are laid out (#119 #122).
+    visible_stats: spy.Tensor
     tile_count_by_depth: spy.Tensor
     pair_offset_by_depth: spy.Tensor
     tile_start: spy.Tensor
@@ -430,6 +432,7 @@ def _allocate_depth_order(allocator: _Alloc, max_splats: int) -> dict:
     return {
         "depth_sort": _allocate_sort(allocator, max_splats, "depth_sort"),
         "depth_count": allocator.uint_buffer("depth_count", 1),
+        "visible_stats": allocator.uint_buffer("visible_stats", 2),
         "tile_count_by_depth": allocator.uint_buffer("tile_count_by_depth", max_splats),
         "pair_offset_by_depth": allocator.uint_buffer("pair_offset_by_depth", max_splats),
     }
@@ -637,6 +640,7 @@ def allocate(
     active_count.storage.copy_from_numpy(np.zeros(1, dtype=np.uint32))
     sort.stats.storage.copy_from_numpy(np.zeros(2, dtype=np.uint32))
     raster.depth_sort.stats.storage.copy_from_numpy(np.zeros(2, dtype=np.uint32))
+    raster.visible_stats.storage.copy_from_numpy(np.zeros(2, dtype=np.uint32))
 
     return GaussianBuffers(
         max_splats=max_splats, max_sort_pairs=max_sort_pairs, width=width, height=height,
@@ -716,6 +720,7 @@ def allocate_viewer(
     active_count.storage.copy_from_numpy(np.zeros(1, dtype=np.uint32))
     sort.stats.storage.copy_from_numpy(np.zeros(2, dtype=np.uint32))
     raster.depth_sort.stats.storage.copy_from_numpy(np.zeros(2, dtype=np.uint32))
+    raster.visible_stats.storage.copy_from_numpy(np.zeros(2, dtype=np.uint32))
 
     return GaussianBuffers(
         max_splats=max_splats, max_sort_pairs=max_sort_pairs, width=width, height=height,
