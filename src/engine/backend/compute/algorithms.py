@@ -25,6 +25,7 @@ class PrefixScan(ComputePass):
 
     KERNELS = {
         "scan_block": ("common/scan.slang", "scanBlock"),
+        "scan_block_in_place": ("common/scan.slang", "scanBlockInPlace"),
         "scan_block_sums": ("common/scan.slang", "scanBlockSums"),
         "add_block_offsets": ("common/scan.slang", "addBlockOffsets"),
     }
@@ -36,7 +37,10 @@ class PrefixScan(ComputePass):
 
     def scan(self, n: int, in_buf: spy.Tensor, out_buf: spy.Tensor | None = None,
              total_buf: spy.Tensor | None = None) -> None:
-        """Scan ``in_buf`` into ``out_buf`` (default: the work buffer) and write the total."""
+        """Scan ``in_buf`` into ``out_buf`` (default: the work buffer) and write the total.
+
+        ``out_buf`` may be ``in_buf``: that scans in place.
+        """
         if out_buf is None:
             out_buf = self.resources.work
         if out_buf is None:
@@ -46,10 +50,15 @@ class PrefixScan(ComputePass):
         block_sums = self.resources.block_sums
 
         num_blocks = max(1, (n + SCAN_BLOCK_SIZE - 1) // SCAN_BLOCK_SIZE)
-        self._dispatch(self._k.scan_block, "scan_block",
-                       thread_count=[num_blocks * SCAN_BLOCK_SIZE, 1, 1],
-                       in_buf=in_buf.storage, out_buf=out_buf.storage,
-                       block_sums=block_sums.storage, n=n)
+        if in_buf is out_buf:
+            self._dispatch(self._k.scan_block_in_place, "scan_block",
+                           thread_count=[num_blocks * SCAN_BLOCK_SIZE, 1, 1],
+                           buf=out_buf.storage, block_sums=block_sums.storage, n=n)
+        else:
+            self._dispatch(self._k.scan_block, "scan_block",
+                           thread_count=[num_blocks * SCAN_BLOCK_SIZE, 1, 1],
+                           in_buf=in_buf.storage, out_buf=out_buf.storage,
+                           block_sums=block_sums.storage, n=n)
         if num_blocks <= SCAN_BLOCK_SIZE:
             self._dispatch(self._k.scan_block_sums, "scan_block_sums",
                            thread_count=[SCAN_BLOCK_SIZE, 1, 1],

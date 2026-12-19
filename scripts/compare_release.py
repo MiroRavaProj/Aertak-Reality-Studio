@@ -17,7 +17,8 @@ else with this Python.
 Before each run it waits until no other process uses the graphics card; a run that had to share it is marked
 shared. It records the alignment's wall time and registered photos, the training's wall time, splats, held-out
 PSNR and SSIM, and the peak dedicated video memory of its own processes (Windows' GPU Process Memory counter).
-It runs the after side's first seed twice more to check that the results repeat (times aside), and writes
+It runs the after side's first seed once more to check that the results repeat (times aside): the same numbers
+and the same trained model, byte for byte, by the SHA-256 of its .ply. It writes
 ``results.md`` with before, after, the difference and PASS or FAIL by the campaign's limits. Finished runs are
 kept: run again with the same --out to resume. ``report`` writes results.md again from runs.json.
 """
@@ -25,6 +26,7 @@ from __future__ import annotations
 
 import argparse
 import ctypes
+import hashlib
 import json
 import os
 import re
@@ -43,8 +45,11 @@ SOURCES = {
     "charlie": Path(r"D:\Aertak Baseline\charlie-88-v1"),
     "papi": Path(r"D:\Metashape\papi_test\papi_test"),
     "paestum": Path(r"D:\Aertak Datasets\paestum-116-v1.zip"),
+    "frana": Path(r"D:\Aertak Baseline\frana-v1\Frana.m4v"),
 }
 DATASETS = ("charlie", "papi", "paestum")
+# Run only when asked (--frana), seed 0 only: a video of a large scene, about 6 million splats.
+EXTRA_DATASETS = ("frana",)
 PHOTO_SUFFIXES = {".jpg", ".jpeg", ".png", ".tif", ".tiff", ".dng"}
 
 # The campaign's limits (PLAN.md rule 9), on the mean over seeds of each dataset.
@@ -56,7 +61,7 @@ QUIET_SECONDS = 15
 
 # ---------------------------------------------------------------- data
 
-def prepare(data: Path) -> dict[str, Path]:
+def prepare(data: Path, frana: bool = False) -> dict[str, Path]:
     """The datasets' copies under ``data``, made when missing; the sources are only read."""
     data.mkdir(parents=True, exist_ok=True)
     charlie = data / "charlie-88-v1"
@@ -75,10 +80,44 @@ def prepare(data: Path) -> dict[str, Path]:
                     with archive.open(member) as src, open(target, "wb") as dst:
                         shutil.copyfileobj(src, dst)
     folders = {"charlie": charlie, "papi": papi, "paestum": paestum}
+    if frana:
+        folders["frana"] = _prepare_frana(data / "frana")
     for name, folder in folders.items():
         count = len(_photos(folder / "photos"))
         print(f"[data] {name}: {count} photos in {folder / 'photos'}", flush=True)
     return folders
+
+
+def _prepare_frana(folder: Path) -> Path:
+    """Frana's photos, taken from the video once by this checkout's import with the Studio's defaults.
+
+    Both sides then align and train the same photos. A release that changes the import compares the
+    imports by itself.
+    """
+    photos = folder / "photos"
+    if _photos(photos):
+        return folder
+    video = folder / SOURCES["frana"].name
+    if not video.is_file() or video.stat().st_size != SOURCES["frana"].stat().st_size:
+        folder.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(SOURCES["frana"], video)
+    work = folder / "import"
+    shutil.rmtree(work, ignore_errors=True)
+    repo = Path(__file__).resolve().parents[1]
+    env = dict(os.environ, PYTHONPATH=str(repo / "src"), AERTAK_HOME=str(work / "home"),
+               AERTAK_FEEDBACK_URL="http://127.0.0.1:9/none")
+    try:
+        for command in (["new", "frana", "--in", str(work)], ["add", "frana", str(video)]):
+            subprocess.run([sys.executable, "-m", "aertak.cli", *command], env=env, check=True)
+    finally:
+        # The commands started a background service for this home: stop it, or it keeps the folder open.
+        subprocess.run([sys.executable, "-m", "aertak.cli", "server", "stop"], env=env, check=False)
+    taken = [p for p in (work / "frana" / "photos").rglob("*") if p.suffix.lower() in PHOTO_SUFFIXES]
+    photos.mkdir(parents=True, exist_ok=True)
+    for p in sorted(taken):
+        shutil.move(p, photos / p.name)
+    shutil.rmtree(work, ignore_errors=True)
+    return folder
 
 
 def _photos(folder: Path) -> list[Path]:
@@ -334,7 +373,48 @@ class Watch:
 
 # ---------------------------------------------------------------- one run
 
-def run_logged(command: list[str], cwd: Path, env: dict, log: Path, counters: GpuCounters) -> tuple[int, float, Watch]:
+class Progress:
+    """One line per run for whoever follows the benchmark: which run, and how far its training is."""
+
+    STEP = re.compile(r"^iter (\d+): train step done")
+    FOLDER = re.compile(r"^\[diagnostics\] run folder: (.+)$")
+
+    def __init__(self, label: str = "") -> None:
+        self.label = label
+        self.folder: Path | None = None
+        self.total = 0
+        self.shown = -1
+
+    def say(self, what: str) -> None:
+        if self.label:
+            print(f"{self.label}: {what}", flush=True)
+
+    def read(self, line: str) -> None:
+        """The trainer's step lines, shown every 10% of its steps (the total from its config.json)."""
+        if not self.label:
+            return
+        found = self.FOLDER.match(line)
+        if found:
+            self.folder = Path(found[1].strip())
+            return
+        found = self.STEP.match(line)
+        if not found:
+            return
+        step = int(found[1])
+        if not self.total and self.folder is not None:
+            try:
+                self.total = int(json.loads((self.folder / "config.json").read_text(encoding="utf-8"))["iters"])
+            except (OSError, ValueError, KeyError, TypeError):
+                self.total = -1
+        if self.total > 0:
+            tenth = 10 * step // self.total
+            if tenth > self.shown:
+                self.shown = tenth
+                self.say(f"step {step}/{self.total} ({100 * step // self.total}%)")
+
+
+def run_logged(command: list[str], cwd: Path, env: dict, log: Path, counters: GpuCounters,
+               progress: Progress | None = None) -> tuple[int, float, Watch]:
     """Run ``command``, its output to ``log`` and the screen; its exit code, wall time and watch."""
     log.parent.mkdir(parents=True, exist_ok=True)
     start = time.perf_counter()
@@ -345,6 +425,8 @@ def run_logged(command: list[str], cwd: Path, env: dict, log: Path, counters: Gp
         try:
             for line in process.stdout:
                 sink.write(line)
+                if progress is not None:
+                    progress.read(line)
                 if line.startswith(("[run-report]", "[memory]")) or "aligned" in line or "Error" in line:
                     print("    " + line.rstrip(), flush=True)
         except KeyboardInterrupt:
@@ -366,7 +448,7 @@ def environment(c: Checkout, home: Path) -> dict:
 
 
 def one_run(c: Checkout, dataset: str, folder: Path, seed: int, where: Path, api: str, counters: GpuCounters,
-            wait_s: float) -> dict:
+            wait_s: float, progress: Progress | None = None) -> dict:
     """Align ``dataset``, then train (Charlie on its reference scene, the others on this alignment)."""
     done = where / "run.json"
     if done.is_file():
@@ -382,6 +464,8 @@ def one_run(c: Checkout, dataset: str, folder: Path, seed: int, where: Path, api
     record["waited_s"] = round(waited, 1)
     record["shared"] |= not quiet
     align = where / "align"
+    progress = progress or Progress()
+    progress.say("aligning")
     code, wall, watch = run_logged([str(c.python), str(c.folder / "scripts" / "baseline.py"), "align",
                                     str(folder / "photos"), str(align), "--api", api],
                                    where, env, where / "align.log", counters)
@@ -405,14 +489,16 @@ def one_run(c: Checkout, dataset: str, folder: Path, seed: int, where: Path, api
     command = [str(c.python), "-m", "engine.frontend.app", "--scene", str(scene), "--backend", api,
                "--preset", "balanced", "--downsample", "1", "--eval", "1", "--eval-holdout-stride", "8",
                "--seed", str(seed), "--stbn-source", "white", "--stbn-seed", str(seed), "--no-viewer",
-               "--run-report"]
-    code, wall, watch = run_logged(command, train, env, where / "train.log", counters)
+               "--run-report", "--save-ply"]
+    progress.say("training")
+    code, wall, watch = run_logged(command, train, env, where / "train.log", counters, progress)
     text = (where / "train.log").read_text(encoding="utf-8")
     found = re.search(r"^\[run-report\].*-> (.+)$", text, re.MULTILINE)
     if code or not found:
         raise SystemExit(f"the training failed ({c.side}, {dataset}, seed {seed}): see {where / 'train.log'}")
     report = json.loads(Path(found[1].strip()).read_text(encoding="utf-8"))
     shutil.copyfile(found[1].strip(), where / "run_report.json")
+    record["model_sha256"] = _model_digest(Path(found[1].strip()).parent / "output.ply")
     record.update(train_wall_s=float(report["timing"]["train_wall_s"]), train_process_s=wall,
                   splats=int(report["model"]["n_gaussians"]), psnr=float(report["quality"]["psnr_srgb"]),
                   ssim=float(report["quality"]["ssim_srgb"]), test_views=int(report["quality"]["n_test_views"]),
@@ -421,6 +507,18 @@ def one_run(c: Checkout, dataset: str, folder: Path, seed: int, where: Path, api
     record["peak_vram_bytes"] = max(record["align_vram_bytes"], record["train_vram_bytes"])
     done.write_text(json.dumps(record, indent=2), encoding="utf-8")
     return record
+
+
+def _model_digest(ply: Path) -> str:
+    """The SHA-256 of the trained model, which is then deleted: only the digest is kept."""
+    if not ply.is_file():
+        return ""
+    digest = hashlib.sha256()
+    with ply.open("rb") as f:
+        for block in iter(lambda: f.read(1 << 22), b""):
+            digest.update(block)
+    ply.unlink()
+    return digest.hexdigest()
 
 
 # ---------------------------------------------------------------- results
@@ -434,7 +532,7 @@ METRICS = (  # key, title, format, which way is better
     ("ssim", "SSIM", "{:.4f}", "higher"),
     ("peak_vram_bytes", "Peak VRAM MB", "{:,.0f}", "lower"),
 )
-REPEATED = ("registered", "points", "splats", "psnr", "ssim", "allocated_mb")
+REPEATED = ("registered", "points", "splats", "psnr", "ssim", "allocated_mb", "model_sha256")
 
 
 def mean(records: list[dict], key: str) -> float:
@@ -459,17 +557,27 @@ def verdict(before: list[dict], after: list[dict]) -> list[str]:
 
 
 def repeats(records: list[dict]) -> list[str]:
-    """Differences between runs of the same commit, dataset and seed, other than times."""
+    """Differences between runs of the same side, dataset and seed, other than times.
+
+    By side, not by commit: a commit made during the benchmark (a checkout folder) must not hide a repeat.
+    """
     groups: dict[tuple, list[dict]] = {}
     for r in records:
-        groups.setdefault((r["commit"], r["dataset"], r["seed"]), []).append(r)
+        groups.setdefault((r["side"], r["dataset"], r["seed"]), []).append(r)
     found = []
-    for (commit, dataset, seed), runs in sorted(groups.items()):
+    for (_, dataset, seed), runs in sorted(groups.items()):
+        commit = runs[-1]["commit"]
         for other in runs[1:]:
-            differ = [f"{k} {runs[0][k]} vs {other[k]}" for k in REPEATED if runs[0].get(k) != other.get(k)]
-            found.append(f"- {dataset}, seed {seed}, {commit[:9]}: " + ("identical" if not differ else
+            differ = [f"{k} {_short(runs[0].get(k))} vs {_short(other.get(k))}"
+                      for k in REPEATED if runs[0].get(k) != other.get(k)]
+            same = "identical" + (", the same model byte for byte" if runs[0].get("model_sha256") else "")
+            found.append(f"- {dataset}, seed {seed}, {commit[:9]}: " + (same if not differ else
                                                                          "DIFFERENT: " + "; ".join(differ)))
     return found
+
+
+def _short(value):
+    return value[:12] if isinstance(value, str) and len(value) == 64 else value
 
 
 def _show(key: str, fmt: str, value: float | None) -> str:
@@ -501,11 +609,14 @@ def write_results(out: Path, records: list[dict], sides: dict[str, str], version
              f"API: {', '.join(sorted({r['api'] for r in records}))}. Times are wall times; the alignment's "
              "includes starting Python. Peak VRAM is the dedicated video memory of our own processes "
              "(Windows' GPU Process Memory counter).", ""]
-    datasets = [d for d in DATASETS if any(r["dataset"] == d for r in main)]
+    datasets = [d for d in DATASETS + EXTRA_DATASETS if any(r["dataset"] == d for r in main)]
     failures: dict[str, list[str]] = {}
     for dataset in datasets:
-        lines += [f"## {dataset.capitalize()}", "",
-                  "| Seed | " + " | ".join(title for _, title, _, _ in METRICS) + " | Shared |",
+        lines += [f"## {dataset.capitalize()}", ""]
+        if dataset in EXTRA_DATASETS:
+            taken = sorted({r["photos"] for r in main if r["dataset"] == dataset})
+            lines += [f"{', '.join(map(str, taken))} photos from the video. Seed 0 only; PSNR on every 8th photo.", ""]
+        lines += ["| Seed | " + " | ".join(title for _, title, _, _ in METRICS) + " | Shared |",
                   "|---|" + "---|" * len(METRICS) + "---|"]
         rows = {}
         for side in ("before", "after"):
@@ -526,7 +637,7 @@ def write_results(out: Path, records: list[dict], sides: dict[str, str], version
         lines.append("")
     shared = [r for r in records if r["shared"]]
     lines += ["## Repeatability", "",
-              "The same commit and seed run again; everything but the times should be identical.", ""]
+              "The same side and seed run again; everything but the times should be identical.", ""]
     lines += repeats(records) or ["(no repeated runs)"]
     lines.append("")
     complete = bool(datasets) and all(d in failures for d in datasets)
@@ -549,7 +660,7 @@ def write_results(out: Path, records: list[dict], sides: dict[str, str], version
 def run(a: argparse.Namespace) -> None:
     out = a.out
     out.mkdir(parents=True, exist_ok=True)
-    data = prepare(a.data)
+    data = prepare(a.data, frana=a.frana)
     sides = {"before": checkout("before", a.before, out, a.before_python),
              "after": checkout("after", a.after, out, a.after_python)}
     for c in sides.values():
@@ -561,14 +672,18 @@ def run(a: argparse.Namespace) -> None:
     meta = {"before": sides["before"].label, "after": sides["after"].label, "version": a.version}
     (out / "sides.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
     plan = [(seed, dataset, side, False) for seed in a.seeds for dataset in a.datasets for side in ("before", "after")]
+    if a.frana:
+        plan += [(a.seeds[0], "frana", side, False) for side in ("before", "after")]
     if a.repeat:
         plan += [(a.seeds[0], dataset, "after", True) for dataset in a.datasets]
     records = []
-    for seed, dataset, side, again in plan:
+    for number, (seed, dataset, side, again) in enumerate(plan, start=1):
         c = sides[side]
         where = out / dataset / f"{side}-seed{seed}{'-again' if again else ''}"
-        print(f"[run] {dataset}, seed {seed}, {side}{' (again)' if again else ''}", flush=True)
-        record = one_run(c, dataset, data[dataset], seed, where, a.api, counters, a.wait_minutes * 60)
+        label = f"[run {number}/{len(plan)}] {dataset} seed {seed} {side}{' again' if again else ''}"
+        print(label, flush=True)
+        record = one_run(c, dataset, data[dataset], seed, where, a.api, counters, a.wait_minutes * 60,
+                         Progress(label))
         record["repeat"] = again
         records.append(record)
         (out / "runs.json").write_text(json.dumps(records, indent=2), encoding="utf-8")
@@ -590,6 +705,7 @@ def main() -> None:
     sub = parser.add_subparsers(dest="do", required=True)
     c = sub.add_parser("prepare")
     c.add_argument("--data", type=Path, default=BENCH / "data")
+    c.add_argument("--frana", action="store_true", help="also take Frana's photos from its video")
     c = sub.add_parser("run")
     c.add_argument("--before", required=True, help="folder of an Aertak checkout, or a git ref (main, v0.5.2)")
     c.add_argument("--after", required=True, help="folder of an Aertak checkout, or a git ref")
@@ -604,12 +720,14 @@ def main() -> None:
                    help="longest wait for a free graphics card before a run; then it runs, marked shared")
     c.add_argument("--no-repeat", dest="repeat", action="store_false",
                    help="skip running the after side's first seed again (the repeatability check)")
+    c.add_argument("--frana", action="store_true",
+                   help="also Frana (a video, about 6M splats), seed 0 only: for the releases the plan names")
     c.add_argument("--version", default="", help="for the title of results.md")
     c = sub.add_parser("report")
     c.add_argument("out", type=Path)
     a = parser.parse_args()
     if a.do == "prepare":
-        prepare(a.data)
+        prepare(a.data, frana=a.frana)
     elif a.do == "run":
         unknown = set(a.datasets) - set(DATASETS)
         if unknown:

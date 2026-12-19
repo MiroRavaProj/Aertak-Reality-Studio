@@ -2,6 +2,13 @@
 
 Each release's section here is the top of its release page on GitHub.
 
+## 0.5.4
+
+This version is for Windows. The Mac app stays at 0.5.2 for now.
+
+**Better**
+- A training with the same photos, settings and seed now gives the same model again in nearly every case, so you can tell whether a change of setting made a difference. Before, every run came out a little different: the new splats a training adds took their places in a different order each time. A few sets without GPS still differ now and then by a hair (#107).
+
 ## 0.5.3
 
 This version is for Windows. The Mac app stays at 0.5.2 for now.

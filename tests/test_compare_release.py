@@ -50,6 +50,21 @@ def test_repeats_report_any_difference_but_time() -> None:
     assert cr.repeats(same) == ["- charlie, seed 0, afterafte: identical"]
     differ = [_run("after", 0), _run("after", 0, psnr=23.83)]
     assert "DIFFERENT: psnr 23.82 vs 23.83" in cr.repeats(differ)[0]
+    # A commit in the checkout during the benchmark does not hide the repeat.
+    assert cr.repeats([_run("after", 0), _run("after", 0, commit="later0000")]) == [
+        "- charlie, seed 0, later0000: identical"]
+
+
+def test_repeats_compare_the_trained_models(tmp_path) -> None:
+    ply = tmp_path / "output.ply"
+    ply.write_bytes(b"ply\n" + bytes(range(256)) * 9000)
+    digest = cr._model_digest(ply)
+    assert len(digest) == 64 and not ply.exists()
+    assert cr._model_digest(ply) == ""
+    same = [_run("after", 0, model_sha256=digest), _run("after", 0, model_sha256=digest)]
+    assert cr.repeats(same) == ["- charlie, seed 0, afterafte: identical, the same model byte for byte"]
+    other = [_run("after", 0, model_sha256=digest), _run("after", 0, model_sha256="f" * 64)]
+    assert cr.repeats(other) == [f"- charlie, seed 0, afterafte: DIFFERENT: model_sha256 {digest[:12]} vs ffffffffffff"]
 
 
 @pytest.mark.parametrize("after_psnr,word", [(23.82, "**PASS**"), (23.5, "**FAIL**")])
@@ -59,3 +74,18 @@ def test_results_table(tmp_path, after_psnr, word) -> None:
     assert (tmp_path / "results.md").read_text(encoding="utf-8") == text
     assert "# Release benchmark 0.5.3" in text and "| **difference** |" in text and word in text
     assert "| before 0 | 20.0 | 88 | 17.0 | 2,540,000 | 23.820 | 0.7190 | 4,096 |  |" in text
+
+
+def test_progress_shows_each_tenth_of_the_training(tmp_path, capsys) -> None:
+    (tmp_path / "config.json").write_text('{"iters": 3000}', encoding="utf-8")
+    progress = cr.Progress("[run 3/15] paestum seed 1 after")
+    progress.say("training")
+    progress.read(f"[diagnostics] run folder: {tmp_path}\n")
+    for step in range(10, 3001, 10):
+        progress.read(f"iter {step}: train step done. It/s:125.0 total training time:0min 1.0sec\n")
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0] == "[run 3/15] paestum seed 1 after: training"
+    assert "[run 3/15] paestum seed 1 after: step 2400/3000 (80%)" in lines
+    assert len(lines) == 12 and lines[-1].endswith("step 3000/3000 (100%)")
+    cr.Progress().read("iter 10: train step done.\n")         # no label: says nothing
+    assert capsys.readouterr().out == ""

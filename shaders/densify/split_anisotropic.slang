@@ -1,7 +1,9 @@
 // Copyright (c) 2026 Electronic Arts Inc. All rights reserved.
 
 // SAD-GS grid splitting: one workgroup per selected parent, lanes emit children
-// cooperatively. Child 0 replaces the parent; the rest share a tail reservation.
+// cooperatively. Child 0 replaces the parent; the rest go to the parent's tail slots,
+// pre_count + the exclusive scan of countStructureGrowth: the same every run, whatever
+// order the workgroups run in.
 
 #include "../common/types.slang"
 #include "../common/math.slang"
@@ -49,10 +51,46 @@ Gaussian3D gridChild(ChildGrid grid, uint ordinal)
     return child;
 }
 
-// Snapshot the parent before child 0 overwrites its slot; reserve only once.
-void prepareParent(uint i, uint lane, uint act,
+uint3 splitFactors(uint i, uint act,
+    StructuredBuffer<uint> split_factor_x,
+    StructuredBuffer<uint> split_factor_y,
+    StructuredBuffer<uint> split_factor_z)
+{
+    return act == ACTION_CLONE ? uint3(1u) : uint3(
+        max(split_factor_x[i], 1u), max(split_factor_y[i], 1u), max(split_factor_z[i], 1u));
+}
+
+// Tail slots a parent appends: its children but the one that replaces it, or one clone.
+uint childGrowth(uint act, uint3 factors)
+{
+    if (act == ACTION_CLONE) return 1u;
+    if (act != ACTION_SPLIT) return 0u;
+    return factors.x * factors.y * factors.z - 1u;
+}
+
+// Per-parent growth over every slot; the host scans it into tail offsets.
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void countStructureGrowth(
+    uint3 dtid: SV_DispatchThreadID,
+    StructuredBuffer<uint> action,
+    StructuredBuffer<uint> split_factor_x,
+    StructuredBuffer<uint> split_factor_y,
+    StructuredBuffer<uint> split_factor_z,
+    StructuredBuffer<uint> pre_count_buf,
+    RWStructuredBuffer<uint> growth,
+    uniform uint max_splats)
+{
+    uint i = dtid.x;
+    if (i >= max_splats) return;
+    uint act = i < min(pre_count_buf[0], max_splats) ? action[i] : 0u;
+    growth[i] = childGrowth(act, splitFactors(i, act, split_factor_x, split_factor_y, split_factor_z));
+}
+
+// Snapshot the parent before child 0 overwrites its slot.
+void prepareParent(uint i, uint lane, uint act, uint pre_count,
     RWStructuredBuffer<Gaussian3D> gaussians,
-    RWStructuredBuffer<uint> num_gaussians_counter,
+    StructuredBuffer<uint> tail_offsets,
     StructuredBuffer<uint> split_factor_x,
     StructuredBuffer<uint> split_factor_y,
     StructuredBuffer<uint> split_factor_z)
@@ -60,12 +98,8 @@ void prepareParent(uint i, uint lane, uint act,
     if (lane == 0u)
     {
         s_parent = gaussians[i];
-        s_factors = act == ACTION_CLONE ? uint3(1u) : uint3(
-            max(split_factor_x[i], 1u), max(split_factor_y[i], 1u), max(split_factor_z[i], 1u));
-        uint growth = act == ACTION_CLONE ? 1u
-                   : s_factors.x * s_factors.y * s_factors.z - 1u;
-        s_tail = 0u;
-        if (growth > 0u) InterlockedAdd(num_gaussians_counter[0], growth, s_tail);
+        s_factors = splitFactors(i, act, split_factor_x, split_factor_y, split_factor_z);
+        s_tail = pre_count + tail_offsets[i];
     }
     GroupMemoryBarrierWithGroupSync();
 }
@@ -84,7 +118,7 @@ void splitAnisotropic(
     uint3 gtid: SV_GroupThreadID,
     RWStructuredBuffer<Gaussian3D> gaussians,
     RWStructuredBuffer<AdamState> adam_state,
-    RWStructuredBuffer<uint> num_gaussians_counter,
+    StructuredBuffer<uint> tail_offsets,
     StructuredBuffer<uint> action,
     StructuredBuffer<uint> split_factor_x,
     StructuredBuffer<uint> split_factor_y,
@@ -98,11 +132,12 @@ void splitAnisotropic(
     uint selected = group_id.x + group_id.y * SPLIT_DISPATCH_WIDTH;
     if (selected >= selected_count[0]) return;
     uint i = selected_parents[selected];
-    if (i >= min(pre_count_buf[0], max_splats)) return;
+    uint pre_count = pre_count_buf[0];
+    if (i >= min(pre_count, max_splats)) return;
     uint lane = gtid.x;
     uint act = action[i];
     if (act != ACTION_SPLIT && act != ACTION_CLONE) return;
-    prepareParent(i, lane, act, gaussians, num_gaussians_counter,
+    prepareParent(i, lane, act, pre_count, gaussians, tail_offsets,
                   split_factor_x, split_factor_y, split_factor_z);
     if (act == ACTION_CLONE)
     {
@@ -134,7 +169,7 @@ void splitAnisotropicSH(
     uint3 gtid: SV_GroupThreadID,
     RWStructuredBuffer<Gaussian3D> gaussians,
     RWStructuredBuffer<AdamState> adam_state,
-    RWStructuredBuffer<uint> num_gaussians_counter,
+    StructuredBuffer<uint> tail_offsets,
     StructuredBuffer<uint> action,
     StructuredBuffer<uint> split_factor_x,
     StructuredBuffer<uint> split_factor_y,
@@ -151,11 +186,12 @@ void splitAnisotropicSH(
     uint selected = group_id.x + group_id.y * SPLIT_DISPATCH_WIDTH;
     if (selected >= selected_count[0]) return;
     uint i = selected_parents[selected];
-    if (i >= min(pre_count_buf[0], max_splats)) return;
+    uint pre_count = pre_count_buf[0];
+    if (i >= min(pre_count, max_splats)) return;
     uint lane = gtid.x;
     uint act = action[i];
     if (act != ACTION_SPLIT && act != ACTION_CLONE) return;
-    prepareParent(i, lane, act, gaussians, num_gaussians_counter,
+    prepareParent(i, lane, act, pre_count, gaussians, tail_offsets,
                   split_factor_x, split_factor_y, split_factor_z);
 
     if (act == ACTION_CLONE)
