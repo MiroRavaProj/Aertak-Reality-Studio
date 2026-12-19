@@ -184,7 +184,7 @@ class _Fake:
             (self.data / name / "photos").mkdir(parents=True, exist_ok=True)
             (self.data / name / "photos" / "a.jpg").write_bytes(b"x" * 10)
         monkeypatch.setattr(cr, "CACHE", tmp_path / "cache")
-        monkeypatch.setattr(cr, "prepare", lambda data, frana=False: {n: self.data / n for n in ("charlie", "papi")})
+        monkeypatch.setattr(cr, "prepare", lambda data, frana=False, optional=(): {n: self.data / n for n in ("charlie", "papi")})
         monkeypatch.setattr(cr, "checkout", lambda side, spec, out, python: cr.Checkout(
             side, tmp_path, Path(sys.executable), ("b" if side == "before" else "a") * 40, f"{spec} x"))
         monkeypatch.setattr(cr, "GpuCounters", lambda: type("C", (), {"ok": True})())
