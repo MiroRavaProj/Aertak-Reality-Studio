@@ -2,6 +2,17 @@
 
 Each release's section here is the top of its release page on GitHub.
 
+## 0.5.11
+
+This version is for Windows. The Mac app stays at 0.5.2 for now.
+
+**New, off by default**
+- **Faint splats** in Studio's advanced training settings chooses how splats that are not needed fade and get removed. Automatic keeps the presets' opacity resets. Opacity regularizer drops the resets for a gentle pull on every splat's opacity plus a test that removes splats that never show in any photo; One reset, then the regularizer, does both. On a drone survey the regularizer gave a sharper model, 0.65 dB higher, with a fifth less floater area below the ground and a third less in oversized splats. On a walking video it lost 0.15 dB, so it is not the default yet (#110).
+- The choice is kept in the project. A project or queued step from before keeps the resets.
+- On the command line, `--opacity-control`, `--opacity-reg` and `--dead-weight` are now stored settings. A value given on the command line is kept with `--scene-size large`, also when it equals the standard one.
+- `--split-rule long-axis` splits a splat along its longest axis. `--densify-growth recycle` or `budget`, with `--densify-mode simple`, moves splats that never show onto splits of busy ones instead of removing them. Both stay off: neither was better on every benchmark scene (#69).
+- `--mean-noise` gives faint splats small random steps, so a splat in a poor place can find a better one. It made no difference on the benchmark scenes (#72).
+
 ## 0.5.10
 
 This version is for Windows. The Mac app stays at 0.5.2 for now.
