@@ -373,7 +373,7 @@ SETTINGS: tuple[Setting, ...] = (
             about="How faint splats are removed. reg (default): the opacity regularizer and the dead-splat "
                   "test, no resets. reset: periodic opacity resets. both: one reset, then the regularizer.",
             help="reg (default): no resets, the opacity regularizer (--opacity-reg) and the dead-splat test "
-                 "(--dead-weight); reset: the periodic opacity resets of --reset-every, as before 0.5.12 "
+                 "(--dead-weight); reset: the periodic opacity resets of --reset-every, as before 0.5.16 "
                  "(alone: --opacity-reg and --dead-weight then default to 0); both: one reset at "
                  "--reset-every and the regularizer after it."),
     Setting("opacity_reg", "opacity regularizer", "densify", float, default=LARGE_SCENE_OPACITY["opacity_reg"],
