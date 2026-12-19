@@ -217,11 +217,12 @@ def average_rotations(n: int, edges: list[Edge], iterations: int = 30, frames: n
     for k in order[1:]:
         p = parent[k]
         R[k] = lookup[(p, k)] @ R[p] if (p, k) in lookup else lookup[(k, p)].T @ R[p]
-    use = reached[ii] & reached[jj] & allowed
+    both = reached[ii] & reached[jj]
     loops = same & ~near
     if loops.any():  # Against the chain the tree composed from neighbours.
         r = _log(np.einsum("nab,ncb,ndc->nad", R[jj[loops]], R[ii[loops]], Rij[loops]))
-        use[np.flatnonzero(loops)[np.degrees(np.linalg.norm(r, axis=1)) > MAX_ROTATION_ERROR]] = False
+        both[np.flatnonzero(loops)[np.degrees(np.linalg.norm(r, axis=1)) > MAX_ROTATION_ERROR]] = False
+    use = both & allowed
     index = np.full(n, -1)
     free = reached.copy()
     free[root] = False
@@ -250,7 +251,9 @@ def average_rotations(n: int, edges: list[Edge], iterations: int = 30, frames: n
             break
     r = _log(np.einsum("nab,ncb,ndc->nad", R[jj], R[ii], Rij))
     good = np.degrees(np.linalg.norm(r, axis=1)) <= MAX_ROTATION_ERROR
-    return R, reached, use & good
+    # A pair its triangles set aside is kept for the positions if it agrees with the averaged
+    # rotations: the filter guards the averaging, and the tracks that join parts need such pairs.
+    return R, reached, both & good
 
 
 def align_to_gps(R: np.ndarray, edges: list[Edge], kept: np.ndarray, gps: np.ndarray) -> np.ndarray:

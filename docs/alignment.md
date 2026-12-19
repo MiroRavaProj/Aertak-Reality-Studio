@@ -72,8 +72,10 @@ GPS, or without GPS from the tracks (LiGT). The rounds only use pixel and angle 
 rough start converges.
 
 Before the tree, a pair whose rotation fails to close more than half of the triangles it is in (three
-pairs' rotations composed, 5°) is dropped, so a look-alike pair with many inliers cannot become a
-tree edge. The tree prefers pairs whose triangles close. Pairs taken from one place (their matched rays,
+pairs' rotations composed, 5°) is set aside, so a look-alike pair with many inliers cannot become a
+tree edge or pull the averaging. The tree prefers pairs whose triangles close. A pair set aside comes
+back for the positions if it agrees with the averaged rotations: a right pair beside two wrong ones
+fails its triangles too, and dropping it cost a phone video 27 of its 88 placed photos. Pairs taken from one place (their matched rays,
 turned, under 1° apart) give a rotation at half weight and no direction. Along a video, the tree takes
 neighbouring frames first, and a pair of farther frames that disagrees with that chain by more than 5°
 is dropped before it bends the rest.
@@ -82,8 +84,10 @@ A photo the start leaves out (its pairs failed the rotation check, or it lies ou
 is tried again once the others are adjusted: PnP against the points its features see, kept when 15
 agree and a quarter of those it could see do (in front of the camera, inside the frame). Counting only
 those it could see keeps a wall seen from behind from failing a right pose, while a pose in a
-look-alike room still sees its rival's points and is refused. The photos placed are adjusted with the
-others, and undone if they then fit worse than 1.5 times the error before.
+look-alike room still sees its rival's points and is refused. Between rounds the points are only
+triangulated again with the new photos, and a round is undone if they then fit worse than 1.5 times
+the adjusted error; the photos placed are adjusted with the others once at the end, undone as a whole
+if that fits worse. Adjusting after every round took Frana (648 frames) from 179 s to 313 s.
 
 When only some photos have GPS, `place_among` places all from the tracks, then moves the result as one
 onto the GPS there is. Photos that also know their gimbal angles still start from those, and only the

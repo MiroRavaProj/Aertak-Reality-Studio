@@ -205,6 +205,23 @@ def test_pairs_whose_triangles_do_not_close_are_dropped_before_the_tree():
     assert reached.all() and not kept[bad].any() and _err(R, truth) < 0.01
 
 
+def test_a_right_pair_its_triangles_set_aside_is_kept_for_the_positions():
+    from scipy.spatial.transform import Rotation
+    from engine.sfm.mapper import average_rotations, closed_triangles
+    rng = np.random.default_rng(8)
+    n = 30
+    truth = Rotation.random(n, random_state=rng).as_matrix()
+    pairs = [(i, j) for i in range(n) for j in range(i + 1, min(n, i + 6))]
+    wrong = {pairs[k] for k in rng.choice(len(pairs), len(pairs) // 10, replace=False)}
+    edges = _edges(truth, pairs, wrong, rng)
+    closed, total = closed_triangles(n, edges)
+    bad = np.array([p in wrong for p in pairs])
+    aside = ~bad & (closed < 0.5 * total)  # Right pairs beside two wrong ones.
+    assert aside.any()
+    _, _, kept = average_rotations(n, edges)
+    assert kept[aside].all() and not kept[bad].any()
+
+
 def test_video_order_keeps_a_wrong_loop_pair_from_bending_the_chain():
     from scipy.spatial.transform import Rotation
     from engine.sfm.mapper import average_rotations
