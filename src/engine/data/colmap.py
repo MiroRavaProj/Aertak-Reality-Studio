@@ -8,7 +8,7 @@ from pathlib import Path
 
 import numpy as np
 
-from engine.config.config import NEAR_PER_EXTENT
+from engine.config.config import KNN_FLOOR_PER_EXTENT_SQ, NEAR_PER_EXTENT
 from engine.data.dataset import Camera
 
 _SH_C0 = 0.28209479177387814
@@ -362,10 +362,11 @@ def load_colmap(
         tree = cKDTree(pts3d)
         dists, _ = tree.query(pts3d, k=k + 1)   # (n, k+1), col 0 is self
         dist_sq = (dists[:, 1:k + 1] ** 2).mean(axis=-1).astype(np.float32)
-        dist_sq = np.clip(dist_sq, 1e-7, None)
+        # Floor for coincident points, per scene extent (1e-7 at an extent of 100), as every length is (#105).
+        dist_sq = np.clip(dist_sq, KNN_FLOOR_PER_EXTENT_SQ * scene_extent ** 2, None)
         knn_dist = np.sqrt(dist_sq)
     else:
-        knn_dist = np.full(n, 0.01, dtype=np.float32)
+        knn_dist = np.full(n, NEAR_PER_EXTENT * scene_extent, dtype=np.float32)
     log_scale_per_point = np.log(knn_dist)
 
     initial_points = {
