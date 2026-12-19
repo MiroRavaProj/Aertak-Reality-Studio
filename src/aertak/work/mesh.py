@@ -147,6 +147,14 @@ def _surface(job: Job, scene: _Scene, viewer, folder: Path) -> list[dict]:
         size = max(cell, max(x1 - x0, y1 - y0) / (STANDARD_PX // DSM_CELLS))
         job.progress(n * share, "measuring heights")
         z, source = _heights(scene, viewer, extent, size, here, job.check, job.log)
+        # Heights far outside what the alignment saw are floaters (near the cameras, or under the ground): no
+        # surface there. The margin is the one the site's box has.
+        reach = max(2.0, 0.3 * float(scene.result.get("height", 0.0)))
+        outside = (z < extent[4] - reach) | (z > extent[5] + reach)
+        if outside.any():
+            job.log(f"{int(outside.sum()):,} cells with heights outside the scene ({extent[4]:.1f} to "
+                    f"{extent[5]:.1f}, give or take {reach:.1f}) left without a surface.")
+            z = np.where(outside, np.nan, z)
         z, filled = fill_small_holes(z, int(settings.get("hole_cells", 64)))
         job.progress((n + 0.3) * share, "meshing the surface")
         tiles = [t for t in surface_tiles(z, x0, y1, size, tolerance, levels=SURFACE_LEVELS) if t.mesh.face_count]

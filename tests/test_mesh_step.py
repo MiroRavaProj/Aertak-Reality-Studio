@@ -193,3 +193,16 @@ def test_heights_from_the_rendered_model_when_it_renders_depth(tmp_path, monkeyp
     assert np.allclose(read_ply(tmp_path / "mesh.ply").vertices[:, 2], 3.0)
     full = 2 * (np.ceil(10.0 / parts[0]["cell"]) - 1) ** 2
     assert parts[0]["triangles"] < 0.2 * full                       # flat: large triangles, small at the edge
+
+
+def test_floaters_far_above_or_below_the_scene_make_no_spikes(tmp_path) -> None:
+    scene, job = _scene(False), _Job(tmp_path)
+    rng = np.random.default_rng(2)
+    up = np.c_[rng.uniform(2.0, 3.0, (300, 2)), np.full(300, 50.0)]          # a floater near the cameras
+    down = np.c_[rng.uniform(7.0, 8.0, (300, 2)), np.full(300, -40.0)]       # and one under the ground
+    scene.means = np.r_[scene.means, up, down]
+    scene.sites = [("orthophoto", scene.sites[0][1], np.ones(len(scene.means), bool))]
+    M._surface(job, scene, _Viewer(), tmp_path)
+    z = read_ply(tmp_path / "mesh.ply").vertices[:, 2]
+    assert z.max() <= 8.0 + 2.0 and z.min() >= 0.0 - 2.0
+    assert any("outside the scene" in line for line in job.logs)
