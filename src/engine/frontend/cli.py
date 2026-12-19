@@ -11,10 +11,15 @@ from collections.abc import Sequence
 from engine.backend.compute.device import default_backend
 from engine.common.lens import parse_strength
 from engine.config.config import (
+    DENSIFY_GROWTHS,
+    MEAN_NOISE_GATES,
+    SPLIT_RULES,
     DeadSplatConfig,
     DensifyConfig,
     LossConfig,
+    MeanNoiseConfig,
     RasterConfig,
+    RecycleConfig,
     RegularizationConfig,
     StbnConfig,
     StructureConfig,
@@ -156,6 +161,25 @@ def build_parser() -> argparse.ArgumentParser:
                       help="measure only: log on each densify tick how many splats each dead-splat rule "
                            "would remove, the peak's p10/p50/p90 and the share of large faint splats. "
                            "Reads the splats back on every tick.")
+    recycle = parser.add_argument_group(
+        "splits and dead-splat recycling (#69): how densify ticks split, and where the dead splats go")
+    recycle.add_argument("--split-rule", choices=SPLIT_RULES, default=RecycleConfig.split_rule,
+                         help="3dgs (default): both children drawn inside the parent, scales / 1.6, each "
+                              "keeping the parent's opacity. long-axis: the two halves of the longest axis, "
+                              "that axis halved and the others times 0.85, each with k times the parent's "
+                              "opacity (k from 0.5 to 0.55 over the run); the first half keeps the Adam moments.")
+    recycle.add_argument("--densify-growth", choices=DENSIFY_GROWTHS, default=RecycleConfig.growth,
+                         help="threshold (default): grow every splat over the gradient threshold and prune "
+                              "the dead on every tick. recycle: grow as many, but first move dead splats onto "
+                              "splits of live ones drawn by their gradient; only the last tick of the window "
+                              "compacts. budget: recycle, and grow the count by a factor g per tick instead of "
+                              "by the threshold. Simple densification only.")
+    recycle.add_argument("--recycle-churn", type=float, default=RecycleConfig.churn,
+                         help="with --densify-growth recycle or budget: the most relocations (and, in budget, "
+                              "growth) per tick, as a share of the splats. 0 = automatic, max(0.10, g - 1 + 0.05).")
+    recycle.add_argument("--budget-factor", type=float, default=RecycleConfig.budget_factor,
+                         help="with --densify-growth budget: the count's growth factor g per tick. 0 = automatic: "
+                              "(capacity / initial splats)^(1 / growth ticks), clamped to [1.02, 1.35].")
     _shared(parser, "reset_every")
     opacity = parser.add_argument_group(
         "opacity regularizer (#70): keep opacity honest without, or with fewer, opacity resets")
@@ -164,6 +188,24 @@ def build_parser() -> argparse.ArgumentParser:
                          help="the power p of the regularizer's decay to 0 at the end of the run "
                               "(default 1: linear; 2 front-loads it); 0 = a constant weight lambda0.")
     SETTINGS_MAP["opacity_control"].add_to(opacity)
+    noise = parser.add_argument_group(
+        "exploration noise (#72): random steps for the means of faint splats, so a splat in a poor spot either "
+        "finds a better one or fades and is pruned")
+    noise.add_argument("--mean-noise", type=float, default=MeanNoiseConfig.scale,
+                       help="lambda_n: after each Adam step, a faint splat the step rendered moves by lambda_n * "
+                            "lr_mean(t) / lr_mean(0) * gate * R diag(s) eps, eps ~ N(0, I) from a hash of (--seed, "
+                            "step, splat): along its own axes, a share of its own size (0.1 moves a 1 cm splat "
+                            "about 1 mm per step at the start). 0 = off (default).")
+    noise.add_argument("--mean-noise-until", type=int, default=MeanNoiseConfig.until,
+                       help="the last step with noise; 0 = --densify-to (default), so the end of the run is "
+                            "noise-free.")
+    noise.add_argument("--mean-noise-opacity", type=float, default=MeanNoiseConfig.opacity,
+                       help="the opacity at which the gate sigmoid(-100 (opacity - this)) is half open "
+                            "(default 0.005, as 3DGS-MCMC: shut above a few percent).")
+    noise.add_argument("--mean-noise-gate", choices=MEAN_NOISE_GATES, default=MeanNoiseConfig.gate,
+                       help="opacity (default): the gate sees the opacity; peak: min(opacity, peak alpha * T) "
+                            "(#68), so an opaque splat that stays hidden behind others explores too. Tracks the "
+                            "peak, 4 B per splat.")
     parser.add_argument("--scale-reg", type=float, default=RegularizationConfig.scale_weight)
     _shared(parser, "anisotropy_reg")
     _shared(parser, "export_cleanup")

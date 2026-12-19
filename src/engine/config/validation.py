@@ -70,9 +70,27 @@ def validate_training_config(args: argparse.Namespace, *, n_cams: int, n_train: 
     if control != "reset" and opacity_reg <= 0.0:
         raise ConfigError(f"--opacity-control {control} replaces resets with the opacity regularizer: "
                           f"it needs --opacity-reg > 0 (the Large scene presets use 0.01).")
+    if float(getattr(args, "mean_noise", 0.0)) < 0.0:
+        raise ConfigError(f"--mean-noise must be >= 0 (0 = off), got {args.mean_noise}.")
+    if int(getattr(args, "mean_noise_until", 0) or 0) < 0:
+        raise ConfigError(f"--mean-noise-until must be >= 0 (0 = the last densify step), "
+                          f"got {args.mean_noise_until}.")
+    noise_opacity = float(getattr(args, "mean_noise_opacity", 0.005))
+    if not 0.0 < noise_opacity < 1.0:
+        raise ConfigError(f"--mean-noise-opacity must be in (0, 1), got {noise_opacity}.")
     dead_fraction = float(getattr(args, "max_dead_fraction", 0.02))
     if not 0.0 < dead_fraction <= 1.0:
         raise ConfigError(f"--max-dead-fraction must be in (0, 1], got {dead_fraction}.")
+    growth = getattr(args, "densify_growth", "threshold")
+    if growth != "threshold" and mode != DensificationMode.SIMPLE:
+        raise ConfigError(f"--densify-growth {growth} recycles dead splats on simple densify ticks only; "
+                          f"it needs --densify-mode simple, got {mode.value}.")
+    churn = float(getattr(args, "recycle_churn", 0.0))
+    if not 0.0 <= churn <= 1.0:
+        raise ConfigError(f"--recycle-churn must be in [0, 1] (0 = automatic), got {churn}.")
+    factor = float(getattr(args, "budget_factor", 0.0))
+    if factor != 0.0 and not 1.0 < factor <= 2.0:
+        raise ConfigError(f"--budget-factor must be in (1, 2] (0 = automatic), got {factor}.")
 
     # Modulo divisors only on the structure-aware path.
     if mode == DensificationMode.STRUCTURE_AWARE:

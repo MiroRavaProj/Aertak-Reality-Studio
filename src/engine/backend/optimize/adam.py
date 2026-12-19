@@ -16,12 +16,13 @@ from engine.backend.memory.buffers import (
     PrimitiveStorage,
     SphericalHarmonicsResources,
 )
+from engine.backend.optimize.mean_noise import mean_noise_adam_fields
 from engine.common.sh import sh_rest_coeffs
 
 if TYPE_CHECKING:
     import slangpy as spy
 
-    from engine.config.config import AdamLRs, RegularizationConfig, ViewSizeConfig
+    from engine.config.config import AdamLRs, MeanNoiseConfig, RegularizationConfig, ViewSizeConfig
 
 # Must match optimizers/adam.slang.
 _BETA1 = 0.9
@@ -61,7 +62,8 @@ class AdamOptimizer(ComputePass):
                  regularization: RegularizationConfig | None = None,
                  view_size: ViewSizeConfig | None = None,
                  tracking: DensificationResources | None = None,
-                 last_rendered: spy.Tensor | None = None) -> None:
+                 last_rendered: spy.Tensor | None = None,
+                 mean_noise: MeanNoiseConfig | None = None) -> None:
         super().__init__(commands, kernels)
         self._primitive = primitive
         self._adam = adam
@@ -75,6 +77,11 @@ class AdamOptimizer(ComputePass):
         self._last_rendered = last_rendered
         self._gates_opacity = (last_rendered is not None
                                and last_rendered.storage.size >= 4 * capacity)
+        # Exploration noise on the means of faint rendered splats (#72); it needs the rendered step as well, and
+        # its peak gate the peak weights. Off (all 0) is today's step, bit for bit.
+        self._mean_noise = mean_noise
+        self._has_peak = (tracking is not None and tracking.peak_weight is not None
+                          and tracking.peak_weight.storage.size >= 4 * capacity)
         # The colour terms Adam applies itself (both 0 = today's step, bit for bit).
         if regularization is None:
             self._colour_range, self._sh_decay = (0.0, 0.0), 0.0
@@ -100,11 +107,24 @@ class AdamOptimizer(ComputePass):
         return {"view_distance": r.view_distance.storage,
                 "view_distance_window": r.view_distance_window.storage}
 
-    def record(self, lrs: AdamLRs, sh_degree: int, opacity_reg: float = 0.0) -> None:
-        """``opacity_reg``: this step's lambda(t), applied to the splats the backward rendered this step."""
+    def mean_noise_kwargs(self) -> dict:
+        """The peak-weight buffer adamStep binds for the noise's peak gate (a placeholder when not tracked)."""
+        r = self._view_buffers
+        if r is not None and r.peak_weight is not None:
+            return {"peak_weight": r.peak_weight.storage}
+        return {"peak_weight": self._cluster_visible.storage}
+
+    def record(self, lrs: AdamLRs, sh_degree: int, opacity_reg: float = 0.0,
+               mean_noise: float = 0.0, peak_scale: float = 0.0) -> None:
+        """``opacity_reg``: this step's lambda(t), applied to the splats the backward rendered this step.
+        ``mean_noise``: this step's exploration-noise scale (``MeanNoiseConfig.scale_at``), on the same splats;
+        ``peak_scale``: the factor from stored to true peak weights for its peak gate, 0 when not tracked."""
         self.step_count += 1
         if not self._gates_opacity:
             opacity_reg = 0.0
+            mean_noise = 0.0
+        noise_fields = mean_noise_adam_fields(self._mean_noise, mean_noise,
+                                              peak_scale if self._has_peak else 0.0)
         bc1 = 1.0 - _BETA1 ** float(self.step_count)
         bc2 = 1.0 - _BETA2 ** float(self.step_count)
         count = self._primitive.active_count
@@ -125,6 +145,7 @@ class AdamOptimizer(ComputePass):
                 **self.view_size_kwargs(),
                 last_rendered=(self._last_rendered if self._last_rendered is not None
                                else self._cluster_visible).storage,
+                **self.mean_noise_kwargs(),
                 cfg={
                     "lr_mean": lrs.mean,
                     "lr_scale": lrs.scale,
@@ -138,6 +159,7 @@ class AdamOptimizer(ComputePass):
                     "colour_range_lo": self._colour_range[1],
                     **self._view_size_cfg,
                     "opacity_reg": float(opacity_reg),
+                    **noise_fields,
                 },
                 pixels_per_step=self._pixels)
 

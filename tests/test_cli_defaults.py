@@ -63,6 +63,11 @@ EXPECTED_DEFAULTS = {
     "dead_after_epochs": 0.0,
     "max_dead_fraction": 0.02,
     "dead_splat_stats": False,
+    # The long-axis split and dead-splat recycling (#69) are off until the baseline chooses.
+    "split_rule": "3dgs",
+    "densify_growth": "threshold",
+    "recycle_churn": 0.0,
+    "budget_factor": 0.0,
     "reset_every": 1200,
     "opacity_reg": 0.0,
     # The opacity regularizer (#70) and its decay; resets stay the default until a benchmark decides.
@@ -70,6 +75,11 @@ EXPECTED_DEFAULTS = {
     "opacity_control": "reset",
     # The opacity-method flags given on the command line, at any value: --scene-size large keeps them (#110).
     "explicit_settings": (),
+    # Exploration noise on faint splats (#72), off until a benchmark decides; 0 = until --densify-to.
+    "mean_noise": 0.0,
+    "mean_noise_until": 0,
+    "mean_noise_opacity": 0.005,
+    "mean_noise_gate": "opacity",
     "scale_reg": 0.0,
     "anisotropy_reg": 0.0,
     "max_anisotropy": 10.0,
