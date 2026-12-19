@@ -388,3 +388,11 @@ def test_an_insv_whose_gps_part_is_empty_has_no_track(tmp_path):
     assert track.read_insv(video) == []
     assert track.read_track(video) == (None, "no GPS track")
     assert track.read_track(_insv(tmp_path / "VID_X3_00_1.insv", b"", False)) == (None, "no GPS track")
+
+
+def test_apart_is_a_straight_line_with_heights_and_nothing_off_the_track():
+    t = Track(_line(20, speed=10.0, alt=100.0), "test")
+    assert t.apart(2.0, 5.0) == pytest.approx(30.0, rel=1e-3)
+    climbing = Track([Sample(s.time, s.lat, s.lon, alt=100.0 + 4.0 * s.time) for s in _line(20, speed=3.0)], "test")
+    assert climbing.apart(0.0, 1.0) == pytest.approx(5.0, rel=1e-3)
+    assert t.apart(2.0, 40.0) == 0.0  # Beyond the last fix.

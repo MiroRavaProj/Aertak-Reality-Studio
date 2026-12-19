@@ -92,6 +92,16 @@ class Track:
         return replace(near, time=t, lat=a.lat + w * (b.lat - a.lat), lon=lon, alt=_mix(a.alt, b.alt, w, near.alt),
                        rel_alt=_mix(a.rel_alt, b.rel_alt, w, near.rel_alt))
 
+    def apart(self, a: float, b: float) -> float:
+        """Metres in a straight line from where the camera was at ``a`` seconds to where it was at ``b``, heights
+        counted where both have one; 0 where the track does not say. Not along the path: a receiver's jitter
+        while standing still does not add up."""
+        p, q = self.at(a), self.at(b)
+        if p is None or q is None:
+            return 0.0
+        up = next((y - x for x, y in ((p.rel_alt, q.rel_alt), (p.alt, q.alt)) if x is not None and y is not None), 0.0)
+        return math.hypot(_metres(p, q), up)
+
 
 def _mix(a: float | None, b: float | None, w: float, near: float | None) -> float | None:
     return a + w * (b - a) if a is not None and b is not None else near

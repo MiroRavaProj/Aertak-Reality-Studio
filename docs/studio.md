@@ -88,6 +88,8 @@ stretches, and the sharpest frame of each becomes a photo.
   place as from drone photos. A track is not used when it has fewer than 10 good fixes or all of them within 2 m of
   each other (a hover, a tripod): the log says why. Without one the model has no scale or place until you measure a
   known distance. A phone's single starting point is not used. Gimbal angles are not used yet.
+  Following the camera along a GPS track, a photo is also kept every 20 m the camera went, however little the
+  picture moved: high up at speed it hardly does, and the gaps would grow too wide to join.
 - Each photo also carries the camera's make and model and the time, when the file states them.
 - **Colour**: an HDR video (HLG or PQ, as phones film) says so, and its photos are turned into normal ones without
   asking. A video in a log profile (DJI D-Log M or D-Log, Apple Log, GoPro GP-Log, Sony S-Log3, Panasonic V-Log, and
