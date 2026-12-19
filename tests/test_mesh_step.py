@@ -146,3 +146,10 @@ def test_a_model_lists_its_mesh_files_from_the_index(tmp_path) -> None:
     assert [p.name for p in project.mesh_files(item)] == ["mesh.glb"]      # only what is there
     item["steps"] = [{"step": "mesh", "state": "running"}]
     assert project.mesh_files(item) == []                                   # not while it is made
+
+
+def test_the_model_origin_comes_from_its_sidecar(tmp_path) -> None:
+    ply = tmp_path / "output.ply"
+    assert M.model_origin(ply) == (0.0, 0.0, 0.0)
+    (tmp_path / "output.origin.json").write_text(json.dumps({"origin": [1.5, -2.0, 3.0]}))
+    assert M.model_origin(ply) == (1.5, -2.0, 3.0)

@@ -185,6 +185,15 @@ def _surface(job: Job, scene: _Scene, viewer, folder: Path) -> list[dict]:
 
 # ---- volume (#60, #61) ----
 
+def model_origin(ply: Path) -> tuple[float, float, float]:
+    """How far training moved the model from its scene (its ``.origin.json``); none when there is no sidecar."""
+    from engine.backend.export import origin_sidecar
+    try:
+        return tuple(float(v) for v in json.loads(origin_sidecar(ply).read_text(encoding="utf-8"))["origin"])
+    except (OSError, ValueError, KeyError):
+        return (0.0, 0.0, 0.0)
+
+
 def _training_views(scene_dir: Path, longest: int, origin=(0.0, 0.0, 0.0)):
     """The training cameras (world to view, focal, centre, size) at ``longest`` pixels on their longer side, in the
     model's frame: the scene's, moved by ``origin`` as training moved it (the model's ``.origin.json``)."""
@@ -216,12 +225,7 @@ def _volume(job: Job, scene: _Scene, viewer, device, folder: Path) -> list[dict]
         raise RuntimeError("the 3D mesh needs the model's depth, which this version cannot render yet")
     settings = scene.settings
     longest = int(settings.get("depth_px") or DEPTH_PX)
-    from engine.data.ply import origin_sidecar
-    try:
-        origin = json.loads(origin_sidecar(Path(job["source"])).read_text(encoding="utf-8"))["origin"]
-    except (OSError, ValueError, KeyError):
-        origin = (0.0, 0.0, 0.0)
-    cams = _training_views(Path(scene.result["scene"]), longest, origin)
+    cams = _training_views(Path(scene.result["scene"]), longest, model_origin(Path(job["source"])))
     lo = np.min([e[[0, 2, 4]] for e in (np.asarray(s[1]) for s in scene.sites)], axis=0)
     hi = np.max([e[[1, 3, 5]] for e in (np.asarray(s[1]) for s in scene.sites)], axis=0)
     diag = float(np.linalg.norm(hi - lo))
