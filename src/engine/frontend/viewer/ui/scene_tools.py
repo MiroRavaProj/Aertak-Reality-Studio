@@ -1009,7 +1009,7 @@ class SceneToolsUI:
         if ext is None or not ext.active:
             self._refine_section(view)
         self._measure_section()
-        self._photos_section()
+        self._photos_section(view)
         self._products_section(view)
         self._views_section()
         self.camera_path.section(view)
@@ -1212,7 +1212,7 @@ class SceneToolsUI:
             draw.add_text(imgui.ImVec2(tx, ty), self._u32(1, 1, 1, 0.95), text)
         return frac
 
-    def _photos_section(self) -> None:
+    def _photos_section(self, view) -> None:
         from imgui_bundle import imgui
         from slangpy.ui import imgui_bundle as bridge
         from engine.frontend.viewer.exports import quality_color
@@ -1272,6 +1272,7 @@ class SceneToolsUI:
             if ws.overlay_mode == "blend":
                 imgui.set_next_item_width(-1)
                 _, ws.overlay_opacity = imgui.slider_float("##ovop", ws.overlay_opacity, 0.0, 1.0, "photo %.2f")
+            self._photo_colours_toggle(view)
             if st._button(_label(self._icon("XMARK"), "Close photo")):
                 ws.overlay = None
         imgui.separator_text("Model vs photos")
@@ -1284,6 +1285,13 @@ class SceneToolsUI:
             lo, hi = float(np.percentile(vals, 5)), float(np.percentile(vals, 95))
             imgui.text_disabled(f"{n_q} photos: median {np.median(vals):.1f} dB "
                                 f"(range {vals.min():.1f}-{vals.max():.1f}). Weakest:")
+            cc = ws.photo_quality_cc
+            if cc:
+                imgui.text_disabled(f"With each photo's colour taken out: median "
+                                    f"{np.median(list(cc.values())):.1f} dB")
+                if imgui.is_item_hovered():
+                    imgui.set_tooltip("The render's colours fitted to each photo before scoring, so a photo "
+                                      "taken darker or warmer than the others does not count as error.")
             names = {h_.name: h_ for h_ in self._all_photo_hits()}
             for name, db in sorted(ws.photo_quality.items(), key=lambda kv: kv[1])[:8]:
                 p, line_h = imgui.get_cursor_screen_pos(), imgui.get_text_line_height()
@@ -1291,9 +1299,28 @@ class SceneToolsUI:
                     imgui.ImVec2(p.x + 5 * st.scale, p.y + line_h * 0.5), 4 * st.scale,
                     self._u32(*quality_color(db, lo, hi), 1.0))
                 imgui.set_cursor_pos_x(imgui.get_cursor_pos_x() + 14 * st.scale)
-                if imgui.selectable(f"{db:5.1f} dB  {name}##q{name}", False)[0] and name in names:
+                both = f"{db:5.1f} / {cc[name]:5.1f} dB" if name in cc else f"{db:5.1f} dB"
+                if imgui.selectable(f"{both}  {name}##q{name}", False)[0] and name in names:
                     ws.show_photo(names[name])
             imgui.text_disabled("Cameras on the minimap are coloured by score.")
+
+    def _photo_colours_toggle(self, view) -> None:
+        """The "In this photo's colours" checkbox (#75): disabled, with the reason, unless the model's
+        record has the photo."""
+        from imgui_bundle import imgui
+        from engine.frontend.viewer.photo_colours import LABEL, TOOLTIP
+        ws = self.ws
+        result = getattr(view, "result", None)
+        look = ws.overlay_look(getattr(result, "run_dir", ""), bool(getattr(view, "training_live", False)))
+        able = look is not None and look.params is not None
+        imgui.begin_disabled(not able)
+        changed, on = imgui.checkbox(LABEL, ws.photo_colours.on and able)
+        imgui.end_disabled()
+        if changed and able:
+            ws.photo_colours.on = on
+            self._invalidate()
+        if imgui.is_item_hovered(imgui.HoveredFlags_.allow_when_disabled.value):
+            imgui.set_tooltip(TOOLTIP if able or look is None else look.why)
 
     def _all_photo_hits(self):
         from engine.frontend.viewer.workspace import PhotoHit
