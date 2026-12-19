@@ -380,7 +380,7 @@ def build_parser() -> argparse.ArgumentParser:
                         help="learning rate of the 8 chroma parameters (with --ppisp-colour chroma)")
     parser.add_argument("--ppisp-optimizer", choices=IspConfig.OPTIMIZERS, default=IspConfig.optimizer,
                         help="optimizer of the per-photo ISP: Adam with per-view bias correction, or AdaGrad")
-    parser.add_argument("--appearance-start", choices=("anchor", "solve", "exif", "off"), default="off",
+    parser.add_argument("--appearance-start", choices=("anchor", "solve", "exif", "off"), default="anchor",
                         help="where each photo's ISP begins: 'anchor' = all at the mean of the survey-wide "
                              "photometric solve (appearance-prior.json next to the scene), which also holds the "
                              "model's colours there, so survey tiles match; 'solve' = each photo at its own "

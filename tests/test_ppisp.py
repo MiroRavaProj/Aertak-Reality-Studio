@@ -169,8 +169,10 @@ def test_ppisp_improves_canonical_heldout_and_exports_standard_ply(gpu_device, t
     root = tmp_path / "exposure_scene"
     stops = _write_exposure_scene(gpu_device, root)
     scores = []
-    variants = (("--no-ppisp",), ("--ppisp", "--ppisp-colour", "white_balance", "--ppisp-gauge", "stops"),
-                ("--ppisp", "--ppisp-colour", "chroma", "--ppisp-gauge", "gain"))
+    variants = (("--no-ppisp",),
+                ("--ppisp", "--ppisp-colour", "white_balance", "--ppisp-gauge", "stops", "--ppisp-optimizer", "adam"),
+                ("--ppisp", "--ppisp-colour", "chroma", "--ppisp-gauge", "gain", "--ppisp-optimizer", "adam"),
+                ("--ppisp",))                                                  # the defaults: chroma, gain, AdaGrad
     for k, toggle in enumerate(variants):
         args = parse_args([
             "--scene", str(root), "--no-viewer", "--downsample", "1", "--no-stereo-init",
@@ -214,7 +216,10 @@ def test_ppisp_improves_canonical_heldout_and_exports_standard_ply(gpu_device, t
             np.testing.assert_allclose(np.mean(np.exp2(centered[:, 0])), 1.0, atol=2e-6)
             np.testing.assert_allclose(centered[:, 1:].mean(axis=0), 0.0, atol=2e-6)
             np.testing.assert_allclose(centered[:, 0] - centered[:, 0].mean(), train[:, 0], atol=0.25)
-            assert abs(report["quality"]["canonical_brightness"]["luminance_difference"]) < 0.05
+            # AdaGrad's steps shrink as it goes: in 650 steps of this small scene the canonical model is left
+            # 6.8 % darker than its training photos, Adam 4.0 % (on Charlie, Papi and Paestum both within 1.1 %).
+            bound = 0.05 if args.ppisp_optimizer == "adam" else 0.08
+            assert abs(report["quality"]["canonical_brightness"]["luminance_difference"]) < bound
         else:
             np.testing.assert_allclose(centered.mean(axis=0), 0.0, atol=2e-6)
             np.testing.assert_allclose(centered[:, :3], train, atol=0.25)
@@ -240,6 +245,7 @@ def test_ppisp_improves_canonical_heldout_and_exports_standard_ply(gpu_device, t
         assert score == pytest.approx(np.mean(manual_scores))
     assert scores[1] >= scores[0] + 4.0, scores
     assert scores[2] >= scores[0] + 2.0, scores
+    assert scores[3] >= scores[0] + 2.0, scores
 
 
 @pytest.mark.parametrize("optimizer", ["adam", "adagrad"])

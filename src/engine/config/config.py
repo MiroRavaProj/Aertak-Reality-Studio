@@ -53,11 +53,13 @@ class IspConfig:
     makes it darker by the spread of the exposures. ``colour``: "chroma", a homography of chromaticity that
     keeps intensity (8 parameters), or "white_balance", red and blue gains of unit geometric mean."""
 
-    gauge: str = "stops"
-    colour: str = "white_balance"
+    # Measured against "stops", "white_balance" and "adam" (with the anchored start), raw held-out PSNR, mean of
+    # seeds 0 and 1: Charlie +0.08 dB, Papi +0.05, Paestum +0.80; SSIM within 0.0015.
+    gauge: str = "gain"
+    colour: str = "chroma"
     response: bool = True
     chroma_lr: float = 0.01
-    optimizer: str = "adam"
+    optimizer: str = "adagrad"
 
     GAUGES = ("gain", "stops")
     COLOURS = ("chroma", "white_balance")
