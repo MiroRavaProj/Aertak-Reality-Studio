@@ -73,8 +73,6 @@ EXPECTED_DEFAULTS = {
     # The opacity regularizer (#70) and its decay; resets stay the default until a benchmark decides.
     "opacity_reg_decay": 1.0,
     "opacity_control": "reg",
-    # The opacity-method flags given on the command line, at any value: --scene-size large keeps them (#110).
-    "explicit_settings": (),
     # Exploration noise on faint splats (#72), off until a benchmark decides; 0 = until --densify-to.
     "mean_noise": 0.0,
     "mean_noise_until": 0,

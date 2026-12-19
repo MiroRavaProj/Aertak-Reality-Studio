@@ -27,7 +27,7 @@ from engine.config.config import (
     ViewSizeConfig,
     VIEW_SIZE_HINGES,
 )
-from engine.frontend.settings import EXPLICIT_SETTINGS, LARGE_SCENE_OPACITY, OPACITY_RESETS, PRESET, SETTINGS_MAP, preset_values
+from engine.frontend.settings import LARGE_SCENE_OPACITY, OPACITY_RESETS, PRESET, SETTINGS_MAP, preset_values
 
 
 def _shared(parser: argparse.ArgumentParser, dest: str) -> None:
@@ -63,11 +63,10 @@ class _TrainerParser(argparse.ArgumentParser):
             result.scene = "datasets/360_v2/bicycle"
         if result.lens_strength is not None or result.natural_vignetting:
             result.auto_lens = False
-        # Which opacity-method flags were given, at any value: --scene-size large keeps those.
+        # Which opacity-method flags were given, at any value.
         unset = object()
         given = self.parse_known_args(args, argparse.Namespace(**dict.fromkeys(LARGE_SCENE_OPACITY, unset)))[0]
         explicit = tuple(d for d in LARGE_SCENE_OPACITY if getattr(given, d) is not unset)
-        setattr(result, EXPLICIT_SETTINGS, explicit)
         # --opacity-control reset means the resets as before #110: the weights it does not give are off.
         if "opacity_control" in explicit and result.opacity_control == "reset":
             for dest in ("opacity_reg", "dead_weight"):

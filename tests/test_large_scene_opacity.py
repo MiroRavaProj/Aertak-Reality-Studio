@@ -93,13 +93,13 @@ def test_an_explicit_flag_wins(size, flags, expected) -> None:
     assert _opacity(_cli(*size, *flags)) == expected
 
 
-def test_the_given_flags_are_recorded() -> None:
+def test_the_scene_sizing_keeps_the_given_flags() -> None:
     args = parse_args(["--scene", "x", "--opacity-reg", "0.005", "--opacity-control", "both"])
-    assert args.explicit_settings == ("opacity_control", "opacity_reg")
     apply_scene_scale(args, TILE)
     assert _opacity(args) == {"opacity_control": "both", "opacity_reg": 0.005, "dead_weight": 0.02}
-    assert parse_args(["--scene", "x"]).explicit_settings == ()
-    assert parse_args(["--scene", "x", "--opacity-control=reset"]).explicit_settings == ("opacity_control",)
+    args = parse_args(["--scene", "x", "--opacity-control=reset"])
+    apply_scene_scale(args, TILE)
+    assert _opacity(args) == RESETS
 
 
 def test_an_old_project_reads_as_resets() -> None:

@@ -149,10 +149,6 @@ LARGE_SCENE_OPACITY: dict[str, Any] = {"opacity_control": "reg", "opacity_reg": 
 # What runs trained with before #110: periodic resets alone. A project or step saved without the opacity
 # settings, and --opacity-control reset without weights, mean these.
 OPACITY_RESETS: dict[str, Any] = {"opacity_control": "reset", "opacity_reg": 0.0, "dead_weight": 0.0}
-# The namespace attribute that lists the settings of LARGE_SCENE_OPACITY given explicitly (on the command
-# line, or by a panel or project that sized them already). They choose a method, so a value given by name
-# is a choice that the scene sizing keeps.
-EXPLICIT_SETTINGS = "explicit_settings"
 
 
 @dataclass(frozen=True)
@@ -270,7 +266,7 @@ def scale_for_scene(values: dict[str, Any], scene: SceneScale,
 
 SCALED_SETTINGS = ("iters", "densify_from", "densify_to", "reset_every",
                    "prune_blend_from", "extinction_hardness_warmup", "stbn_warmup_iters",
-                   "sh_band_interval", "max_splats", "prune_blend_weight", *LARGE_SCENE_OPACITY)
+                   "sh_band_interval", "max_splats", "prune_blend_weight")
 
 
 def scale_summary(scene: SceneScale, enabled: bool = True, preset: str = "balanced") -> str:
@@ -291,23 +287,17 @@ def scale_summary(scene: SceneScale, enabled: bool = True, preset: str = "balanc
 
 
 def apply_scene_scale(args: Any, scene: SceneScale) -> list[str]:
-    """CLI path for --scene-size large: size every setting still at its preset value; flags win.
-
-    The opacity method (``LARGE_SCENE_OPACITY``) is kept also when given at its standard value, and
-    ``--opacity-control reset`` given by name keeps the standard regularizer and dead-splat weights too."""
+    """CLI path for --scene-size large: size every setting still at its preset value; flags win."""
     if getattr(args, SCENE_SIZE, STANDARD) != LARGE or not scene.known:
         return []
     preset = getattr(args, PRESET, "balanced")
     base = preset_values(preset)
     base = {dest: base.get(dest, SETTINGS_MAP[dest].default) for dest in SCALED_SETTINGS}
     scaled = scale_for_scene(base, scene, preset)
-    kept = set(getattr(args, EXPLICIT_SETTINGS, ()) or ())
-    if "opacity_control" in kept and getattr(args, "opacity_control", None) == "reset":
-        kept.update(LARGE_SCENE_OPACITY)
     changes: list[str] = []
     for dest in SCALED_SETTINGS:
         current = getattr(args, dest, None)
-        if dest in kept or current is None or current != base[dest] or scaled[dest] == current:
+        if current is None or current != base[dest] or scaled[dest] == current:
             continue
         setattr(args, dest, scaled[dest])
         changes.append(f"{dest}: {SETTINGS_MAP[dest].display(current)} -> "
@@ -801,10 +791,8 @@ class TrainingSetup:
         return skipped
 
     def apply_to(self, args: Any) -> list[str]:
-        """Put this store's values on ``args``. Once a scene is known they are sized to it already,
-        so the run's own scene sizing leaves the opacity method as it is here."""
+        """Put this store's values on ``args``."""
         changes: list[str] = []
-        setattr(args, EXPLICIT_SETTINGS, tuple(LARGE_SCENE_OPACITY) if self._scene.known else ())
         for setting in SETTINGS:
             new = self.get(setting.setting_name)
             old = getattr(args, setting.setting_name, None)
