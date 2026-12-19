@@ -41,6 +41,7 @@ from engine.config.config import (
     AdamLRs,
     AppearanceConfig,
     DeadSplatConfig,
+    IspConfig,
     IterationContextualVariables,
     LossConfig,
     MeanNoiseConfig,
@@ -133,6 +134,7 @@ class TrainingPipeline:
         densify_mode: DensificationMode = DensificationMode.SIMPLE,
         slang_session: spy.SlangSession | None = None,
         ppisp_views: Sequence[int] = (),
+        ppisp_config: IspConfig | None = None,
         view_size_config: ViewSizeConfig | None = None,
         dead_splats: DeadSplatConfig | None = None,
         peak_half_life: float = 1.0,
@@ -177,6 +179,7 @@ class TrainingPipeline:
         self._sh_rest_floats = sh_rest_coeffs(self.appearance_config.sh_degree) * 3
         self._structure_aware = densify_mode == DensificationMode.STRUCTURE_AWARE
         self._ppisp_views = () if viewer_only else tuple(ppisp_views)
+        self._ppisp_config = ppisp_config or IspConfig()
         self.dead_splats = dead_splats or DeadSplatConfig()
         # Exploration noise on faint splats (#72); the viewer never trains.
         self.mean_noise = MeanNoiseConfig() if viewer_only else (mean_noise or MeanNoiseConfig())
@@ -251,7 +254,7 @@ class TrainingPipeline:
                               height=self.height, config=self.loss_config)
         if b.ppisp is not None:
             self.ppisp = Ppisp(commands, kernels, resources=b.ppisp, width=self.width,
-                              height=self.height, views=self._ppisp_views)
+                              height=self.height, views=self._ppisp_views, config=self._ppisp_config)
         self.backward = RasterBackward(
             commands, kernels, rasterizer=self.rasterizer, primitive=b.primitive,
             raster=b.raster, backward=b.backward, gradients=b.gradients,

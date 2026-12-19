@@ -154,10 +154,11 @@ class ProductsController:
                 im = im.convert("RGB").resize((w, h), Image.BILINEAR)
                 return np.asarray(im, dtype=np.float32) / 255.0
         state.begin_activity("Comparing the model with every photo", 0.0)
+        corrected: dict[str, float] = {}
         try:
             result = X.photo_quality(lambda c, w, h: self.viewer.render_image(c, w, h), cams,
                                      load_photo, max_size=ws.products.quality_px,
-                                     progress=self._progress)
+                                     progress=self._progress, corrected=corrected)
         except Exception as error:                 # noqa: BLE001
             state.end_activity()
             state.notify("Quality check failed", ERROR)
@@ -165,6 +166,7 @@ class ProductsController:
             return
         state.end_activity()
         ws.photo_quality = result
+        ws.photo_quality_cc = corrected
         ws.revision += 1
         if not result:
             state.notify("No photo could be compared (photos missing?)", WARN)

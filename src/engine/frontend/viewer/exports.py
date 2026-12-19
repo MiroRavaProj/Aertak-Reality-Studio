@@ -291,12 +291,14 @@ def psnr(a: np.ndarray, b: np.ndarray) -> float:
 
 
 def photo_quality(render, cameras, load_photo, *, max_size: int = 480,
-                  progress: Progress = _noop, cancelled: Callable[[], bool] = lambda: False
-                  ) -> dict[str, float]:
+                  progress: Progress = _noop, cancelled: Callable[[], bool] = lambda: False,
+                  corrected: dict[str, float] | None = None) -> dict[str, float]:
     """PSNR (dB) of the model rendered from each photo's camera against the photo, at a small
     size: low values flag views the model reproduces badly (missing detail, floaters,
     unreconstructed areas). ``cameras`` are (name, Camera); ``load_photo(name, w, h)`` returns
-    float RGB in 0..1 or None."""
+    float RGB in 0..1 or None. ``corrected`` gets the same score with the photo's own colour taken
+    out (the quadratic colour fit of ``metrics.colour_corrected``), which exposure cannot move."""
+    from engine.common.metrics import colour_corrected
     out: dict[str, float] = {}
     total = max(1, len(cameras))
     for k, (name, cam) in enumerate(cameras):
@@ -311,6 +313,9 @@ def photo_quality(render, cameras, load_photo, *, max_size: int = 480,
             img = render(small, w, h)
             if img is not None:
                 out[name] = psnr(img[..., :3], photo)
+                if corrected is not None:
+                    rendered = np.clip(np.asarray(img[..., :3], np.float32), 0.0, 1.0)
+                    corrected[name] = psnr(colour_corrected(rendered, photo)[0], photo)
         progress(f"quality check {k + 1}/{total}", (k + 1) / total)
     return out
 

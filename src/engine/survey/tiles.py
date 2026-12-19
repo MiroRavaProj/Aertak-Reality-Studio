@@ -24,6 +24,7 @@ from pathlib import Path
 import numpy as np
 
 from engine.sfm import cube
+from engine.survey import appearance
 from engine.survey import colmap_io as io
 
 TILE_PHOTOS = 250
@@ -227,7 +228,8 @@ def _link(src: Path, dst: Path) -> None:
 
 def plan(scene: Path, out: Path, cap: int = TILE_PHOTOS, area=None,
          around: float = MOST_AROUND) -> tuple[list[Tile], dict]:
-    """Write one COLMAP scene per tile under ``out`` (sharing ``scene``'s images).
+    """Write one COLMAP scene per tile under ``out`` (sharing ``scene``'s images, and its appearance prior:
+    the whole survey's, so that every tile keeps one appearance).
 
     ``area(xy)`` tells which plan positions matter: photos that show none of them are left out.
     A tile adds at most ``around`` times its own photos."""
@@ -275,6 +277,7 @@ def plan(scene: Path, out: Path, cap: int = TILE_PHOTOS, area=None,
         d = out / f"tile_{k + 1}"
         io.write_model(part, d / "sparse" / "0")
         _link((scene / "images").resolve(), d / "images")
+        appearance.share(scene, [d])
         tiles.append(Tile(lo, hi, len(idx), int(keep.sum()), int(near.sum()), str(d)))
     return tiles, {"margin": margin, "footprint": foot, "by": BY}
 

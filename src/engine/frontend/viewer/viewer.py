@@ -20,6 +20,7 @@ import queue
 import sys
 import threading
 import time
+import weakref
 from collections.abc import Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -47,6 +48,7 @@ from engine.frontend.viewer.camera import (  # noqa: F401 - re-exported for call
     _build_view_matrix,
     _fovy_from_proj,
 )
+from engine.frontend.viewer.photo_colours import Look, PhotoColoursPass
 from engine.frontend.viewer.session import ERROR, MODE_HUB, WARN, Session
 from engine.frontend.viewer.skybox import FILTERS as SKY_FILTERS
 from engine.frontend.viewer.skybox import Skybox
@@ -464,6 +466,27 @@ class Viewer:
         self._floaters = 0
         self._lod_sample = (np.zeros((0, 3), np.float32), 1)
         self._drawn_splats = 0
+        # "In this photo's colours" (#75): the pass of the current pipeline, and the look on screen.
+        self._photo_pass: tuple[weakref.ref, PhotoColoursPass] | None = None
+        self._look_shown: tuple | None = None
+
+    def _photo_look(self, view) -> Look | None:
+        """The ISP to show the scene with: the photo looked through, when the user asked for its colours
+        and the model's record has it (#75). None: the model's canonical colours."""
+        ws = getattr(self, "workspace", None)
+        if ws is None or ws.overlay is None or not ws.photo_colours.on:
+            return None
+        result = getattr(view, "result", None)
+        look = ws.overlay_look(getattr(result, "run_dir", ""), bool(getattr(view, "training_live", False)))
+        return look if look is not None and look.params is not None else None
+
+    def _photo_colours_pass(self) -> PhotoColoursPass:
+        """The pass for the current pipeline (it is rebuilt when the model's settings change)."""
+        held = self._photo_pass
+        if held is None or held[0]() is not self._pipeline:
+            held = self._photo_pass = (weakref.ref(self._pipeline),
+                                       PhotoColoursPass(self._pipeline.commands, self._pipeline.kernels))
+        return held[1]
 
     def _build_view_pipeline(self, max_splats: int, sh_degree: int,
                              mip_enabled: bool, mip_kernel_size: float,
@@ -1886,6 +1909,9 @@ class Viewer:
                 rendered = False
                 if gpu_clock["pool"] is not None:
                     gpu_clock["pool"].reset()
+                look = self._photo_look(view)
+                if (None if look is None else look.key) != self._look_shown:
+                    self._scene_dirty.set()
                 if self._has_data and self._scene_due(now):
                     (rw, rh), scale = self._render_size(viewport, moving)
                     if rw > self.width or rh > self.height:
@@ -1915,8 +1941,12 @@ class Viewer:
                     try:
                         with self._pipeline.commands.attached(batch):
                             self._pipeline.rasterize(camera)
+                            if look is not None:
+                                self._photo_colours_pass().record(
+                                    self._pipeline.buffers.raster.output_image, (rw, rh), look)
                     finally:
                         raster.depth = False
+                    self._look_shown = None if look is None else look.key
                     # The indirect-dispatch readback fallback can finish and replace the
                     # batch encoder inside rasterize: re-read it before any later use.
                     enc = batch.encoder
