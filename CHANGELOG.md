@@ -2,6 +2,14 @@
 
 Each release's section here is the top of its release page on GitHub.
 
+## 0.5.7
+
+This version is for Windows. The Mac app stays at 0.5.2 for now.
+
+**Fixed**
+- The alignment no longer stops with "index ... is out of bounds" when some photos give no features, such as the dark or blurred frames of a video without GPS. Those photos are now left out, and the others align as before. A project that failed this way aligns again without clearing anything (#111).
+- When an alignment stops on an error, the log now shows where it stopped, so a report tells us what went wrong.
+
 ## 0.5.6
 
 This version is for Windows. The Mac app stays at 0.5.2 for now.
