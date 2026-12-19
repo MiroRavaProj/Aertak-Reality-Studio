@@ -113,6 +113,11 @@ def test_a_held_out_panorama_is_scored_on_its_first_set_and_not_trained():
     assert train == [*range(6, 12), 18, *range(25, 31)]
     everything = holdout_split(len(names), 2, False, names)
     assert everything == (list(range(len(names))), list(range(len(names))))
+    one = holdout_split(len(names), 2, True, names, train_sets=1)
+    assert one == ([*range(6), *range(12, 18)], [*range(6, 12), 18])
+    turned = holdout_split(len(names), 2, True, names, train_sets=1, test_set=1)
+    assert turned == ([*range(19, 25), *range(31, 37)], [*range(6, 12), 18])
+    assert holdout_split(len(names), 2, False, names, train_sets=1)[0] == list(range(19))
 
 
 # --- panoramas that show a part of the sphere -------------------------------------------------------

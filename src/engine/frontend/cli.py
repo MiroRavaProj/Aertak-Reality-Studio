@@ -92,6 +92,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--height", type=int, default=None,
                     help="force render height (overrides --downsample)")
     _shared(parser, "face_sets")
+    parser.add_argument("--eval-face-set", type=int, default=0, choices=(0, 1),
+                        help="360 panoramas held out for evaluation are scored on this set of faces: 0 (default), "
+                             "the cube, as before; 1, the turned cube, whose directions no set of a trained panorama "
+                             "is cut at (to compare --face-sets 1 and 2).")
     parser.add_argument("--preview-every", type=int, default=0,
                     help="sample training-view loss and PSNR every N iterations (default: off). "
                          "With evaluation enabled, previews also render every camera.")

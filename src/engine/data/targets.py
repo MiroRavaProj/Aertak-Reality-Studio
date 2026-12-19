@@ -12,7 +12,9 @@ from PIL import Image
 
 from engine.common.color import srgb_to_linear
 from engine.data.colmap import ColmapDataset, read_colmap_image, unit_float
+from engine.data.panoramas import forget
 from engine.data.parallel import default_workers_numbers, map_ordered
+from engine.sfm.cube import split_name
 
 
 class UnitImages:
@@ -48,6 +50,8 @@ class TargetDataset:
         started = time.time()
         entries = [(i, entry) for i, entry in enumerate(scene.images)
                    if wanted is None or i in wanted]
+        # A panorama's faces one after the other: all of its sets are cut from one decode, and kept until taken (#57).
+        entries.sort(key=lambda pair: split_name(pair[1].image_name)[0])
         workers = default_workers_numbers(max(1, len(entries)))
         decoded = list(map_ordered(
             lambda pair: read_colmap_image(
@@ -57,6 +61,7 @@ class TargetDataset:
         self._srgb: list[np.ndarray | None] = [None] * len(scene.images)
         for (i, _), image in zip(entries, decoded):
             self._srgb[i] = image
+        forget(scene.image_dir)  # Faces cut with the others and not trained on.
         print(f"[data] loaded {len(entries)} of {len(scene.images)} targets at {width}x{height} "
               f"in {time.time() - started:.1f}s ({workers} decode threads)", flush=True)
         self._linear_cache: dict[int, np.ndarray] = {}
