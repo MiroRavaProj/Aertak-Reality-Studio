@@ -83,6 +83,7 @@ STUDIO_BLUR, STUDIO_REPEAT = 8.0, 6  # What Studio's boxes ask for; the command 
 BOUND = 4.0  # With a number of photos asked for, the longest gap is so many times the even one.
 PLAN_STEPS = 40  # Of the bisection that finds the spacing that gives so many photos.
 JUMP = 4.0  # Seconds: writing chosen photos, the reader jumps ahead rather than reads on when the next is further.
+METRES = 20.0  # With a GPS track, the widest gap between photos: high up at speed the picture hardly moves (#125).
 
 
 @dataclass(frozen=True)
@@ -260,6 +261,7 @@ class Rules:
     shift: float = SHIFT
     rate: float = LEAST
     view: bool = False  # Space a flat video's photos by what each adds (:class:`engine.survey.choice.Seen`).
+    metres: float = 0.0  # Following the camera along a GPS track: a photo at least every so many metres (0: off).
 
     @property
     def stateless(self) -> bool:
@@ -376,7 +378,7 @@ def _part(job: _Job) -> dict:
     rules, folder, whole = job.rules, Path(job.folder), job.whole
     flat = whole is None
     moves = (Seen() if rules.view else Flat()) if flat else video360.Travel()
-    walks = _Walks(rules, moves.far, max(1, job.lead - 1))
+    walks = _Walks(rules, moves.far, max(1, job.lead - 1), job.said.track if job.said else None)
     begin = max(0, job.first - job.lead)
     own: list[tuple] = []  # (stretch, time, score, width, hash, move or turn, small copy)
     written: list[str] = []
@@ -482,9 +484,10 @@ class _Walks:
     kept one of them, as no window is longer. Each keeps its photos, until they fall into step and only one is left;
     the whole video's choice then removes the few it does not keep (:func:`_whole_video`)."""
 
-    def __init__(self, rules: Rules, far: Callable[[int, int], float], starts: int) -> None:
+    def __init__(self, rules: Rules, far: Callable[[int, int], float], starts: int, track=None) -> None:
         from engine.survey.blur import BlurRule
-        self.rules, self.far, self.starts = rules, far, starts
+        self.rules, self.starts = rules, starts
+        self.far = flown(far, lambda k: self.all[k].time, track, rules)
         self.blur = BlurRule(rules.blur, rules.lens)
         self.all: list[Candidate] = []
         self.walks: list[tuple[int, Walk]] = []  # (the first candidate it was fed, the walk)
@@ -515,6 +518,14 @@ class _Walks:
                 seen.add(where)
                 left.append((at, walk))
         self.walks = left
+
+
+def flown(far: Callable[[int, int], float], time: Callable[[int], float], track, rules: Rules):
+    """``far``, or how far the camera went along its GPS ``track`` in parts of ``rules.metres``, whichever is
+    further: following the camera, the gaps between photos are capped in metres, as a photo survey is planned."""
+    if not rules.metres or track is None:
+        return far
+    return lambda a, b: max(far(a, b), rules.shift * track.apart(time(a), time(b)) / rules.metres)
 
 
 def _let_go(walk: Walk, at: int, holding: list[int]) -> None:
@@ -755,6 +766,8 @@ def extract(path: Path, folder: Path, rate: float = AUTO, every: int = 0, start:
         rules = dataclasses.replace(rules, shift=SHIFT_VIEW, view=True)
     tags, source = said_of(path, colour)
     planned = auto and not whole and bool(photos or measured or chosen is not None)
+    if auto and tags.track and not planned:  # A number of photos asked for decides their spacing alone.
+        rules = dataclasses.replace(rules, metres=METRES)
     # Started afresh, as on Windows: a forked worker would inherit the decoders' threads and locks of this process.
     pool = ProcessPoolExecutor(workers, mp_context=multiprocessing.get_context("spawn")) if workers > 1 else None
     run = pool.map if pool else map
@@ -805,6 +818,8 @@ def extract(path: Path, folder: Path, rate: float = AUTO, every: int = 0, start:
                  "at a time")
     elif repeat:
         said += f"; left out as repeats {kept.left_repeated}"
+    if rules.metres:
+        said += f"; a photo at least every {rules.metres:g} m along the GPS track"
     if fixed:
         said += f"; parts that did not fall into step: {fixed[0]} photos written again, {fixed[1]} removed"
     print(f"video: {said}; {source}", flush=True)
@@ -848,7 +863,8 @@ def _whole_video(path: Path, folder: Path, video: Video, rules: Rules, whole, pa
             moves.add(c[6], c[5], c[1])
         for p in parts:
             moves.known.update(p["known"])
-    walk = Walk(rules.auto, moves.far, rules.shift, rules.rate, BlurRule(rules.blur, rules.lens), rules.repeat)
+    far = flown(moves.far, lambda k: own[k][1], job.said.track if job.said else None, rules)
+    walk = Walk(rules.auto, far, rules.shift, rules.rate, BlurRule(rules.blur, rules.lens), rules.repeat)
     kept = _Kept()
     for stretch, at, score, width, hashed, _, _ in own:
         kept += [c for c, photo in walk.feed(Candidate(stretch, at, score, width, hashed)) if photo]
