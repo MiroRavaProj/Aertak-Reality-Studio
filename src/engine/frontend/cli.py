@@ -91,6 +91,9 @@ def build_parser() -> argparse.ArgumentParser:
                     help="force render width (overrides --downsample)")
     parser.add_argument("--height", type=int, default=None,
                     help="force render height (overrides --downsample)")
+    parser.add_argument("--common-size", action="store_true",
+                    help="train every view at the scene's most common camera size, resampling the others "
+                         "as before 0.5.15 (default: each view at its own camera's size)")
     parser.add_argument("--preview-every", type=int, default=0,
                     help="sample training-view loss and PSNR every N iterations (default: off). "
                          "With evaluation enabled, previews also render every camera.")

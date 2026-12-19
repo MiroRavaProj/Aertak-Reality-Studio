@@ -195,8 +195,12 @@ solve are not affected.
 
 ## Undistortion
 
-The same pinhole camera as COLMAP's undistorter (largest view with no blank pixels), with a remap
-table per camera, run in threads; JPEG quality 98.
+The same pinhole camera as COLMAP's undistorter (largest view with no blank pixels). Each training
+picture is made once from the photo itself: decoded at full resolution, the lens removed there with
+a cubic remap (one table per camera, run in threads), then reduced to the training size with an
+area filter in one step and stored as JPEG quality 95 with full colour resolution (4:4:4). A camera
+with no distortion is only reduced. Photos that are no longer on disk fall back to the working
+copies of the alignment.
 
 ## Results
 

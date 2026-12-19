@@ -8,7 +8,17 @@ import cv2
 import numpy as np
 
 from engine.sfm import reference as ref
-from engine.sfm.undistort import PINHOLE, Pinhole, remap_table, undistort_model, undistorted_camera
+from engine.sfm.undistort import (
+    PINHOLE,
+    Pinhole,
+    has_lens,
+    remap_table,
+    scaled_params,
+    training_picture,
+    undistort_model,
+    undistorted_camera,
+    write_training_picture,
+)
 from engine.survey import colmap_io as io
 
 # A Charlie lens (FULL_OPENCV, 2000 x 1500) and the camera COLMAP 4 undistorts it to at 1600 px.
@@ -62,3 +72,80 @@ def test_a_model_is_written_with_pinhole_cameras_and_its_photos(tmp_path) -> Non
     assert kind == PINHOLE and (w, h) == (cam.width, cam.height) and w == 160
     assert cv2.imread(str(tmp_path / "out" / "images" / "a.jpg")).shape == (h, w, 3)
     assert seen == [(1, 1)]
+
+
+def _model(tmp_path, size, params, model_id=6, names=("a.jpg",)) -> None:
+    io.write_model(io.Model(names=list(names), image_ids=list(range(1, len(names) + 1)),
+                            rotations=np.repeat(np.eye(3)[None], len(names), 0),
+                            centres=np.zeros((len(names), 3)), camera_ids=[1] * len(names),
+                            points=np.zeros((0, 3)), colours=np.zeros((0, 3), np.uint8),
+                            cameras_bin=io.write_cameras([(1, model_id, *size, params)])),
+                   tmp_path / "sparse")
+
+
+def test_a_camera_without_a_lens_is_only_area_filtered() -> None:
+    rng = np.random.default_rng(1)
+    photo = rng.integers(0, 255, (300, 400, 3), dtype=np.uint8)
+    assert np.array_equal(training_picture(photo, None, (160, 120)),
+                          cv2.resize(photo, (160, 120), interpolation=cv2.INTER_AREA))
+    assert not has_lens("OPENCV", (100.0, 100.0, 50.0, 40.0, 0.0, 0.0, 0.0, 0.0))
+    assert has_lens("FULL_OPENCV", LENS)
+
+
+def test_the_area_filter_aliases_less_than_the_old_bilinear_reduction() -> None:
+    # Stripes finer than the 1600 px grid can hold, at 2000 px: whatever reaches 1600 px is aliasing.
+    width, height = 2000, 8
+    x = np.arange(width) + 0.5
+    lens = (1000.0, 1000.0, 1000.0, 4.0)
+    cam = Pinhole(width, height, *lens).rescale(1600, height)
+    map_x, map_y = remap_table("PINHOLE", lens, cam)
+    new = old = 0.0
+    for period in np.linspace(2.05, 2.45, 9):
+        row = (0.5 + 0.5 * np.cos(2 * np.pi * x / period)).astype(np.float32)
+        photo = np.dstack([np.repeat(row[None], height, 0)] * 3)
+        new += np.var(training_picture(photo, None, (1600, height))[..., 0].mean(0))
+        old += np.var(cv2.remap(photo, map_x, map_y, cv2.INTER_LINEAR)[..., 0].mean(0))
+    assert new < 0.75 * old
+
+
+def test_pictures_are_stored_once_with_full_colour_resolution(tmp_path) -> None:
+    from PIL import Image, JpegImagePlugin
+    rng = np.random.default_rng(2)
+    write_training_picture(tmp_path / "a.jpg", rng.integers(0, 255, (64, 96, 3), dtype=np.uint8))
+    with Image.open(tmp_path / "a.jpg") as im:
+        assert JpegImagePlugin.get_sampling(im) == 0  # 4:4:4
+
+
+def test_the_originals_are_used_at_their_own_resolution(tmp_path) -> None:
+    """The model's lens is for reduced copies (200 x 150); the originals are twice that size, and the
+    picture is the full-resolution remap of the original reduced once."""
+    images, originals = tmp_path / "images", tmp_path / "originals"
+    images.mkdir()
+    originals.mkdir()
+    rng = np.random.default_rng(3)
+    big = cv2.GaussianBlur(rng.integers(0, 255, (300, 400, 3), dtype=np.uint8), (0, 0), 2.0)
+    cv2.imwrite(str(originals / "a.png"), big)
+    cv2.imwrite(str(images / "a.jpg"), cv2.resize(big, (200, 150), interpolation=cv2.INTER_AREA))
+    small = tuple(p * 0.1 if i < 4 else p for i, p in enumerate(LENS))
+    _model(tmp_path, (200, 150), small)
+    undistort_model(tmp_path / "sparse", images, tmp_path / "out", 160, sources={"a.jpg": originals / "a.png"})
+    (_, kind, w, h, (fx, fy, cx, cy)), = io.read_cameras(io.read_model(tmp_path / "out" / "sparse").cameras_bin)
+    lens = scaled_params("FULL_OPENCV", small, 2.0, 2.0)
+    full = undistorted_camera("FULL_OPENCV", lens, 400, 300)
+    expected = full.rescale(w, h)
+    assert kind == PINHOLE and w == 160
+    assert np.allclose((fx, fy, cx, cy), (expected.fx, expected.fy, expected.cx, expected.cy))
+    want = training_picture(big, cv2.convertMaps(*remap_table("FULL_OPENCV", lens, full), cv2.CV_16SC2), (w, h))
+    write_training_picture(tmp_path / "want.jpg", want)
+    assert (tmp_path / "out" / "images" / "a.jpg").read_bytes() == (tmp_path / "want.jpg").read_bytes()
+
+
+def test_a_camera_falls_back_to_the_copies_when_an_original_is_missing(tmp_path) -> None:
+    images = tmp_path / "images"
+    images.mkdir()
+    for name in ("a.jpg", "b.jpg"):
+        cv2.imwrite(str(images / name), np.full((150, 200, 3), 128, np.uint8))
+    _model(tmp_path, (200, 150), (100.0, 100.0, 100.0, 75.0), model_id=1, names=("a.jpg", "b.jpg"))
+    undistort_model(tmp_path / "sparse", images, tmp_path / "out", 0, sources={"a.jpg": tmp_path / "nope.jpg"})
+    (_, _, w, h, params), = io.read_cameras(io.read_model(tmp_path / "out" / "sparse").cameras_bin)
+    assert (w, h, params) == (200, 150, (100.0, 100.0, 100.0, 75.0))

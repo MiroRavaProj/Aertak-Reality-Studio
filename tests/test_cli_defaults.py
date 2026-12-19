@@ -39,6 +39,7 @@ EXPECTED_DEFAULTS = {
     "downsample": None,
     "width": None,
     "height": None,
+    "common_size": False,
     "preview_every": 0,
     # Loss/PSNR sampling for the viewer's LOSS graph and log lines; each tick re-renders. 0 = off.
     "log_every": 0,

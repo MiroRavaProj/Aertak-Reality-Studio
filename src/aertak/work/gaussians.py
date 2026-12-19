@@ -194,7 +194,8 @@ class Trainer:
         with contextlib.ExitStack() as stack:
             prepared = None
             if seed is not None:
-                prepared = load_colmap(scene, init_opacity=app.args.init_opacity)
+                prepared = load_colmap(scene, init_opacity=app.args.init_opacity,
+                                       common_size=getattr(app.args, "common_size", False))
                 seed = P.shifted(seed, -np.asarray(prepared.origin))
 
             def end() -> None:
@@ -204,7 +205,8 @@ class Trainer:
                 from engine.data.sky import SkyTargets
                 app.sky = SkyTargets(self.sky, self.job.folder("alignment") / "_survey" / "sky")
             if region is not None:
-                prepared = prepared or load_colmap(scene, init_opacity=app.args.init_opacity)
+                prepared = prepared or load_colmap(scene, init_opacity=app.args.init_opacity,
+                                                   common_size=getattr(app.args, "common_size", False))
                 here = TrainingRegion(region.moved(-np.asarray(prepared.origin)))
                 kept = here.photos(prepared.images)
                 if not kept:

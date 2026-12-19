@@ -2,6 +2,12 @@
 
 Each release's section here is the top of its release page on GitHub.
 
+## Unreleased
+
+**Changed**
+- Training pictures are made once from the photos themselves, at their full resolution: the lens is removed there with a sharper filter, the picture is reduced to the training size in one step, and stored with full colour resolution. Before, a copy reduced to 2000 pixels was reduced again and stored twice. On Charlie the training pictures are 7.8 dB closer to an exact reduction of the photos, a little smaller on disk and made in 60 % of the time (#53).
+- A scene whose cameras have different sizes trains each view at its own size, instead of stretching them all to the most common size. `--common-size` keeps the old way (#53).
+
 ## 0.5.13
 
 This version is for Windows. The Mac app stays at 0.5.2 for now.

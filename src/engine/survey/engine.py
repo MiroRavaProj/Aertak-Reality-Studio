@@ -572,12 +572,14 @@ class SurveyEngine(threading.Thread):
         shutil.rmtree(self.scene, ignore_errors=True)
         (self.scene / "images").mkdir(parents=True)
         originals = {n: p.path for n, p in self.photos.photos.items() if p.panorama}
+        # The training pictures come from the photos themselves, not from the reduced copies (#53).
+        sources = {n: p.path for n, p in self.photos.photos.items() if not p.panorama}
         parts = []
         for k, (d, fit) in enumerate(models):
             out = self.work / f"undist_{k}"
             shutil.rmtree(out, ignore_errors=True)
             undistort_model(d, self.images, out, self.opts.image_size, self._counted, self._cancel.is_set,
-                            originals, gpu, self.log)
+                            originals, gpu, self.log, sources=sources)
             model = io.read_model(out / "sparse")
             inliers = {n for n, ok in zip(io.read_model(d).names, fit.inliers) if ok}
             keep = np.array([cube.split_name(n)[0] in inliers for n in model.names])

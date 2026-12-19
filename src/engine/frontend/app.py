@@ -330,9 +330,8 @@ class TrainingApplication:
         wanted = scale.downsample(args.preset, current)
         if wanted >= current:
             return False
-        width, height = self.scene_context.width, self.scene_context.height
         factor = current / wanted
-        needed = scale.images * width * height * factor * factor * 17
+        needed = scale.images * self.scene_context.mean_pixels() * factor * factor * 17
         total = host_memory_bytes()
         if total is not None and needed > 0.6 * total:
             print(f"[preset] {args.preset}: half-resolution photos need ~{needed / GIB:.0f} GiB of "
@@ -610,11 +609,9 @@ class TrainingApplication:
         self._stream_targets = args.image_residency == "stream"
         structure = self._densify_mode == DensificationMode.STRUCTURE_AWARE
         module = _module_for_reflection(self.device, session)
-        resident_bytes = (
-            len(scene.train_indices) * scene.width * scene.height
-            * (4 + (8 if structure else 0)))
+        resident_bytes = scene.pixels(scene.train_indices) * (4 + (8 if structure else 0))
         # Photos kept in RAM take from the same memory where the GPU has none of its own.
-        streamed_bytes = (len(scene.train_indices) * scene.width * scene.height * 4
+        streamed_bytes = (scene.pixels(scene.train_indices) * 4
                           if self.device.info.type == spy.DeviceType.metal else 0)
         ppisp_view_count = len(scene.train_indices) if self._config.ppisp else 0
         # The optional per-splat buffers (#68, #70, #71), counted only when the run uses them.
@@ -711,7 +708,7 @@ class TrainingApplication:
         resident_fields = (self._densify_mode == DensificationMode.STRUCTURE_AWARE
                            and not self._stream_targets)
         bytes_per_pixel = 4 + (8 if resident_fields else 0)
-        planned_bytes = len(indices) * self._sceneContext.width * self._sceneContext.height * bytes_per_pixel
+        planned_bytes = self._sceneContext.pixels(indices) * bytes_per_pixel
         where = "host RAM" if self._stream_targets else "GPU"
         print(f"[memory] {len(indices)} training targets"
               f"{'/structure fields' if resident_fields else ''} on {where}: "
@@ -817,6 +814,7 @@ class TrainingApplication:
             center=scene.camera_center(),
             image_width=scene.width,
             image_height=scene.height,
+            view_pixels=scene.mean_pixels(),
             morton_world_min=scene.morton_min,
             morton_world_max=scene.morton_max,
             extinction_hardness_schedule=self.extinction_hardness_schedule,
@@ -1253,7 +1251,7 @@ class TrainingLoop:
                 densification_variables=DensificationProperties(
                     structure_tensor_texture=self.structure_textures[camera_index] if score else None,
                     # TODO: normalize the hyperparameters instead of rescaling this threshold here.
-                    structure_kwargs={"per_view_grad_thresh": (self.args.sad_freq_grad_threshold * self.scene.width * self.scene.height * 3.0) if score else None},
+                    structure_kwargs={"per_view_grad_thresh": (self.args.sad_freq_grad_threshold * float(np.prod(camera_entry.camera.image_size)) * 3.0) if score else None},
                     track_blend_weight=self._tracks_blend_weight(self.training_step),
                     track_screen_grad=self._tracks_screen_grad(self.training_step),
                     track_peak=self._tracks_peak(self.training_step),

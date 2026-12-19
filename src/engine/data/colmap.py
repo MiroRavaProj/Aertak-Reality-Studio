@@ -241,7 +241,11 @@ def load_colmap(
     height: int | None = None,
     downsample: int | None = 1,
     init_opacity: float = 0.1,
+    common_size: bool = False,
 ) -> ColmapDataset:
+    """The scene in ``scene_dir``. Each view keeps its own camera's size (divided by ``downsample``),
+    unless ``width``/``height`` are given or ``common_size`` asks for the old behaviour: every view
+    resampled to the most common size, each axis on its own (#53)."""
     scene_dir = Path(scene_dir)
     if downsample is None:
         # The Mip-NeRF 360 benchmark uses half resolution indoors and quarter outdoors.
@@ -286,14 +290,19 @@ def load_colmap(
     native_w, native_h = max(size_counts,
                              key=lambda s: (size_counts[s], s[0] * s[1]))
     uniform = len(size_counts) == 1
+    own_sizes = not uniform and not common_size and width is None and height is None
     if not uniform:
         spread = ", ".join(f"{w}x{h}x{n}" for (w, h), n in
                            sorted(size_counts.items(), key=lambda kv: -kv[1]))
-        print(f"[colmap] {len(size_counts)} native camera sizes in this model "
-              f"({spread}) - typical of an undistorted reconstruction. Rendering "
-              f"at the most common size ({native_w}x{native_h}); the other "
-              f"{len(imgs) - size_counts[(native_w, native_h)]} views are "
-              f"resampled on load and keep their own intrinsics.")
+        if own_sizes:
+            print(f"[colmap] {len(size_counts)} camera sizes in this model ({spread}): each view "
+                  f"is trained at its own size.")
+        else:
+            print(f"[colmap] {len(size_counts)} native camera sizes in this model "
+                  f"({spread}) - typical of an undistorted reconstruction. Rendering "
+                  f"at the most common size ({native_w}x{native_h}); the other "
+                  f"{len(imgs) - size_counts[(native_w, native_h)]} views are "
+                  f"resampled on load and keep their own intrinsics.")
 
     if width is None or height is None:
         # Prefer images_N's real size (the downsampler rounds); mixed-size models use the records.
@@ -330,9 +339,11 @@ def load_colmap(
     image_entries: list[ColmapImageEntry] = []
     for rec in imgs:
         cam = cams[rec["camera_id"]]
-        # Per-camera scale: load_colmap_image stretches each view to the target from its own size.
-        sx = width / cam["width"]
-        sy = height / cam["height"]
+        view_w, view_h = ((max(1, cam["width"] // downsample), max(1, cam["height"] // downsample))
+                          if own_sizes else (width, height))
+        # Per-camera scale: load_colmap_image brings each view to its size from the file's.
+        sx = view_w / cam["width"]
+        sy = view_h / cam["height"]
         view = _view_matrix(
             rec["qw"], rec["qx"], rec["qy"], rec["qz"],
             rec["tx"], rec["ty"], rec["tz"],
@@ -341,12 +352,12 @@ def load_colmap(
         proj = _projection_matrix(
             fx=cam["fx"] * sx, fy=cam["fy"] * sy,
             cx=cam["cx"] * sx, cy=cam["cy"] * sy,
-            width=width, height=height, z_near=NEAR_PER_EXTENT * scene_extent, z_far=z_far,
+            width=view_w, height=view_h, z_near=NEAR_PER_EXTENT * scene_extent, z_far=z_far,
         )
         camera = Camera(
             view_matrix=view.astype(np.float32),
             proj_matrix=proj.astype(np.float32),
-            image_size=(width, height),
+            image_size=(view_w, view_h),
         )
         image_entries.append(ColmapImageEntry(
             image_id=rec["image_id"], image_name=rec["name"], camera=camera,

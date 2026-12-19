@@ -83,7 +83,7 @@ class AdamOptimizer(ComputePass):
         self._sh = sh
         self._cluster_visible = cluster_visible
         self._capacity = capacity
-        self._pixels = float(width * height)
+        self._pixels = float(width * height)  # The frame's pixels: the loss is their mean.
         # The step each splat was last rendered (#68): the opacity regularizer's gate. A one-word buffer when
         # the run does not track it, and then the regularizer stays off.
         self._last_rendered = last_rendered
@@ -107,6 +107,10 @@ class AdamOptimizer(ComputePass):
         if self._view_size_cfg["view_size_track"] and (tracking is None or tracking.view_distance is None):
             raise ValueError("the view-size limit needs the densification resources' view distances")
         self.step_count = 0
+
+    def set_frame(self, width: int, height: int) -> None:
+        """The frames from now on have this size: the loss averages over their pixels."""
+        self._pixels = float(int(width) * int(height))
 
     def reset(self) -> None:
         self.step_count = 0

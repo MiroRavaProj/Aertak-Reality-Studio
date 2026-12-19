@@ -34,6 +34,10 @@ class ImageLoss(ComputePass):
         self._height = height
         self.config = config
 
+    def set_frame(self, width: int, height: int) -> None:
+        """Compare frames of this size from now on (at most the allocated one)."""
+        self._width, self._height = int(width), int(height)
+
     @property
     def image_gradient(self) -> spy.Texture:
         return self._r.image_gradient

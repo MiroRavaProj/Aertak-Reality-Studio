@@ -129,6 +129,7 @@ def test_planning_applies_the_buffer_limit(monkeypatch, capsys, free) -> None:
     app = TrainingApplication(build_parser().parse_args(["--no-viewer", "--max-splats", "30000000"]))
     app.device = SimpleNamespace(info=SimpleNamespace(adapter_name="", type=spy.DeviceType.vulkan))
     app.config = SimpleNamespace(ppisp=False, densify_mode=None, view_size=SimpleNamespace(tracked=False))
-    scene = SimpleNamespace(train_indices=range(2), width=1600, height=1200, initial_gaussian_count=10)
+    scene = SimpleNamespace(train_indices=range(2), width=1600, height=1200, initial_gaussian_count=10,
+                            pixels=lambda indices: len(indices) * 1600 * 1200)
     assert app._plan_memory(scene, None) == 11_930_464
     assert "capacity limited to 11,930,464 splats: sh.adam_rest" in capsys.readouterr().out

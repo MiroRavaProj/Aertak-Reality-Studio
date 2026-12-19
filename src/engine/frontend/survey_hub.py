@@ -559,7 +559,8 @@ class SurveyController:
         with contextlib.ExitStack() as stack:
             prepared = None
             if seed is not None:
-                prepared = load_colmap(scene_dir, init_opacity=self.app.args.init_opacity)
+                prepared = load_colmap(scene_dir, init_opacity=self.app.args.init_opacity,
+                                       common_size=getattr(self.app.args, "common_size", False))
                 stack.callback(self.hub._end_refine)
                 seed = P.shifted(seed, -np.asarray(prepared.origin))
             return self._train_prepared(scene_dir, setup, log, seed, overrides or {}, prepared,
