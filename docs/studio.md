@@ -161,7 +161,16 @@ Photos from 360° cameras work like any others, alone or mixed with ordinary one
 them from the camera's software as stitched equirectangular pictures, twice as wide as high. They are
 recognized by themselves; if yours are not, set **360° panoramas** to **Every 2:1 photo** in the alignment
 step's advanced settings. Photos of two raw fisheye circles side by side are not
-supported.
+supported yet: stitch them first.
+
+## Fisheye photos
+
+Photos taken through a fisheye lens (one that sees 120 to 200 degrees across, its picture bent more the further
+from the middle) are aligned as they are: set **Lens** to **Fisheye** in the alignment step. The whole picture
+is used, a full frame or an image circle with dark corners, and the lens's focal length and distortion are found
+from the photos themselves; a focal length in EXIF is the start. Every photo of the set must be a fisheye: align
+ordinary photos and 360° panoramas apart. When the photos' EXIF names a fisheye lens and **Lens** is
+**Ordinary**, the log says so.
 
 **Hide below a 360° camera** leaves out the person, pole or drone under the camera: 30 degrees hides a person who
 holds it overhead. The ground there comes from the other panoramas; where none shows it from the side, as under a

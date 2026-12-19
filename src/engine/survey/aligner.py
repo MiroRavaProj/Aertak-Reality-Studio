@@ -22,8 +22,22 @@ from engine.survey.photos import Photo
 
 CHUNK_PHOTOS = 1000
 MAX_ERROR = 2.0
-OPENCV, FULL_OPENCV = 4, 6
-LOGGED = r"(adjust|chunk|not enough|[\d,]+ (photos|points)|focal|warning|kept the EXIF|the (focal|EXIF|photos do not align))"
+OPENCV, OPENCV_FISHEYE, FULL_OPENCV = 4, 5, 6
+LOGGED = r"(adjust|chunk|lens of|not enough|[\d,]+ (photos|points)|focal|warning|kept the EXIF|the (focal|EXIF|photos do not align))"
+
+
+LENSES_FILE = "fisheye.json"  # Beside a model with fisheye cameras: how far from its axis each sees.
+
+
+def write_lenses(model: Path, cams: list[tuple], theta_max) -> None:
+    """``fisheye.json`` of a model: for each OPENCV_FISHEYE camera (by its id in cameras.bin) the widest
+    angle from its axis that its photos show, in radians ("theta_max") and degrees: the lens is trusted
+    within it, and an undistorted view should not reach past it."""
+    import json
+    seen = np.asarray(theta_max if theta_max is not None else np.full(len(cams), np.nan), float)
+    out = {str(c[0]): {"theta_max": float(seen[k]), "degrees": round(math.degrees(float(seen[k])), 2)}
+           for k, c in enumerate(cams) if c[1] == OPENCV_FISHEYE and np.isfinite(seen[k])}
+    (Path(model) / LENSES_FILE).write_text(json.dumps({"cameras": out}, indent=1), encoding="utf-8")
 
 
 class AlignError(RuntimeError):
@@ -129,15 +143,19 @@ class Aligner:
             error = float(z["error"])
             if not error <= MAX_ERROR:
                 raise AlignError(f"the photos do not fit together ({error:.1f} px)")
-            cams = [(c + 1, CUBE, w, h, tuple(p[:8])) if cube else
-                    (c + 1, FULL_OPENCV if len(p) == 12 else OPENCV, w, h, tuple(p)) for c, (p, (w, h), cube)
-                    in enumerate(zip(np.asarray(z["params"]).tolist(), np.asarray(z["sizes"]).tolist(), z["cubes"]))]
+            fisheyes = z.get("fisheyes", np.zeros(len(z["cubes"]), bool))
+            cams = [(c + 1, CUBE, w, h, tuple(p[:8])) if cube else (c + 1, OPENCV_FISHEYE, w, h, tuple(p[:8])) if fish
+                    else (c + 1, FULL_OPENCV if len(p) == 12 else OPENCV, w, h, tuple(p)) for c, (p, (w, h), cube, fish)
+                    in enumerate(zip(np.asarray(z["params"]).tolist(), np.asarray(z["sizes"]).tolist(), z["cubes"],
+                                     fisheyes))]
             got = [str(n) for n in z["names"]]
             io.write_model(io.Model(names=got, image_ids=[ids[n] for n in got],
                                     camera_ids=[int(c) + 1 for c in z["camera"]],
                                     rotations=z["rotations"], centres=z["centres"],
                                     points=z["points"], colours=z["colours"],
                                     cameras_bin=io.write_cameras(cams)), sparse / str(k))
+            if np.any(fisheyes):
+                write_lenses(sparse / str(k), cams, z.get("theta_max"))
         shutil.rmtree(out, ignore_errors=True)
 
     def _slang(self, job: dict) -> list[dict]:
