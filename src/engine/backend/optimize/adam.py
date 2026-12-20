@@ -232,6 +232,7 @@ class AdamOptimizer(ComputePass):
                     "w_scale": float(reg.scale_weight) if reg is not None else 0.0,
                     "w_anisotropy": float(reg.anisotropy_weight) if reg is not None else 0.0,
                     "log_max_anisotropy": math.log(max(reg.max_anisotropy, 1.0)) if reg is not None else 0.0,
+                    "w_flatness": float(reg.flatness_weight) if reg is not None else 0.0,
                     "pixels_per_step": self._pixels,
                     "max_splats": self._capacity,
                 })

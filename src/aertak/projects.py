@@ -11,6 +11,7 @@ import re
 import shutil
 import time
 import uuid
+from functools import lru_cache
 from pathlib import Path
 
 from aertak import trash
@@ -251,16 +252,34 @@ class Project:
         now = [s["step"] for s in item.get("steps", []) if s["state"] == RUNNING]
         return {kind: paths for kind, paths in out.items() if kind not in now}
 
-    def mesh_files(self, item: dict) -> list[Path]:
-        """The mesh files of a model (#59, #60), from its mesh.json; none while the mesh is being made."""
-        index = self.item_folder(item["chunk"], item["id"]) / "mesh" / "mesh.json"
+    def mesh_folder(self, item: dict) -> Path:
+        return self.item_folder(item["chunk"], item["id"]) / "mesh"
+
+    def meshes(self, item: dict) -> dict:
+        """The mesh.json of a model (#59, #64): its meshes, their tiles and files; empty when it has none, and
+        while the mesh is being made."""
         if any(s["step"] == "mesh" and s["state"] == RUNNING for s in item.get("steps", [])):
-            return []
+            return {}
         try:
-            files = json.loads(index.read_text(encoding="utf-8"))["files"]
-        except (OSError, ValueError, KeyError):
-            return []
-        return [index.parent / name for name in files if (index.parent / name).is_file()]
+            index = json.loads((self.mesh_folder(item) / "mesh.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        return index if isinstance(index, dict) and isinstance(index.get("files"), list) else {}
+
+    def mesh_files(self, item: dict) -> list[Path]:
+        """The mesh files of a model that are there, as its mesh.json lists them."""
+        folder = self.mesh_folder(item)
+        return [path for path in (folder / str(name) for name in self.meshes(item).get("files", []))
+                if path.parent == folder and path.is_file()]
+
+    def looks_down(self, alignment: dict) -> bool:
+        """Whether nearly every photo of an alignment looks straight down: 90 % within 10 degrees of it.
+        A volume mesh of such photos is the surface mesh, made slower."""
+        path = self.alignment_folder(alignment) / "_survey" / "cameras.npz"
+        try:
+            return _looks_down(str(path), path.stat().st_mtime)
+        except (OSError, KeyError, ValueError):
+            return False
 
     def alignment_for(self, chunk_id: str) -> dict | None:
         """The newest alignment of the chunk's present photos."""
@@ -270,6 +289,14 @@ class Project:
                     item.get("place") or (item.get("folders"), item.get("photo_count")) == now):
                 return item
         return None
+
+
+@lru_cache(maxsize=64)
+def _looks_down(path: str, _changed: float) -> bool:
+    import numpy as np
+    with np.load(path) as data:
+        down = -np.asarray(data["dirs"], np.float64).reshape(-1, 3)[:, 2]  # the view direction's downward part
+    return bool(len(down)) and float(np.mean(down >= np.cos(np.radians(10.0)))) >= 0.9
 
 
 def photo_files(folder: Path) -> list[Path]:

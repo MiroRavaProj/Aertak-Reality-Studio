@@ -47,7 +47,10 @@ def shader_specialization(args: argparse.Namespace) -> ShaderSpecialization:
     return ShaderSpecialization(
         backward_pixel_stride=args.backward_pixel_stride,
         hardness_is_one=float(args.extinction_hardness) <= 1.0,
-        raster_depth=float(args.depth_points) > 0.0,
+        raster_depth=(float(args.depth_points) > 0.0 or float(args.depth_distortion) > 0.0
+                      or float(args.normal_consistency) > 0.0),
+        depth_distortion=float(args.depth_distortion) > 0.0,
+        depth_normals=float(args.normal_consistency) > 0.0,
         stbn_enabled=enabled,
         stbn_staged_fraction=(max(staged, fraction) if enabled and staged else 0.0),
         adam_bf16=args.adam_moments in ("bf16", "sh8"),
@@ -112,6 +115,7 @@ class RunConfig:
                                                 scale_weight=args.scale_reg,
                                                 anisotropy_weight=args.anisotropy_reg,
                                                 max_anisotropy=args.max_anisotropy,
+                                                flatness_weight=float(args.flatness_reg),
                                                 sh_smoothness=args.sh_smoothness,
                                                 colour_range=args.colour_range,
                                                 colour_range_weight=args.colour_range_weight,
@@ -235,11 +239,15 @@ def _loss_and_lrs(args: argparse.Namespace,
               f"opacity_lr=0.05, sh0_lr=0.0025")
         return (LossConfig(alpha_weight=args.w_alpha, ssim_weight=args.lambda_ssim,
                            l2_weight=args.sad_lambda_l2, solid_weight=args.w_solid,
-                           depth_points_weight=float(args.depth_points)),
+                           depth_points_weight=float(args.depth_points),
+                           depth_distortion_weight=float(args.depth_distortion),
+                           normal_consistency_weight=float(args.normal_consistency)),
                 AdamLRs(scale=0.01, rot=0.002, opacity=0.05, color=0.0025))
     return (LossConfig(alpha_weight=args.w_alpha, ssim_weight=args.lambda_ssim,
                        l2_weight=args.lambda_l2, solid_weight=args.w_solid,
-                       depth_points_weight=float(args.depth_points)),
+                       depth_points_weight=float(args.depth_points),
+                       depth_distortion_weight=float(args.depth_distortion),
+                       normal_consistency_weight=float(args.normal_consistency)),
             AdamLRs())
 
 

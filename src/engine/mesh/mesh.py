@@ -12,12 +12,16 @@ from dataclasses import dataclass, field
 import numpy as np
 
 
+PER_VERTEX = ("colors", "uv", "normals", "locked", "keys", "footprint")
+
+
 @dataclass
 class Mesh:
     """Vertices (n, 3), faces (m, 3) of vertex ids wound counter-clockwise seen from outside (the free
     side). Optional per-vertex ``colors`` (n, 3) uint8, ``uv`` (n, 2) with v up, ``normals`` (n, 3), and
-    ``locked`` (n,) bool: vertices no step may move or remove (brick and region borders), and ``keys``
-    (n,) int64, the grid edge of each vertex fused from depth (#60)."""
+    ``locked`` (n,) bool: vertices no step may move or remove (brick and region borders), ``keys``
+    (n,) int64, the grid edge of each vertex fused from depth (#60), and ``footprint`` (n,): the size of one pixel
+    of the sharpest view that saw the vertex (#61), which sets how far decimation may move it."""
 
     vertices: np.ndarray
     faces: np.ndarray
@@ -26,6 +30,7 @@ class Mesh:
     normals: np.ndarray | None = None
     locked: np.ndarray | None = None
     keys: np.ndarray | None = None      # (n,) int64: the cut edge each TSDF vertex lies on, to join bricks
+    footprint: np.ndarray | None = None  # (n,) float: one pixel of the sharpest view that saw the vertex
     texture: np.ndarray | None = None   # (h, w, 3) uint8, row 0 at the top
     extra: dict = field(default_factory=dict)
 
@@ -42,7 +47,7 @@ class Mesh:
         return len(self.faces)
 
     def per_vertex(self) -> list[str]:
-        return [name for name in ("colors", "uv", "normals", "locked", "keys") if getattr(self, name) is not None]
+        return [name for name in PER_VERTEX if getattr(self, name) is not None]
 
     def take_vertices(self, keep: np.ndarray, faces: np.ndarray | None = None) -> Mesh:
         """A mesh of the vertices ``keep`` (bool mask or ids, in that order) with ``faces`` (old ids,
@@ -95,7 +100,7 @@ def concatenate(meshes: list[Mesh]) -> Mesh:
     offsets = np.cumsum([0] + [m.vertex_count for m in meshes])
     out = Mesh(np.concatenate([m.vertices for m in meshes]),
                np.concatenate([m.faces + o for m, o in zip(meshes, offsets)]))
-    for name in ("colors", "uv", "normals", "locked", "keys"):
+    for name in PER_VERTEX:
         if all(getattr(m, name) is not None for m in meshes):
             setattr(out, name, np.concatenate([getattr(m, name) for m in meshes]))
     return out

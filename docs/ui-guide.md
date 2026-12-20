@@ -48,6 +48,9 @@ The built-in presets:
 | Balanced | 3D model, orthophoto and surface model. |
 | High-res GS | A detailed 3D model, refined on sharper photos. |
 | Maximum | Everything, as detailed as possible. Slow. |
+| Fast mesh | A surface mesh of the ground and roofs, quickly. |
+| Survey mesh | 3D model, orthophoto, surface model and the surface mesh. |
+| 3D mesh | A mesh with walls and overhangs, for photos taken all around. |
 | Align only | Finds where every photo was taken from. |
 
 Presets are batches of steps. They do not prevent running a single step separately. Refining, orthophoto, and surface-model steps use the selected or best available model as their source.
@@ -63,7 +66,7 @@ The tool drop-down appears when more than one tool is available for a step. Each
 | Refine details: Detail refinement | Photo size (3,200 px or largest that fits; default 3,200 px); **Mask out the sky** | Steps per tile (default 4,000); Splat growth (default 1.6×); Base quality (default Balanced) |
 | Orthophoto | Detail (Draft, Standard, Full; default Standard) | Pixel size in cm (0 follows detail) |
 | Surface model | Detail (Draft, Standard, Full; default Standard) | Cell size in cm (0 follows detail); Heights from (Splat centres, The rendered model; default Splat centres) |
-| Mesh | Method (Surface (2.5D), Volume (3D); default Surface); Detail (Draft, Standard, Full; default Standard); Files (GLB, OBJ and PLY; or one of them) | Tolerance in cm (0: one surface cell, or half a voxel); Heights from (Splat centres, The rendered model; default Splat centres; surface only); Surface cell in cm (0 follows detail); Voxel in cm (0 follows the photos' resolution and the detail) |
+| Mesh | Method (Surface (2.5D), Volume (3D); default Surface); Detail (Draft, Standard, Full; default Standard); Colour (Texture, Per vertex, None; default Texture); Files (GLB, OBJ and PLY; or one of them; or STL) | Most triangles (millions) (0: the detail decides); Coordinates (Relative, Absolute in OBJ and PLY; default Relative); Tolerance in cm (0: one surface cell, or half a voxel); Heights from (Splat centres, The rendered model; default Splat centres; surface only); Surface cell in cm (0 follows detail); Voxel in cm (0 follows the photos' resolution and the detail) |
 
 Sky masking uses a 50 MB model downloaded on first use. If it is unavailable, the step continues without masking and records that in its log. Its SegFormer model is licensed for non-commercial use; disable masking for commercial work. On photos without GPS, the pixel and cell size values do not establish a real-world scale.
 
@@ -71,7 +74,7 @@ Sky masking uses a 50 MB model downloaded on first use. If it is unavailable, th
 
 Objects is a tree of chunks, photo folders, alignments, and models. Select a completed alignment or model to display it. Expand a row to inspect its children and project details. Add a chunk to keep a separate flight or date of photos together.
 
-Right-click an object for the actions available for that result. Depending on its type and state, these include showing or comparing results, marking a model as best, refining details, making an orthophoto or surface model, training a model from an alignment, exporting, renaming, opening its folder, or deleting it to the Recycle Bin. Completed results show details such as preset, photo coverage, coordinate system, and step times.
+Right-click an object for the actions available for that result. Depending on its type and state, these include showing or comparing results, marking a model as best, refining details, making an orthophoto, surface model or mesh, training a model from an alignment, exporting, renaming, opening its folder, or deleting it to the Recycle Bin. Completed results show details such as preset, photo coverage, coordinate system, and step times. A model with a mesh lists **Mesh** under its products: click it for **Open folder** or **Open in browser** (the web viewer, through the model's shared link; the web pages must be on).
 
 ### View bar and viewer
 

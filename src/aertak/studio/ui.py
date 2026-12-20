@@ -50,6 +50,8 @@ from engine.frontend.viewer.ui.studio import (
 
 CARD = 270  # The least width of a project's card, at 100%.
 SMALL_PAGE = (700, 480)  # Below this, at 100%, the explorer scrolls as a whole.
+LOOKS_DOWN = ("Nearly all these photos look straight down: a volume mesh of them looks like the surface mesh "
+              "and takes longer. It needs photos from the side.")
 STATE_COLORS = {"running": AMBER, "queued": BLUE, "done": GREEN, "failed": RED, "stopped": TEXT_DIM,
                 "new": TEXT_FAINT, "stopping": AMBER}
 STATE_ICONS = {"running": "SPINNER", "queued": "CLOCK", "done": "CIRCLE_CHECK",
@@ -1580,6 +1582,8 @@ class StudioPanels:
                     tool = next(t for t in of if t["name"] == picked)
                     s["settings"] = {x["key"]: x["default"] for x in tool["settings"]}
             st._dim(tool["about"])
+            if step == "mesh" and s["settings"].get("method") == "volume" and chunk.get("looks_down"):
+                st._colored(AMBER, LOOKS_DOWN)
             for x in [x for x in tool["settings"] if not x["advanced"]] + [
                     x for x in tool["settings"] if x["advanced"]]:
                 self._setting(st, x, s["settings"])
@@ -1796,7 +1800,8 @@ class StudioPanels:
             text += f"  {item['state']}"
         elif item.get("splats"):
             text += f"  {format_count(item['splats'])}"
-        opened = self._row(st, item, ICON.CUBES, text, base, not item.get("files"))
+        meshed = "mesh" in item.get("made", ())
+        opened = self._row(st, item, ICON.CUBES, text, base, not item.get("files") and not meshed)
         if imgui.begin_popup_context_item(f"##m{item['id']}"):
             self._item_menu(st, project, chunk, item)
             imgui.end_popup()
@@ -1809,6 +1814,16 @@ class StudioPanels:
                 self._tip("Show it. Right-click: its folder")
                 if imgui.is_item_clicked(imgui.MouseButton_.right):
                     link.reveal(item["products"])
+            if meshed:
+                if imgui.selectable(f"{_label(ICON.DRAW_POLYGON, 'Mesh')}##mesh", False)[0]:
+                    imgui.open_popup(f"##mesh{item['id']}")
+                self._tip("Its folder, or the web viewer")
+                if imgui.begin_popup(f"##mesh{item['id']}"):
+                    if imgui.menu_item_simple("Open folder"):
+                        link.reveal(item["mesh_folder"])
+                    if imgui.menu_item_simple("Open in browser"):
+                        link.open_in_browser(project["id"], chunk["id"], item["id"])
+                    imgui.end_popup()
             imgui.tree_pop()
 
     def _chunk_menu(self, project, chunk) -> None:
@@ -1854,6 +1869,11 @@ class StudioPanels:
                         if imgui.menu_item_simple(title):
                             run(tool, {"detail": key})
                     imgui.end_menu()
+            if imgui.begin_menu("Make the mesh", done):
+                for key, title in (("surface", "Surface (2.5D)"), ("volume", "Volume (3D)")):
+                    if imgui.menu_item_simple(title):
+                        run("mesh", {"method": key})
+                imgui.end_menu()
             if imgui.menu_item_simple("Export...", None, False, done):
                 link.pick_folders("Copy the model to", lambda p: link.export(item, p[0]), False)
         else:

@@ -47,6 +47,10 @@ def shader_defines(spec: ShaderSpecialization) -> dict[str, str] | None:
         defines["ADAM_EPS"] = repr(float(spec.adam_eps))
     if spec.alpha_cap != ALPHA_CAP:
         defines["RASTER_ALPHA_MAX"] = repr(float(spec.alpha_cap))
+    if spec.depth_distortion:
+        defines["DEPTH_DISTORTION"] = "1"
+    if spec.depth_normals:
+        defines["DEPTH_NORMALS"] = "1"
     return defines or None
 
 

@@ -70,6 +70,12 @@ def test_allocator_shrinks_scratch_not_persistent_moments(monkeypatch, degree) -
         def indirect_buffer(self, label, records=1):
             return self.uint_buffer(label, 3 * records)
 
+        def fill(self, _tensor, _values):
+            pass
+
+        def complete(self, _commands):
+            pass
+
         def tex(self, *_args):
             return None
 

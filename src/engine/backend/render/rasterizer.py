@@ -45,6 +45,7 @@ class Rasterizer(ComputePass):
     SH_KERNELS = {"sh_forward": ("rasterize/tile_binned/sh_forward.slang", "shForward")}
     SIZE_KERNELS = {"sample_splat_sizes": ("rasterize/splat_sizes.slang", "sampleSplatSizes")}
     DEPTH_KERNELS = {"forward_depth": ("rasterize/tile_binned/forward_depth.slang", "forwardRasterizeDepth")}
+    NORMAL_KERNELS = {"splat_normals": ("rasterize/tile_binned/splat_normals.slang", "splatNormals")}
     LENS_KERNELS = frozenset({"bin_count", "cull_clusters_frustum"})
     CULL_KERNELS = {
         "build_cluster_aabb": ("rasterize/cluster_cull.slang", "buildClusterAABB"),
@@ -72,7 +73,13 @@ class Rasterizer(ComputePass):
         self.depth_image: spy.Texture | None = None
         # The median's splat per pixel (its place in the tile's list + 1), for the depth losses' backward.
         self.median_slot: spy.Texture | None = None
+        # The depth distortion's sums (#52), set by the training pipeline when the loss is on.
+        self.distortion_image: spy.Texture | None = None
+        self.distortion_checkpoints = None
+        # The normal consistency's (#52, NormalResources), set by the training pipeline when it is on.
+        self.normals = None
         self._depth_kernels = None
+        self._normal_kernels = None
         self._primitive = primitive
         self.raster = raster
         self._sh = sh
@@ -329,6 +336,17 @@ class Rasterizer(ComputePass):
                 usage=spy.TextureUsage.shader_resource | spy.TextureUsage.unordered_access,
                 label="median_slot")
         r = self.raster
+        normals = {}
+        if self.normals is not None:
+            if self._normal_kernels is None:
+                self._normal_kernels = self._library.load(self.NORMAL_KERNELS)
+            self._dispatch(self._normal_kernels.splat_normals, "splat_normals",
+                thread_count=[int(self.normals.splat_normals.shape[0]), 1, 1],
+                gaussians=self._primitive.values.storage,
+                num_gaussians_counter=self._primitive.active_count.storage,
+                camera=self.camera_buffer, splat_normals=self.normals.splat_normals.storage)
+            normals = dict(splat_normals=self.normals.splat_normals.storage, normal_image=self.normals.image,
+                           normal_checkpoints=self.normals.checkpoints.storage)
         with self._marker_group("rasterize_depth"):
             self._dispatch(self._depth_kernels.forward_depth, "forward_depth",
                 thread_count=[self.num_tiles_x * TILE_WIDTH,
@@ -345,6 +363,10 @@ class Rasterizer(ComputePass):
                 gaussian_count_per_pixel=r.gaussian_count_per_pixel,
                 depth_image=self.depth_image,
                 median_slot=self.median_slot,
+                **({} if self.distortion_image is None else dict(
+                    distortion_image=self.distortion_image,
+                    distortion_checkpoints=self.distortion_checkpoints.storage)),
+                **normals,
                 extinction_hardness=contextual.hardness_value,
                 depth_origin=float(self.depth_origin), depth_level=float(self.depth_level))
 

@@ -2,6 +2,42 @@
 
 Each release's section here is the top of its release page on GitHub.
 
+## 0.5.34
+
+This version is for Windows. The Mac app stays at 0.5.2 for now.
+
+**Fixed**, for training that gives the same model every time from the same seed (#107):
+- **New graphics memory is cleared.** Training and the viewer now clear every buffer they make, also the ones made when the tile pairs grow during training. Before, a buffer read before anything wrote to it held what an earlier program had left there: the 3D filter of the splats was one, for the first 100 steps. Training on memory filled with garbage now gives the same model as on clean memory.
+- **The last free slots go in a fixed order.** With the quality presets, when the splats to split are more than the free slots, the last ones go to the splats in index order, not to whichever the graphics card reached first.
+
+The same seed can still give a slightly different model now and then: about one run in six on Papi. What I found about it is in #107, which stays open. Clearing costs no graphics memory and is done only when the memory is made, not at every step.
+
+## 0.5.33
+
+This version is for Windows. The Mac app stays at 0.5.2 for now.
+
+Nothing changes unless you turn something on. The three new options are off by default, and with them off the models come out as with 0.5.32.
+
+**New**, geometry options for the trainer (#52), for surface work such as meshing:
+- `--depth-distortion WEIGHT` gathers each ray's weight at one depth. On Charlie, weight 1 brings the held-out photos' depth slightly closer to the alignment's points, at the same colour. It costs Paestum 0.8 dB, and at 0.1 Papi gains 0.3 dB while Paestum loses 0.2 dB.
+- `--flatness-reg WEIGHT` turns splats into flat discs, each with a normal. At 10,000,000, a third of Charlie's splats become flat at about the same colour.
+- `--normal-consistency WEIGHT` holds the normal the splats render to the normal of the depth they render. Use it together with flat splats. On Charlie with `--flatness-reg 10000000`, weight 0.04 brings the median depth error from 0.38% to 0.29% of the distance, at the same PSNR (23.94 dB against 23.92) and a slightly lower SSIM.
+- None of the three helped every scene, so plain training does not use them. See [meshes](docs/meshes.md).
+
+## 0.5.32
+
+This version is for Windows. The Mac app stays at 0.5.2 for now.
+
+Nothing changes in alignment or training: on Charlie, Papi and Paestum the models come out the same as with 0.5.30. Everything new is in the **Mesh** step, which runs only when you ask for it.
+
+**New**, meshes (#61 to #64):
+- **Mesh presets.** **Fast mesh** (quick alignment and training, then a draft surface mesh), **Survey mesh** (orthophoto, surface model and a surface mesh) and **3D mesh** (quality training, then a volume mesh). Balanced and Maximum are as before: a mesh is a tick away in their steps. Right-click a model > **Make the mesh** adds one to a finished model.
+- **Seeing the mesh.** In the web pages and in shared links, the 3D view shows the mesh over the splats, or alone: **Wireframe**, and **Height** to stretch a surface mesh. Studio lists **Mesh** under a model's products, with **Open folder** and **Open in browser**. Downloads and **Export...** include the mesh files.
+- **Textured 3D meshes.** A volume mesh now has a texture, baked on the graphics card from the model seen from every training photo: each texel takes the views that see it most squarely and closest, never one where something stands in front. A large mesh is cut into tiles of at most a million triangles, each with its own texture. **Colour** chooses texture, per vertex, or none. On Charlie, the whole textured mesh takes about 9 minutes.
+- **Cleaner triangles.** Thin slivers are flipped or collapsed away, and the simplification follows the photos: a part seen only from far away is simplified more than one seen up close.
+- **More files.** STL for 3D printing. **Coordinates: absolute** (advanced) writes UTM coordinates into OBJ (to the millimetre) and PLY (double precision); GLB stays relative to the site origin, which is written beside each file. **Most triangles** (advanced) caps the size. Vertex colours in GLB now look as in the photos in every viewer. Photos without GPS give a mesh in the model's own units, with no coordinate system, as before.
+- `scripts/mesh_accuracy.py` measures a mesh against another program's model of the same photos (#65).
+
 ## 0.5.31
 
 This version is for Windows. The Mac app stays at 0.5.2 for now.
