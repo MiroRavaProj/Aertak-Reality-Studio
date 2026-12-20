@@ -155,15 +155,18 @@ class Correspondences:
                  sky: Callable[[str], np.ndarray | None] = lambda name: None,
                  panoramas: set[str] | frozenset[str] = frozenset(), hide_below: float = 0.0,
                  quality: AlignQuality = QUALITY[DEFAULT_QUALITY], log: Callable[[str], None] = lambda line: None,
+                 places: dict[str, cube.Place] | None = None,
                  fisheyes: set[str] | frozenset[str] = frozenset()) -> None:
         """``panoramas``: the photos whose working copy is a sheet; ``sky`` gives six masks for them.
         ``fisheyes``: the photos taken through a fisheye lens (OPENCV_FISHEYE cameras).
-        ``hide_below``: no features within so many degrees of straight down in them. ``quality``: the
+        ``hide_below``: no features within so many degrees of straight down in them. ``places``: where the
+        part-sphere ones lie on the sphere; no features where they show nothing. ``quality``: the
         size the features of the other photos are found at, and how many. ``log``: where each new
         camera's focal length and its source are told."""
         self.gpu, self.database, self.images = gpu, Path(database), Path(images)
         self.progress, self.stopped, self.sky, self.log = progress, stopped, sky, log
-        self.panoramas, self.hide_below, self.fisheyes = panoramas, float(hide_below), fisheyes
+        self.panoramas, self.hide_below, self.places = panoramas, float(hide_below), dict(places or {})
+        self.fisheyes = fisheyes
         self.lenses: dict[str, tuple[np.ndarray, fe.Circle | None]] = {}  # A fisheye's start lens and circle.
         self.circles: dict[int, fe.Circle | None] = {}  # By camera.
         self.quality, self.feature_size = quality, int(quality.size)
@@ -241,7 +244,7 @@ class Correspondences:
                     # The next photo's pyramid is made while this one's results are read.
                     ahead = following[1][0] if following and following[1][3] is None \
                         and following[0] not in self.panoramas else None
-                    features = (self._cube_features(image, sky) if name in self.panoramas
+                    features = (self._cube_features(image, sky, self.places.get(name)) if name in self.panoramas
                                 else self._fisheye_features(name, image, sky, faces) if faces is not None
                                 else self.sift.extract(image, sky, ahead))
                     if image.shape[::-1] != size:
@@ -257,9 +260,9 @@ class Correspondences:
             db.commit()
         return time.perf_counter() - started
 
-    def _cube_features(self, sheet: np.ndarray, sky: list | None) -> Features:
+    def _cube_features(self, sheet: np.ndarray, sky: list | None, where: cube.Place | None = None) -> Features:
         """The features of a panorama's six faces, in pixels of its sheet, each on the one face its
-        direction falls on."""
+        direction falls on; of a part-sphere panorama (``where``), only those on what it shows."""
         tile = sheet.shape[0] // cube.ROWS
         focal, usual = cube.focal_of(tile), self.sift.options
         keypoints, descriptors = [], []
@@ -273,6 +276,8 @@ class Correspondences:
                 keep = cube.face_of(ways) == face
                 if self.hide_below > 0:
                     keep &= ways[:, 1] < np.cos(np.radians(self.hide_below))
+                if where is not None and not where.whole:
+                    keep &= cube.covered_ways(where, ways)
                 own = found.keypoints[keep]
                 own[:, :2] += cube.tile_corner(face, tile)
                 keypoints.append(own)

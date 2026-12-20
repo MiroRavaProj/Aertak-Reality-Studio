@@ -35,6 +35,7 @@ from engine.processes import kill_tree
 from engine.sfm import cube
 from engine.sfm.correspondences import DEFAULT_QUALITY, FEATURE_SIZE, QUALITY, Correspondences
 from engine.sfm.gpu import Gpu
+from engine.data import panoramas as P
 from engine.sfm.cutting import Cut, cut_all
 from engine.sfm.undistort import undistort_model
 from engine.survey import align as A
@@ -78,6 +79,7 @@ class SurveyOptions:
     clips: bool = False  # photos without GPS: matched along each clip, read from the file names
     panoramas: str = "auto"  # engine.survey.photos.PANORAMAS
     hide_below: float = 0.0  # panoramas: degrees around straight down that are not used (who holds the camera)
+    face_files: bool = False  # panoramas: write their faces as pictures, else training cuts them from the originals (#57)
     align_quality: str = DEFAULT_QUALITY  # engine.sfm.correspondences.QUALITY: the features' size and number
     pair_poses: str = "opencv"  # photos without GPS: their pairs' poses by "opencv" on the processor, or from "rays" on the GPU (#86)
     pairs_by: str = "content"  # photos without GPS: "content" (#79), or "look-alike" (the window and VLAD before it)
@@ -229,6 +231,8 @@ class SurveyEngine(threading.Thread):
                                 stopped=self._cancel.is_set, sky=sky,
                                 panoramas={n for n in names if self.photos.photos[n].panorama},
                                 hide_below=self.opts.hide_below, quality=self.quality, log=self.log,
+                                places={n: where for n in names if self.photos.photos[n].panorama
+                                        and not (where := cube.place(self.photos.photos[n].path)).whole},
                                 fisheyes=self._fisheyes(names))
         self.log(f"features: {self.quality.describe()} ({self.opts.align_quality})")
         self.log({"dp4a": "nearest neighbours on the GPU (DP4A)",
@@ -408,8 +412,8 @@ class SurveyEngine(threading.Thread):
         partial = [p for p in photos if p.partial]
         if partial:
             photos = [p for p in photos if not p.partial]
-            self.log(f"{len(partial):,} panoramas left out: they do not cover the whole sphere "
-                     f"({', '.join(p.path.name for p in partial[:3])})")
+            self.log(f"{len(partial):,} panoramas left out: they show less than a quarter of the sphere's height, "
+                     f"or their file does not say which part ({', '.join(p.path.name for p in partial[:3])})")
         if not photos:
             raise RuntimeError("no photos could be read in " + ", ".join(map(str, self.roots)))
         good = [p for p in photos if p.located]
@@ -636,7 +640,8 @@ class SurveyEngine(threading.Thread):
             out = self.work / f"undist_{k}"
             shutil.rmtree(out, ignore_errors=True)
             undistort_model(d, self.images, out, self.opts.image_size, self._counted, self._cancel.is_set,
-                            originals, gpu, self.log, sources=sources, keep_lens=self.opts.keep_lens)
+                            originals, gpu, self.log, face_files=self.opts.face_files,
+                            sources=sources, keep_lens=self.opts.keep_lens)
             model = io.read_model(out / "sparse")
             # The fisheyes' widest angles (#55), numbered as io.merge numbers the cameras.
             own = [c for c, *_ in io.read_cameras(model.cameras_bin)]
@@ -650,16 +655,21 @@ class SurveyEngine(threading.Thread):
             model = io.subset(model, keep)
             parts.append(io.transformed(model, fit.scale, fit.rotation, fit.shift))
             for name in model.names:
+                src = out / "images" / name
+                if not src.is_file() and cube.split_name(name)[1] is not None:
+                    continue  # A panorama's face, cut when training reads it.
                 dst = self.scene / "images" / name
                 dst.parent.mkdir(parents=True, exist_ok=True)
-                (out / "images" / name).replace(dst)
+                src.replace(dst)
+            P.write(self.scene / "images", add={n: s for n, s in P.sources(out / "images").items() if n in inliers},
+                    places={n: w for n, w in P.parts(out / "images").items() if n in inliers})
             shutil.rmtree(out, ignore_errors=True)
         io.write_model(io.merge(parts), self.scene / "sparse" / "0")
         if angles:
             (self.scene / "sparse" / "0" / "fisheye.json").write_text(json.dumps({"cameras": angles}, indent=1),
                                                                       encoding="utf-8")
-        if originals and self.opts.hide_below > 0:
-            (self.scene / "images" / cube.BELOW_FILE).write_text(json.dumps({"hide_below": self.opts.hide_below}))
+        if originals:
+            P.write(self.scene / "images", hide_below=self.opts.hide_below)
 
     def _tile(self):
         """Spatial tiles to train in turn, when there are more photos than one tile holds. The appearance
