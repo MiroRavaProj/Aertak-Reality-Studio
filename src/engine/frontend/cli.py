@@ -12,6 +12,7 @@ from engine.backend.compute.device import default_backend
 from engine.common.lens import parse_strength
 from engine.config.config import (
     ADAM_EPS,
+    ALPHA_CAP,
     DENSIFY_GROWTHS,
     MEAN_NOISE_GATES,
     SPLIT_RULES,
@@ -63,6 +64,8 @@ class _TrainerParser(argparse.ArgumentParser):
         result.survey_steps = steps
         if not result.adam_eps > 0.0:
             self.error(f"--adam-eps must be above 0, not {result.adam_eps}")
+        if not 0.0 < result.alpha_cap < 1.0:
+            self.error(f"--alpha-cap must be between 0 and 1, not {result.alpha_cap}")
         if result.scene is None and not result.hub:
             result.scene = "datasets/360_v2/bicycle"
         if result.lens_strength is not None or result.natural_vignetting:
@@ -428,6 +431,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--adam-eps", type=float, default=ADAM_EPS,
                         help="Adam's epsilon in every splat Adam step: the split and fused steps and the SH "
                              "colours (default 1e-8). A shader constant: another value compiles its own shaders.")
+    parser.add_argument("--alpha-cap", type=float, default=ALPHA_CAP,
+                        help="the largest alpha one splat has at a pixel, in the forward, every backward and "
+                             "the removal cost (default 0.99). A shader constant, as --adam-eps.")
     parser.add_argument("--colour-grad-stats", default="", metavar="STEPS",
                         help="debug: at these comma-separated steps (e.g. 500,1500,3000) print the "
                              "50th/90th/99th percentile of the colour gradients Adam sees, per SH band, "

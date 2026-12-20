@@ -17,7 +17,7 @@
 #include "common/execution.slang"
 
 static const uint NUM_BUCKETS = TILE_AREA / RASTER_BUCKET_SIZE;  // independent buckets per group
-static const float ALPHA_MAX = 0.99;
+static const float ALPHA_MAX = RASTER_ALPHA_MAX;
 static const float ALPHA_MIN_TRACK = 1.0 / 255.0;
 
 #ifndef BACKWARD_PIXEL_STRIDE

@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 
 from engine.config.config import (
     ADAM_EPS,
+    ALPHA_CAP,
     NEAR_PER_EXTENT,
     AdamLRs,
     AppearanceConfig,
@@ -55,6 +56,7 @@ def shader_specialization(args: argparse.Namespace) -> ShaderSpecialization:
         splat_profile_power=float(args.splat_profile_power),
         splat_profile_onset=float(args.splat_profile_onset),
         adam_eps=float(getattr(args, "adam_eps", ADAM_EPS)),
+        alpha_cap=float(getattr(args, "alpha_cap", ALPHA_CAP)),
     )
 
 

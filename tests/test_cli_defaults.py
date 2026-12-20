@@ -82,6 +82,7 @@ EXPECTED_DEFAULTS = {
     "fused_step": "on",
     # Training-core switches for recipe sweeps, each at today's value.
     "adam_eps": 1e-8,
+    "alpha_cap": 0.99,
     "scale_reg": 0.0,
     "anisotropy_reg": 0.0,
     "max_anisotropy": 10.0,

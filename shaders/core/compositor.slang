@@ -12,6 +12,12 @@
 #define COMPOSITOR_HARDNESS_ONE 0
 #endif
 
+// The largest alpha one splat has at a pixel. The forward, every backward and the removal cost read this one
+// value; the host defines it for --alpha-cap.
+#ifndef RASTER_ALPHA_MAX
+#define RASTER_ALPHA_MAX 0.99
+#endif
+
 struct Compositor
 {
     float hardness;   // k >= 1; 1 = alpha-over
