@@ -1,6 +1,7 @@
 """Choosing a video's photos: blur, repeats, deciding while reading, and the frames that are read."""
 from __future__ import annotations
 
+import dataclasses
 import math
 import random
 
@@ -232,7 +233,37 @@ def test_a_video_that_cannot_jump_is_read_up_to_the_part_with_pyav(tmp_path):
     assert times[0] == pytest.approx(2.0, abs=0.01) and len(times) == 2 * FPS
 
 
-def test_hardware_decoding_gives_what_the_processor_gives(tmp_path):
+def test_the_processor_decodes_unless_the_graphics_card_is_asked_for(monkeypatch):
+    import av.codec.hwaccel
+    monkeypatch.setattr(av.codec.hwaccel, "hwdevices_available", lambda: ["d3d11va", "cuda", "vaapi", "videotoolbox"])
+    monkeypatch.delenv("AERTAK_VIDEO_HARDWARE", raising=False)
+    assert frames.devices() == ()  # Its pictures can be wrong while the card is busy.
+    monkeypatch.setenv("AERTAK_VIDEO_HARDWARE", "0")
+    assert frames.devices() == ()
+    monkeypatch.setenv("AERTAK_VIDEO_HARDWARE", "1")
+    assert frames.devices() == frames.HARDWARE.get(frames.sys.platform, ())
+
+
+def test_the_setting_asks_for_the_graphics_card_unless_the_variable_was_set(tmp_path, monkeypatch):
+    from aertak import config
+    monkeypatch.setattr(config, "HOME", tmp_path)
+    monkeypatch.setattr(config, "_VIDEO_HARDWARE", None)
+    monkeypatch.delenv("AERTAK_VIDEO_HARDWARE", raising=False)
+    config.video_decoder()
+    assert frames.os.environ["AERTAK_VIDEO_HARDWARE"] == "0"  # Off by default.
+    config.change(video_card=True)
+    config.video_decoder()
+    assert frames.os.environ["AERTAK_VIDEO_HARDWARE"] == "1"
+    monkeypatch.setattr(config, "_VIDEO_HARDWARE", "1")  # Set before Aertak started: kept.
+    config.change(video_card=False)
+    config.video_decoder()
+    assert frames.os.environ["AERTAK_VIDEO_HARDWARE"] == "1"
+
+
+def test_hardware_decoding_gives_what_the_processor_gives(tmp_path, monkeypatch):
+    """Exact on an idle graphics card; while other work keeps it busy an RTX 4090 gave frames whose lower part was
+    wrong, which is why the processor decodes unless the card is asked for."""
+    monkeypatch.setenv("AERTAK_VIDEO_HARDWARE", "1")
     if not frames.devices():
         pytest.skip("no video decoder on this graphics card")
     import av
@@ -284,3 +315,38 @@ def test_a_decoder_that_cannot_read_the_video_leaves_it_to_the_processor(tmp_pat
         assert len(list(reader.read())) == FPS
     finally:
         reader.close()
+
+
+@pytest.mark.parametrize("size, said, expected", [
+    ((1280, 720), frames.UNSAID, (250, 91, 41)),  # HD that does not say: BT.709, as cameras record it.
+    ((640, 480), frames.UNSAID, (236, 77, 44)),  # Smaller: BT.601.
+    ((1280, 720), 9, (242, 81, 40)),  # BT.2020, as said.
+    ((1280, 720), 6, (236, 77, 44))])  # BT.601, as said.
+def test_colour_is_made_with_the_videos_own_matrix(size, said, expected):
+    av = pytest.importorskip("av")
+    frame = av.VideoFrame(*size, "yuv420p")
+    for plane, value in zip(frame.planes, (120, 90, 200)):
+        plane.update(bytes([value]) * plane.buffer_size)
+    frame.colorspace = said
+    for given in (frame, frame.reformat(format="nv12")):  # As the processor and the graphics card decode it.
+        given.colorspace = said
+        bgr = frames._Decoded(given, 0.0, 0).colour()[0, 0]
+        assert np.abs(bgr[::-1].astype(int) - expected).max() <= 1
+
+
+def test_along_a_gps_track_a_photo_every_so_many_metres_however_little_the_picture_moves():
+    """High up at speed the picture hardly moves (#125): the GPS caps the gaps in metres."""
+    from engine.survey.track import Sample, Track
+    speed = 15.0
+    fixes = Track([Sample(float(s), 45.0 + s * speed / 111195.0, 9.0) for s in range(30)], "test")
+    cs = [choice.Candidate(k, k / 4, 1.0) for k in range(4 * 25)]
+    rules = video.Rules(shift=video.SHIFT_360, rate=video.LEAST_360)
+    picture = choice.Flat([math.inf] + [0.0] * (len(cs) - 1)).far
+    gaps = []
+    for track, metres in ((None, video.METRES), (fixes, 0.0), (fixes, video.METRES)):
+        far = video.flown(picture, lambda k: cs[k].time, track, dataclasses.replace(rules, metres=metres))
+        w = choice.Walk(True, far, rules.shift, rules.rate)
+        kept = [c.time for x in cs for c, photo in w.feed(x) if photo] + [c.time for c, photo in w.finish() if photo]
+        gaps.append(max(np.diff(kept)))
+    assert gaps[0] == gaps[1] >= 2.0  # The time rule alone: 30 m and more.
+    assert gaps[2] * speed <= video.METRES + 0.25 * speed  # The next candidate past 20 m, at most.

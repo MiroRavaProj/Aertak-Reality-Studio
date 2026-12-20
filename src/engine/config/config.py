@@ -45,6 +45,48 @@ class AppearanceConfig:
 
 
 @dataclass(frozen=True)
+class IspConfig:
+    """The per-photo ISP of the training loss (#75): its colour model, its gauge and how it learns.
+
+    ``gauge``: "gain" keeps the views' arithmetic mean gain at one, so the canonical model is as bright as
+    the average photo; "stops" keeps their mean exposure in stops at zero (the geometric mean gain), which
+    makes it darker by the spread of the exposures. ``colour``: "chroma", a homography of chromaticity that
+    keeps intensity (8 parameters), or "white_balance", red and blue gains of unit geometric mean."""
+
+    # Measured against "stops", "white_balance" and "adam" (with the anchored start), raw held-out PSNR, mean of
+    # seeds 0 and 1: Charlie +0.08 dB, Papi +0.05, Paestum +0.80; SSIM within 0.0015.
+    gauge: str = "gain"
+    colour: str = "chroma"
+    response: bool = True
+    chroma_lr: float = 0.01
+    optimizer: str = "adagrad"
+    # The per-photo bilateral grid on top of the ISP (#76): off until it measurably helps. Its smoothness
+    # (total variation) weight, AdaGrad rate and first step.
+    grid: bool = False
+    grid_tv: float = 10.0
+    grid_lr: float = 0.04
+    grid_start: int = 1000
+
+    GAUGES = ("gain", "stops")
+    COLOURS = ("chroma", "white_balance")
+    OPTIMIZERS = ("adam", "adagrad")
+
+
+@dataclass(frozen=True)
+class WarpConfig:
+    """The calibration warp (#77): each training photo is resampled through a small smooth warp fitted to the
+    render, so a camera a little off does not blur the model. ``grid`` control points per side, from step
+    ``start``; ``step`` is the fraction of each Gauss-Newton step taken, ``smooth`` the neighbour prior
+    relative to the photo's curvature."""
+
+    enabled: bool = False
+    grid: int = 9
+    start: int = 1000
+    step: float = 0.5
+    smooth: float = 0.05
+
+
+@dataclass(frozen=True)
 class CompositorConfig:
     """Front-to-back extinction/compositing policy."""
     extinction_hardness: float = 1.0
@@ -73,6 +115,8 @@ class LossConfig:
     l2_weight: float = 0.0
     # Pulls what the photos show to full opacity, whatever its colour; not used with alpha_weight.
     solid_weight: float = 0.0
+    # Pulls the rendered surface (the median depth) to the alignment's points seen in each photo (#52); 0 = off.
+    depth_points_weight: float = 0.0
 
 
 # The base-colour range pulls a colour below 0 back this many times harder than one above 1.
@@ -298,17 +342,22 @@ class MeanNoiseConfig:
 
 def tracking_buffers(dead: DeadSplatConfig | None, opacity_reg: float = 0.0,
                      view_size: ViewSizeConfig | None = None,
-                     mean_noise: MeanNoiseConfig | None = None) -> dict[str, bool]:
+                     mean_noise: MeanNoiseConfig | None = None,
+                     depth_loss: bool = False) -> dict[str, bool]:
     """Which optional per-splat buffers a run allocates at full size, keyed as ``buffers.allocate`` takes them.
 
     ``peak_weight`` and ``last_rendered`` (#68) are 4 B per splat each; the opacity regularizer (#70) and the
     exploration noise (#72) act only on the splats rendered this step, so they need the rendered step too, and
-    the noise's peak gate the peak. ``view_size`` (#71) is the two view distances, 8 B per splat."""
+    the noise's peak gate the peak. ``view_size`` (#71) is the two view distances, 8 B per splat.
+    ``depth_gradients`` (#52), only with a depth loss: its seed, 4 or 8 B per splat, and 16 B per pixel."""
     dead = dead or DeadSplatConfig()
     noise = mean_noise or MeanNoiseConfig()
-    return {"view_size": view_size is not None and view_size.tracked,
-            "peak_weight": dead.tracks_peak or noise.peak_gate,
-            "last_rendered": dead.enabled or opacity_reg > 0.0 or noise.enabled}
+    sizes = {"view_size": view_size is not None and view_size.tracked,
+             "peak_weight": dead.tracks_peak or noise.peak_gate,
+             "last_rendered": dead.enabled or opacity_reg > 0.0 or noise.enabled}
+    if depth_loss:
+        sizes["depth_gradients"] = True
+    return sizes
 
 
 @dataclass(frozen=True)
@@ -406,6 +455,8 @@ class ShaderSpecialization:
     splat_kernel: SplatKernel = SplatKernel.GAUSSIAN
     splat_profile_power: float = 1.0
     splat_profile_onset: float = 0.0
+    # The backward's depth gradient (#50), only with a depth loss: RASTER_DEPTH.
+    raster_depth: bool = False
 
 
 @dataclass(frozen=True)

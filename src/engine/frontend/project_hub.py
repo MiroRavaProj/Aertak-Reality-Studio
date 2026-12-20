@@ -425,6 +425,8 @@ class ProjectController:
             state.result_loaded(str(path.resolve()), path.stat().st_size / 1024 ** 2, count)
         self.model_shift = shift
         self.model_file = str(path.resolve())
+        if self.workspace is not None:
+            self.workspace.model_path = self.model_file      # Its appearance.json lies beside it (#75).
         self.model_live, self.model_not_shown = False, ""
         state.log(f"[project] showing {count:,} splats from {path.name}")
         return True

@@ -102,7 +102,7 @@ class SlangAdjuster:
         return float(np.sqrt(squared_errors(tracks, keypoints, xyz[points])).mean())
 
     def adjust(self, sv: S.Survey, photos, rot, pos, params, stages, share: float, lens: bool = True,
-               priors: dict[int, tuple[float, float]] | None = None):
+               priors: dict[int, tuple[float, float]] | None = None, gps=None):
         photos = np.asarray(photos)
         used, cams = np.unique(sv.cameras[photos], return_inverse=True)
         focal_prior = [(row, *priors[int(c)]) for row, c in enumerate(used) if priors and int(c) in priors]
@@ -122,7 +122,7 @@ class SlangAdjuster:
             tracks = self.build(sv.scene(photos, chosen, r, p, k, cams), opts)
             lens = lens and not sv.cubes[used].all()  # Panoramas have no lens to refine.
             if not refine(tracks, lens, lens and centre, lens, self._options(opts), S.RATIONAL_TERMS,
-                          focal_prior if lens else ()):
+                          focal_prior if lens else (), None if gps is None else (gps[0][photos], gps[1])):
                 raise RuntimeError("no points left after the adjustment")
             s = tracks.state
             r, k = s.rotations.copy(), s.params.copy()

@@ -140,7 +140,6 @@ class StructureDensifier(Densifier):
                 dense_scale=cfg.dense_scale,
                 min_blend_weight=float(min_blend_weight),
                 **self._dead_test(),
-                **self._focus,
                 max_splats=capacity,
                 selected_parents=r.valid_mask.storage,
                 selected_count=selected_count.storage)

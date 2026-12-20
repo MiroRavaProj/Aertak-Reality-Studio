@@ -41,6 +41,8 @@ def shader_defines(spec: ShaderSpecialization) -> dict[str, str] | None:
         defines["SPLAT_PROFILE_POWER"] = repr(float(spec.splat_profile_power))
     if spec.splat_profile_onset != 0.0:
         defines["SPLAT_PROFILE_ONSET"] = repr(float(spec.splat_profile_onset))
+    if spec.raster_depth:
+        defines["RASTER_DEPTH"] = "1"
     return defines or None
 
 
@@ -103,6 +105,9 @@ def create_pipeline(*, device: spy.Device, gpu_lock: Any, scene: SceneContext,
         appearance_config=config.appearance,
         stbn_config=config.stbn,
         ppisp_views=scene.train_indices if config.ppisp else (),
+        ppisp_config=getattr(config, "isp", None),
+        warp_views=scene.train_indices,
+        warp_config=getattr(config, "warp", None),
         view_size_config=config.view_size,
         initial_state=initial_state,
         densify_mode=config.densify_mode,

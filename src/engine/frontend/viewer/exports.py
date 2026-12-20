@@ -82,12 +82,18 @@ def world_file(path: Path, x0: float, y1: float, gsd: float) -> Path:
     return wf
 
 
+def topdown_distance(ztop: float, zbottom: float, width_m: float, height_m: float) -> float:
+    """How far above ``ztop`` :func:`topdown_camera` puts its eye. It looks straight down, so a point's
+    view depth is the eye's height minus the point's: height = ztop + distance - depth."""
+    return max(max(ztop - zbottom, 1e-3) * 200.0, max(width_m, height_m) * 20.0)
+
+
 def topdown_camera(frame: PlanFrame, cx: float, cy: float, ztop: float, zbottom: float,
                    width_m: float, height_m: float, px_w: int, px_h: int) -> Camera:
     """A near-orthographic camera looking straight down on the plan rectangle centred at
     (cx, cy): far enough above that heights barely change the scale (< 0.5 %)."""
     relief = max(ztop - zbottom, 1e-3)
-    dist = max(relief * 200.0, max(width_m, height_m) * 20.0)
+    dist = topdown_distance(ztop, zbottom, width_m, height_m)
     centre = frame.right * cx + frame.north * cy + frame.up * ztop
     eye = centre + frame.up * dist
     fovy = 2.0 * math.atan(height_m * 0.5 / dist)
@@ -124,6 +130,54 @@ def render_orthophoto(render: Callable[[Camera, int, int], np.ndarray | None], f
             out[ty:ty + th, tx:tx + tw] = (rgba * 255.0 + 0.5).astype(np.uint8)
         progress(f"orthophoto tile {k + 1}/{len(tiles)}", (k + 1) / len(tiles))
     return out
+
+
+def render_surface(render_depth: Callable[[Camera, int, int, float], np.ndarray | None], frame: PlanFrame,
+                   extent, cell: float, *, keep: Callable[[np.ndarray, np.ndarray], np.ndarray] | None = None,
+                   progress: Progress = _noop, cancelled: Callable[[], bool] = lambda: False,
+                   samples: int = 1, top: float = 50.0) -> np.ndarray:
+    """Float32 surface heights from the rendered model (#51): the top-down camera of each tile,
+    ``samples`` x ``samples`` pixels per cell, and the median depth there, the depth at which the model has hidden half the light
+    from above. NODATA where it never does (water, glass, gaps) and where ``keep(x, y)`` (plan
+    coordinates of the cell centres) is false. Rows run north to south like the orthophoto.
+
+    ``render_depth(camera, w, h, origin)`` returns the median view depth (h, w) in scene units, NaN for
+    no surface, with ``origin`` subtracted in the shader for precision and added back."""
+    x0, x1, y0, y1, zmin, zmax = extent
+    W = max(1, int(math.ceil((x1 - x0) / cell)))
+    H = max(1, int(math.ceil((y1 - y0) / cell)))
+    dem = np.full((H, W), NODATA, dtype=np.float32)
+    s = max(1, int(samples))
+    step = max(1, TILE_PX // s)  # cells per tile side
+    tiles = [(tx, ty) for ty in range(0, H, step) for tx in range(0, W, step)]
+    for k, (tx, ty) in enumerate(tiles):
+        if cancelled():
+            break
+        tw, th = min(step, W - tx), min(step, H - ty)
+        cx = x0 + (tx + tw * 0.5) * cell
+        cy = y1 - (ty + th * 0.5) * cell
+        cam = topdown_camera(frame, cx, cy, zmax, zmin, tw * cell, th * cell, tw * s, th * s)
+        dist = topdown_distance(zmax, zmin, tw * cell, th * cell)
+        median = render_depth(cam, tw * s, th * s, dist)
+        if median is not None:
+            height = zmax + dist - np.asarray(median, np.float64)
+            if s > 1:
+                # The cell's pixels pooled: the ``top`` percentile of those with a surface, or none
+                # where fewer than half of them have one.
+                block = height.reshape(th, s, tw, s).transpose(0, 2, 1, 3).reshape(th, tw, s * s)
+                found = np.isfinite(block).sum(axis=2)
+                with np.errstate(all="ignore"):
+                    height = np.nanpercentile(np.where(found[..., None] > 0, block, 0.0), top, axis=2)
+                height[found * 2 < s * s] = np.nan
+            ok = np.isfinite(height)
+            if keep is not None:
+                x = x0 + (tx + np.arange(tw) + 0.5) * cell
+                y = y1 - (ty + np.arange(th) + 0.5) * cell
+                gx, gy = np.meshgrid(x, y)
+                ok &= keep(gx, gy)
+            dem[ty:ty + th, tx:tx + tw] = np.where(ok, height, NODATA).astype(np.float32)
+        progress(f"surface tile {k + 1}/{len(tiles)}", (k + 1) / len(tiles))
+    return dem
 
 
 def elevation_model(points: np.ndarray, frame: PlanFrame, extent, cell: float,
@@ -237,12 +291,14 @@ def psnr(a: np.ndarray, b: np.ndarray) -> float:
 
 
 def photo_quality(render, cameras, load_photo, *, max_size: int = 480,
-                  progress: Progress = _noop, cancelled: Callable[[], bool] = lambda: False
-                  ) -> dict[str, float]:
+                  progress: Progress = _noop, cancelled: Callable[[], bool] = lambda: False,
+                  corrected: dict[str, float] | None = None) -> dict[str, float]:
     """PSNR (dB) of the model rendered from each photo's camera against the photo, at a small
     size: low values flag views the model reproduces badly (missing detail, floaters,
     unreconstructed areas). ``cameras`` are (name, Camera); ``load_photo(name, w, h)`` returns
-    float RGB in 0..1 or None."""
+    float RGB in 0..1 or None. ``corrected`` gets the same score with the photo's own colour taken
+    out (the quadratic colour fit of ``metrics.colour_corrected``), which exposure cannot move."""
+    from engine.common.metrics import colour_corrected
     out: dict[str, float] = {}
     total = max(1, len(cameras))
     for k, (name, cam) in enumerate(cameras):
@@ -257,6 +313,9 @@ def photo_quality(render, cameras, load_photo, *, max_size: int = 480,
             img = render(small, w, h)
             if img is not None:
                 out[name] = psnr(img[..., :3], photo)
+                if corrected is not None:
+                    rendered = np.clip(np.asarray(img[..., :3], np.float32), 0.0, 1.0)
+                    corrected[name] = psnr(colour_corrected(rendered, photo)[0], photo)
         progress(f"quality check {k + 1}/{total}", (k + 1) / total)
     return out
 

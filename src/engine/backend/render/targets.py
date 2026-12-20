@@ -85,19 +85,20 @@ class TargetImages:
             self._commands.upload_texture(self._owned, self._pending)
             self._pending = None
 
-    def structure_texture(self, builder) -> spy.Texture:
-        """Structure field of the streamed active target, derived on the GPU by
-        ``builder.record(source, destination)``."""
+    def structure_texture(self, builder, source: spy.Texture | None = None) -> spy.Texture:
+        """Structure field of the streamed active target (or of ``source``, the photo as the loss read it),
+        derived on the GPU by ``builder.record(source, destination)``."""
+        source = self.active if source is None else source
         if self._structure is None:
             self._structure = self._device.create_texture(
                 type=spy.TextureType.texture_2d, format=spy.Format.rgba16_float,
                 width=self.width, height=self.height, usage=_TEXTURE_USAGE,
                 label="structure_tensor_streamed")
         if builder.commands is self._commands:
-            builder.record(self.active, self._structure)
+            builder.record(source, self._structure)
         else:
             with builder.commands.attached(self._commands.batch):
-                builder.record(self.active, self._structure)
+                builder.record(source, self._structure)
         return self._structure
 
     def _with_alpha(self, rgb: np.ndarray) -> np.ndarray:

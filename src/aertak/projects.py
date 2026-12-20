@@ -251,6 +251,17 @@ class Project:
         now = [s["step"] for s in item.get("steps", []) if s["state"] == RUNNING]
         return {kind: paths for kind, paths in out.items() if kind not in now}
 
+    def mesh_files(self, item: dict) -> list[Path]:
+        """The mesh files of a model (#59, #60), from its mesh.json; none while the mesh is being made."""
+        index = self.item_folder(item["chunk"], item["id"]) / "mesh" / "mesh.json"
+        if any(s["step"] == "mesh" and s["state"] == RUNNING for s in item.get("steps", [])):
+            return []
+        try:
+            files = json.loads(index.read_text(encoding="utf-8"))["files"]
+        except (OSError, ValueError, KeyError):
+            return []
+        return [index.parent / name for name in files if (index.parent / name).is_file()]
+
     def alignment_for(self, chunk_id: str) -> dict | None:
         """The newest alignment of the chunk's present photos."""
         now = [str(f) for f in self.photo_folders(chunk_id)], self.photo_count(chunk_id)
@@ -298,7 +309,8 @@ def _new_folder(project: Project, name: str) -> Path:
 
 
 def add_video(project: Project, video: Path, rate: float, progress=None, every: int = 0, start: float = 0.0,
-              end: float = 0.0, blur: float = 0.0, repeat: int = 0) -> dict:
+              end: float = 0.0, blur: float = 0.0, repeat: int = 0, view: bool = False, photos: int = 0,
+              colour: str = "") -> dict:
     """The entry for the photos taken from a video, ``rate`` per second (0 follows the camera) or one every ``every``
     frames, from ``start`` to ``end`` seconds (0: its end), without those blurred by more than ``blur`` pixels or
     differing from the last by fewer than ``repeat`` bits (0: none left out). They are always in the project; the video
@@ -307,12 +319,73 @@ def add_video(project: Project, video: Path, rate: float, progress=None, every: 
     video = Path(video).resolve()
     target = _new_folder(project, video.stem)
     try:
-        count = extract_apart(video, target, rate, progress, every, start, end, blur, repeat)
+        count = extract_apart(video, target, rate, progress, every, start, end, blur, repeat, view, photos,
+                              colour=colour)
     except BaseException:
         shutil.rmtree(target, ignore_errors=True)
         raise
-    return {"folder": target.relative_to(project.folder).as_posix(), "from": str(video),
-            "kept": False, "count": count}
+    return _video_entry(project, target, video, count)
+
+
+def _video_entry(project: Project, target: Path, video: Path, count: int) -> dict:
+    """The entry of a video's photos; ``track``: the file its GPS came from, when not the video itself."""
+    from engine.survey.track import read_track
+    entry = {"folder": target.relative_to(project.folder).as_posix(), "from": str(video), "kept": False,
+             "count": count}
+    found, _ = read_track(video)
+    if found is not None and Path(found.source).suffix.lower() == ".srt":
+        entry["track"] = str(Path(video).with_name(found.source))
+    return entry
+
+
+def add_planned(project: Project, videos: list[Path], photos: int, progress_for, start: float = 0.0,
+                end: float = 0.0, blur: float = 0.0, repeat: int = 0, view: bool = False,
+                colour: str = "") -> tuple[list[dict], list[str]]:
+    """The entries for about ``photos`` taken from these videos together, and what went wrong with some of them. They
+    are shared by length between ordinary and 360° videos, whose movements do not mean the same; the ordinary videos'
+    share is spaced alike over all of them (:func:`engine.survey.video.plan`), the 360° videos' evenly in time."""
+    from engine.survey.video import AUTO, MAX_RATE, MIN_RATE, extract_apart, plan, probe
+    entries, problems, kinds = [], [], {}
+    for video in videos:
+        try:
+            found = probe(video)
+            kinds.setdefault(found.panorama, []).append((Path(video).resolve(), found.length(start, end)))
+        except (OSError, ValueError) as error:
+            problems.append(str(error))
+    seconds = {kind: sum(s for _, s in them) for kind, them in kinds.items()}
+    share = {kind: max(1, round(photos * s / max(sum(seconds.values()), 1e-6))) for kind, s in seconds.items()}
+
+    for video, _ in kinds.get(True, []):  # 360°: evenly.
+        rate = min(MAX_RATE, max(MIN_RATE, share[True] / max(seconds[True], 1e-6)))
+        try:
+            entries.append(add_video(project, video, rate, progress_for(video.name), 0, start, end, blur, repeat,
+                                     colour=colour))
+        except (OSError, ValueError) as error:
+            problems.append(str(error))
+    measured = []
+    for video, _ in kinds.get(False, []):
+        target = _new_folder(project, video.stem)
+        try:
+            measured.append((video, target, extract_apart(video, target, AUTO, progress_for(video.name), 0, start, end,
+                                                          blur, repeat, view, share[False], measure=True,
+                                                          colour=colour)))
+        except BaseException as error:
+            shutil.rmtree(target, ignore_errors=True)
+            if not isinstance(error, (OSError, ValueError)):
+                raise
+            problems.append(str(error))
+    chosen = plan([m for _, _, m in measured], share[False]) if measured else []
+    for (video, target, _), keep in zip(measured, chosen):
+        try:
+            entries.append(_video_entry(project, target, video, extract_apart(video, target, AUTO, progress_for(video.name), 0, start,
+                                                              end, blur, repeat, view, share[False], chosen=keep,
+                                                              colour=colour)))
+        except BaseException as error:
+            shutil.rmtree(target, ignore_errors=True)
+            if not isinstance(error, (OSError, ValueError)):
+                raise
+            problems.append(str(error))
+    return entries, problems
 
 
 def add_photos(project: Project, chunk_id: str, folder: Path, keep: bool = False,

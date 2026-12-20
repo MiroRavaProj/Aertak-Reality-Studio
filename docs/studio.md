@@ -63,7 +63,10 @@ stretches, and the sharpest frame of each becomes a photo.
   that part of it. **Whole video** uses all of it again.
 - **Let Aertak choose** takes about 2 photos a second where the camera is slow, up to 8 where it moves or turns
   fast, so that each still shows much of what the one before did. **One every N frames** takes the sharpest of each
-  run of N frames; 1 takes every frame. The dialog says about how many photos that gives.
+  run of N frames; 1 takes every frame. The dialog says about how many photos that gives. **About N photos** spaces
+  them as **Let Aertak choose** does, more where the camera moves fast, but so that all the videos added together give
+  about N: the videos are read once to measure them and once more for the photos chosen. 360° videos share their part
+  of N evenly in time.
 - **Leave out blurred photos** (off by default) leaves out a photo whose edges are smeared by more than 8 pixels
   beyond what the camera always leaves, by a fast turn or a bump, and keeps the sharp one nearest to it if there is
   one. Never three in a row. It is off because in a fast turn the blurred photos may be the only ones that tie the
@@ -73,13 +76,29 @@ stretches, and the sharpest frame of each becomes a photo.
   along a plain wall still gives its photos. It is off because on a slow walk round a building the steady stretches
   it left out cost the model a seventh of its photos and a decibel of quality; tick it for a video that stands still
   for long.
-- Only the photos kept are written. A video larger than 1080p is decoded by the graphics card where it can.
+- Only the photos kept are written. The processor decodes the video. **Video on the graphics card** (Settings) decodes
+  a video larger than 1080p with the graphics card's decoder instead, which leaves the processor free; with a 16-core
+  processor it is no faster. Its pictures are exact only while nothing else uses the graphics card, so leave it off
+  while a model trains.
 - If parts of a walk are left out of the alignment, film it again more slowly, or take more photos.
 - The photos are saved in the project, also with **Leave the photos where they are**. The video is only read.
 - A folder of videos adds them all, each with a lens of its own. In a folder that also holds photos the videos are
   left out, unless you tick **Also use the videos**.
 - MP4, MOV, M4V, MKV, WebM, AVI, MTS, M2TS, 3GP, WMV and INSV are taken, if the video inside is of a common kind.
-- GPS stored with a video is not read, so the model has no scale or place until you measure a known distance.
+- **GPS**: a DJI drone's subtitle file (`DJI_0001.SRT`, beside `DJI_0001.MP4`, any DJI version), a GoPro's GPS
+  (GPMF), a CAMM track and the GPS an Insta360 or Antigravity camera writes at the end of its `.insv` (the A1 does,
+  once a second) are read, and each photo gets the position of its own frame, so the model has scale and
+  place as from drone photos. A track is not used when it has fewer than 10 good fixes or all of them within 2 m of
+  each other (a hover, a tripod): the log says why. Without one the model has no scale or place until you measure a
+  known distance. A phone's single starting point is not used. Gimbal angles are not used yet.
+  Following the camera along a GPS track, a photo is also kept every 20 m the camera went, however little the
+  picture moved: high up at speed it hardly does, and the gaps would grow too wide to join.
+- Each photo also carries the camera's make and model and the time, when the file states them.
+- **Colour**: an HDR video (HLG or PQ, as phones film) says so, and its photos are turned into normal ones without
+  asking. A video in a log profile (DJI D-Log M or D-Log, Apple Log, GoPro GP-Log, Sony S-Log3, Panasonic V-Log, and
+  a few more) looks flat and grey, and seldom says so: choose its curve under **Colour** (`--video-colour` on the
+  command line). The photos are turned from 10 bits where the video has them; the frames are still judged on their
+  brightness as it is. A video that says nothing of its colour matrix is read as BT.709 from 720 lines up.
 - Videos are added in Studio or with the command line, not yet through the web pages.
 
 ## From a 360° video
@@ -97,7 +116,10 @@ camera goes, not where it looks.
   a dark place or a narrow corridor can be refused.
 - What is within about a metre of the camera can be cut or doubled where the two lenses meet. `.insv` files are not
   steadied, and their GPS and motion sensors are not read.
-- GoPro's `.360` and DJI's `.osv` files have to be exported first.
+- **GoPro `.360` files** (MAX, 5.6K and 3K) are read as the camera wrote them: the two tracks of the cube are put
+  together into a panorama, after a check that the faces agree where they meet; otherwise Aertak asks for an export
+  with GoPro Player. No `.360` file was at hand when this was written, so the layout is checked on a real file only by
+  that check. MAX 2 files and DJI's `.osv` have to be exported first.
 - **Let Aertak choose** takes a photo each time the surroundings have shifted by about 4 degrees, at most 4 a second
   and at least one in 4 seconds. Standing still or turning on the spot adds hardly any.
 - To leave out who or what carries the camera, set **Hide below a 360° camera** in the alignment step's advanced settings.
@@ -170,8 +192,8 @@ as usual, but **not georeferenced**:
 
 ## Reconstruction region
 
-Each alignment has a region: a turned box that training, refining, the orthophoto and the surface model
-keep to, so that no time goes on what lies outside, and that the views show. At first it is the smallest
+Each alignment has a region: a turned box that the finished model, the orthophoto, the surface model and the
+views are cut to. At first it is the smallest
 box around all the cameras, with its four sides moved out until it holds 90 % of the aligned points (**File > Preferences** in Studio,
 **Preferences** in the browser, or the API sets
 how many, for new alignments: the regions there are already stay as they are). It has
@@ -184,8 +206,40 @@ starts. **Automatic** makes it anew, with the percentage set now. **Hide everyth
 A smaller region needs no training: make the orthophoto and the surface model again. A larger one needs a
 new model, as nothing was trained out there.
 
-Photos also show what is behind the region. Training and refining model that roughly too, and leave it out of the
-result: without it, splats in the region would imitate the walls behind a person, for example.
+Training does not keep to the region: every photo trains on all it shows, so that what lies around and behind
+the region is modelled too. Kept out of training, it was imitated by splats inside the region: floaters, and the
+walls behind a person painted onto the air in front of them. Only the tiles of a large survey that miss the region
+are not trained. Refining starts outside the region from the aligned points, as the model was cut to it.
+
+## Photo colours
+
+Photos of one place seldom agree on brightness and colour: the camera picks its exposure and white balance
+for every shot, and the light changes during a flight. Training learns, for every photo, how its camera made
+that picture of the scene (exposure, colour, tone curve), and keeps the model itself free of it, with the
+colours of the average photo. In **Settings**, under appearance:
+
+- **Photo colour model**: `chroma` (default) lets each photo move hue and saturation, never brightness;
+  `white_balance` only red and blue gains.
+- **Keep the model as bright as**: `gain` (default) the average photo in linear light; `stops` the average
+  exposure in stops, which leaves the model darker when the exposures differ.
+
+The training command line also has `--ppisp-optimizer` (`adagrad`, default, or `adam`), `--no-ppisp-response`,
+and `--appearance-start`: where each photo begins, `anchor` (default), `solve`, `exif` or `off`.
+
+What each photo's camera did is kept beside the model, `model.appearance.json`, and the viewer can show the
+model as any one photo saw it.
+
+**Large surveys.** The alignment solves every photo's exposure and white balance from the points the photos
+share ([alignment](alignment.md#appearance)), and each tile starts from it and keeps its average, so the tiles
+share one brightness. When the photos disagree too much for that (median residual above 0.25 stops), tiles
+start from neutral. After training, the photos two tiles both trained on show how far their models differ:
+the `[seams]` line of the log. Above 1% in brightness or 0.002 in chromaticity, every tile's colours are
+mapped to those of the tile with the most photos before the join.
+
+**Scores.** Besides PSNR and SSIM on held-out photos, the run report gives `psnr_cc` and `ssim_cc`, after the
+best quadratic colour fit of each render to its photo, and `psnr_isp`, after the photo's own ISP fitted on its
+left half, scored on the right half. A held-out photo's exposure cannot be learned, so these show the model's
+quality apart from how well it guesses that.
 
 ## Command line
 
@@ -195,12 +249,19 @@ result: without it, splats in the region would imitate the walls behind a person
 .\aertak add "Golf" "E:\videos\golf.mp4" --video-rate 3
 .\aertak add "Golf" "E:\videos\golf.mp4" --video-every 10 --video-start 12 --video-end 95
 .\aertak add "Golf" "E:\videos\golf.mp4" --video-blur 8 --video-repeat 6
+.\aertak add "Golf" "E:\videos" --video-photos 400 --video-spacing view
 .\aertak run "Golf" --preset balanced --wait
 .\aertak run "Golf" --step perfgs:quality=quality --step ortho --step dsm
+.\aertak run "Golf" --step mesh                       # 2.5D, textured by the orthophoto
+.\aertak run "Golf" --step mesh:method=volume         # 3D, see docs/meshes.md
 .\aertak queue | list | show "Golf" | logs "Golf" -f | stop "Golf" | resume "Golf"
 .\aertak export "Golf" D:\out
 .\aertak presets | tools
 ```
+
+`--video-spacing view` spaces the photos by what each adds, not by how far the picture slid: a wobble that comes back
+adds none, and the depth seen walking past near things counts twice. It is not the default yet: it has to show on more
+videos that it places at least as many photos.
 
 Projects made this way, or over the web, go to `D:\Aertak Projects` (changeable in Studio).
 

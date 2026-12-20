@@ -37,6 +37,21 @@ def _matched_pixels(left, right):
     return x[keep], y[keep], disparity[keep]
 
 
+COST_TIE = 1e-6  # Costs closer than this are a tie: the first candidate wins.
+
+
+def _cheapest_two(cost: np.ndarray) -> list[int]:
+    """The two cheapest candidates, ties to the first. Evenly spaced cameras tie, and float rounding of their
+    centres alone chose a different neighbour at another model size and moved every seed point with it (#114)."""
+    left = list(range(len(cost)))
+    chosen = []
+    for _ in range(2):
+        best = min(cost[i] for i in left)
+        chosen.append(next(i for i in left if cost[i] <= best + COST_TIE))
+        left.remove(chosen[-1])
+    return chosen
+
+
 def seed_from_stereo(dataset: ColmapDataset, train_indices: Sequence[int], limit: int = DEFAULT_SEED_LIMIT) -> int:
     """Append up to `limit` seeds supported by three training views. Return the number added."""
     entries = [dataset.images[i] for i in train_indices]
@@ -67,7 +82,7 @@ def seed_from_stereo(dataset: ColmapDataset, train_indices: Sequence[int], limit
             return None
         # Two nearby, transverse training baselines: one for stereo, one for color verification.
         cost = abs(lateral[candidates] / extent - 0.06) + 2 * (1 - alignment[candidates])
-        partner, check = candidates[np.argsort(cost)[:2]]
+        partner, check = candidates[_cheapest_two(cost)]
         axis = np.argmax(abs(offsets[partner, :2]))
         a, b = (anchor, partner) if offsets[partner, axis] > 0 else (partner, anchor)
         baseline = rotations[b] @ (centers[a] - centers[b])

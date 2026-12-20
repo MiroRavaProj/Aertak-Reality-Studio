@@ -625,6 +625,12 @@ class StudioPanels:
             link.set(free_noise=free)
         self._tip("The Ultrafast quality uses an NVIDIA noise file whose licence is for "
                   "non-commercial use. Turn this on for paid work.")
+        changed, card = imgui.checkbox("Video on the graphics card", bool(s.get("video_card")))
+        if changed:
+            link.set(video_card=card)
+        self._tip("Decode videos larger than 1080p with the graphics card's video decoder, which leaves the "
+                  "processor free: worth it with a slow processor. Its pictures are exact only while nothing else "
+                  "uses the graphics card, so leave it off while a model trains or a game runs.")
         imgui.align_text_to_frame_padding()
         imgui.text_unformatted("GPU API")
         # Only backends this OS can run: gpucheck.ORDER is exactly that list.
@@ -672,10 +678,12 @@ class StudioPanels:
     @staticmethod
     def _video_choices() -> dict:
         """``found``: what is in each chosen folder or video, None while it is being looked at. ``how``: let Aertak
-        choose the frames, or one every ``every``; from ``start`` to ``end`` seconds (0: the end) of one video,
-        shown at ``time``; ``blur`` and ``repeat``: leave out blurred and repeated photos."""
-        return {"found": {}, "videos": False, "how": 0, "every": 10, "start": 0.0, "end": 0.0, "time": 0.0,
-                "blur": False, "repeat": False, "playing": False, "preview": None, "texture": None}
+        choose the frames, or one every ``every``, or about ``budget`` from all; from ``start`` to ``end`` seconds (0: the
+        end) of one video,
+        shown at ``time``; ``blur`` and ``repeat``: leave out blurred and repeated photos; ``colour``: the videos'
+        colour curve, "" for what each file says."""
+        return {"found": {}, "videos": False, "how": 0, "every": 10, "budget": 300, "start": 0.0, "end": 0.0, "time": 0.0,
+                "blur": False, "repeat": False, "colour": "", "playing": False, "preview": None, "texture": None}
 
     @staticmethod
     def _look_in(found: dict, path: str) -> None:
@@ -699,14 +707,18 @@ class StudioPanels:
     @staticmethod
     def _video_settings(d: dict) -> dict:
         how = {"videos": d["videos"] or None, "video_rate": AUTO}
-        if d["how"]:
+        if d["how"] == 1:
             how["video_every"] = d["every"]
+        elif d["how"] == 2:
+            how["video_photos"] = d["budget"]
         if d["start"] or d["end"]:
             how["video_start"], how["video_end"] = round(d["start"], 3), round(d["end"], 3)
         if d.get("blur"):
             how["video_blur"] = STUDIO_BLUR
         if d.get("repeat"):
             how["video_repeat"] = STUDIO_REPEAT
+        if d.get("colour"):
+            how["video_colour"] = d["colour"]
         return how
 
     @staticmethod
@@ -879,8 +891,10 @@ class StudioPanels:
         some = (f"{len(videos):,}{' 360°' if around == len(videos) else ''} video{'s' if len(videos) > 1 else ''}")
         tips = ("Takes more photos where the camera moves or turns fast, so that they still overlap, and fewer where "
                 "it is slow. Each is the sharpest frame of its moment.",
-                "The sharpest of each run of so many frames; 1 takes every frame.")
-        for n, name in enumerate(("Let Aertak choose", "One every")):
+                "The sharpest of each run of so many frames; 1 takes every frame.",
+                "As Let Aertak choose, spaced alike so that all the videos together give about this many: more where "
+                "the camera moves fast. 360° videos share them evenly in time.")
+        for n, name in enumerate(("Let Aertak choose", "One every", "About")):
             if n:
                 imgui.same_line()
             if imgui.radio_button(name, d["how"] == n):
@@ -893,6 +907,13 @@ class StudioPanels:
                 d["every"] = max(1, min(1000, every))
                 imgui.same_line()
                 imgui.text_unformatted("frames")
+            if n == 2:
+                imgui.same_line()
+                imgui.set_next_item_width(56 * st.scale)
+                _, photos = imgui.input_int("##photos", d["budget"], 0)
+                d["budget"] = max(1, min(100000, photos))
+                imgui.same_line()
+                imgui.text_unformatted("photos")
         _, d["blur"] = imgui.checkbox("Leave out blurred photos", d["blur"])
         self._tip(f"A photo blurred by more than {STUDIO_BLUR:g} pixels beyond what the camera always leaves is left out, "
                   "for the sharp one nearest to it if there is one. Never three in a row. Off by default: in a fast "
@@ -902,10 +923,20 @@ class StudioPanels:
         self._tip("Where the camera stands still, one photo instead of the same view again and again. A view that "
                   "moves, however plain, is no repeat. Off by default: on a slow walk round a building the steady "
                   "stretches left out cost the model a seventh of its photos and a decibel of its quality.")
+        from engine.survey.colour import CHOICES
+        picked = self._combo("##colour", d["colour"], [("", "Colour: as the file says"),
+                                                       *((k, f"Colour: {v}") for k, v in CHOICES.items())],
+                             240 * st.scale)
+        if picked is not None:
+            d["colour"] = picked
+        self._tip("A video filmed in a log profile looks flat and grey: choose its curve, and the photos are turned "
+                  "into normal ones, from 10 bits where the video has them. HDR videos (HLG, PQ) say so themselves.")
         if around:
             st._dim("360°: its photos are panoramas. To leave out who or what carries the camera, set Hide below a 360° "
                     "camera in the alignment step's advanced settings.")
-        if d["how"]:
+        if d["how"] == 2:
+            st._dim(f"About {d['budget']:,} photos from {some}. They are saved in the project.")
+        elif d["how"]:
             rates = {v.fps / d["every"] for v in videos}
             rate = f", {rates.pop():.3g} a second" if len(rates) == 1 else ""
             st._dim(f"About {sum(v.taken(d['every'], d['start'], d['end']) for v in videos):,} photos from "
@@ -1521,7 +1552,8 @@ class StudioPanels:
         opened = imgui.tree_node_ex(f"{STEP_TITLES[step]}##{step}", flags)
         imgui.pop_style_color()
         made = {"align": aligned, "train": target is not None, "refine": bool(target and target.get("refined_from")),
-                "ortho": "ortho" in (target or {}).get("made", ()), "dsm": "dsm" in (target or {}).get("made", ())}[step]
+                "ortho": "ortho" in (target or {}).get("made", ()), "dsm": "dsm" in (target or {}).get("made", ()),
+                "mesh": "mesh" in (target or {}).get("made", ())}[step]
         note = ICON.CHECK if made else settings_text(tool, s["settings"])
         size = imgui.calc_text_size(note)
         imgui.get_window_draw_list().add_text(

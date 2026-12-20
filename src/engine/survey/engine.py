@@ -124,6 +124,7 @@ class SurveyEngine(threading.Thread):
         self.site_of = np.zeros(0, dtype=int)
         self.placed_names: list[str] = []
         self.result: dict = {}
+        self.appearance: dict = {}  # How the appearance prior was solved, for the report.
         self.error: Exception | None = None
         self.trace = ""  # The error's traceback.
         self.done = threading.Event()
@@ -447,7 +448,7 @@ class SurveyEngine(threading.Thread):
             got, rots, centres = self._step("mapping", poses)
             looks = self._looks(got, centres)
             self._step("refining", lambda: self.adjuster.refine(got, rots, centres, looks, sparse))
-            return self._step("placing", lambda: self._place(sparse))
+            return self._held(got, rots, centres, looks, sparse, self._step("placing", lambda: self._place(sparse)))
         except (RuntimeError, OSError, ValueError, KeyError) as error:
             if self._cancel.is_set():
                 raise
@@ -494,7 +495,26 @@ class SurveyEngine(threading.Thread):
         got, rots, centres = self._step("mapping", lambda: self.adjuster.start_from_matches(names, gps, self.frames))
         looks = self._looks(got, centres)
         self._step("refining", lambda: self.adjuster.refine(got, rots, centres, looks, sparse))
-        return self._step("placing", lambda: self._place(sparse))
+        return self._held(got, rots, centres, looks, sparse, self._step("placing", lambda: self._place(sparse)))
+
+    def _held(self, names: list[str], rots, centres, looks, sparse: Path, placed: list[tuple[Path, A.Fit]]):
+        """``placed``, or, when photos of it lie far from their GPS, the photos adjusted again from the same start
+        with each held softly to its GPS (#125). The matches place the photos alone first: a piece they join to
+        the rest only loosely can keep a wrong place there, the GPS of all its photos against it. Held, it is
+        placed by its GPS where the matches let it be; photos still that far off are left out."""
+        off = sum(int(A.off(fit, model.centres, self._gps(model.names)).sum())
+                  for d, fit in placed for model in [io.read_model(d)])
+        if not off:
+            return placed
+        fit = placed[0][1]
+        sigma = A.held_sigma(fit)
+        self.log(f"{off} photo{'s lie' if off > 1 else ' lies'} more than {A.OFF * fit.tolerance:.0f} m from "
+                 f"{'their' if off > 1 else 'its'} GPS: adjusting again with each photo held to its GPS "
+                 f"({sigma:.1f} m)")
+        self._clear()
+        self._step("refining", lambda: self.adjuster.refine(names, rots, centres, looks, sparse,
+                                                            held=(self._gps(names), sigma)))
+        return self._step("placing", lambda: self._place(sparse, leave_off=True))
 
     def _align_local(self, names: list[str], sparse: Path):
         """Photos without GPS: poses from the matches alone, levelled, at a drone-like scale."""
@@ -512,8 +532,9 @@ class SurveyEngine(threading.Thread):
         whole = np.array([self.photos.photos[n].panorama for n in names], bool)
         return np.where(whole[:, None, None], cube.looking_down(rotations), rotations)
 
-    def _place(self, sparse: Path) -> list[tuple[Path, A.Fit]]:
-        """Every sub-model the mapper returned that agrees with its GPS, with its placement."""
+    def _place(self, sparse: Path, leave_off: bool = False) -> list[tuple[Path, A.Fit]]:
+        """Every sub-model the mapper returned that agrees with its GPS, with its placement; ``leave_off``: without
+        the photos still far from their GPS (:func:`engine.survey.align.off`)."""
         placed = []
         dirs = sorted(p for p in sparse.iterdir() if p.is_dir() and (p / "images.bin").exists())
         for d in dirs:
@@ -541,6 +562,11 @@ class SurveyEngine(threading.Thread):
                 self.log(f"{len(model.names)} photos aligned together do not agree with their GPS "
                          f"({fit.summary()}); left out")
                 continue
+            off = A.off(fit, model.centres, gps) if leave_off else np.zeros(len(gps), bool)
+            if off.any():
+                fit.inliers = ~off
+                self.log(f"{int(off.sum())} photos still more than {A.OFF * fit.tolerance:.0f} m from their GPS: "
+                         f"left out ({', '.join(n for n, o in zip(model.names, off) if o)[:200]})")
             self.sites.append({"label": label, "photos": len(model.names), "fit": fit.summary(),
                                "used": fit.used})
             placed.append((d, fit))
@@ -593,16 +619,47 @@ class SurveyEngine(threading.Thread):
             (self.scene / "images" / cube.BELOW_FILE).write_text(json.dumps({"hide_below": self.opts.hide_below}))
 
     def _tile(self):
-        """Spatial tiles to train in turn, when there are more photos than one tile holds."""
+        """Spatial tiles to train in turn, when there are more photos than one tile holds. The appearance
+        prior is solved meanwhile, and every tile gets a copy. One tile has none: a single training needs
+        no colours shared with another, and starts neutral (measured the same on Charlie, Papi and Paestum)."""
+        from engine.survey import appearance
         from engine.survey import tiles as T
         model = io.read_model(self.scene / "sparse" / "0")
         if T.load(model.names) <= T.TILE_PHOTOS:
             return [], {}
-        tiles, info = T.plan(self.scene, self.work / "tiles")
+        solving = threading.Thread(target=self._appearance, daemon=True, name="survey-appearance")
+        solving.start()
+        try:
+            tiles, info = T.plan(self.scene, self.work / "tiles")
+        finally:
+            solving.join()
+        appearance.share(self.scene, [t.scene for t in tiles])
         self.log(f"{len(tiles)} tiles of at most {T.TILE_PHOTOS} photos, each trained with the "
                  f"photos looking within {info['margin']:.0f} m of it: "
                  + ", ".join(f"{t.core}+{t.photos - t.core}" for t in tiles))
         return tiles, info
+
+    def _appearance(self) -> None:
+        """Every photo's exposure and white balance for the whole survey (#78), beside the scene. The
+        alignment does not depend on it: when it cannot be solved there is none, and training goes on as before."""
+        from engine.survey import appearance
+        path = self.scene / appearance.PRIOR_FILE
+        started = time.perf_counter()
+        try:
+            path.unlink(missing_ok=True)
+            exif = {n: p.exposure for n, p in self.photos.photos.items() if p.exposure is not None}
+            taken = {n: (p.stream, p.order) for n, p in self.photos.photos.items()}
+            prior = appearance.solve(self.scene, exif, taken=taken)
+            prior.write(path)
+        except Exception as error:                     # noqa: BLE001 - reported, and left out
+            self._log(f"[appearance] not solved: {error}")
+            return
+        seconds = time.perf_counter() - started
+        residual = prior.residual_stops
+        self.appearance = {"residual_stops": round(residual, 4) if math.isfinite(residual) else None,
+                           "flagged": prior.flagged, "photos": len(prior.photos), "usable": prior.usable,
+                           "lens_strength": round(prior.lens_strength, 3), "seconds": round(seconds, 1)}
+        self._log(f"[appearance] {prior.summary()} ({seconds:.1f} s)")
 
     def _describe(self) -> dict:
         from engine.data.colmap import _parse_cameras_bin
@@ -621,7 +678,8 @@ class SurveyEngine(threading.Thread):
                 "zrange": (lo - pad, hi + pad), "gsd": height / fx, "height": height,
                 "frame": self.frame.to_json(), "timings": self.timings,
                 "aligner": self.aligner, "quality": self.opts.align_quality,
-                "focal": getattr(self.adjuster, "focal", [])}
+                "focal": getattr(self.adjuster, "focal", []),
+                **({"appearance": self.appearance} if self.appearance else {})}
 
 
 class EngineProcess:

@@ -2,6 +2,160 @@
 
 Each release's section here is the top of its release page on GitHub.
 
+## 0.5.24
+
+This version is for Windows. The Mac app stays at 0.5.2 for now.
+
+**New**
+- **Training can hold the surface to the alignment's points.** The trainer's `--depth-points WEIGHT` pulls the depth each photo renders toward the 3D points the alignment saw in that photo (#52). It is off by default, and with it off training is the same as in 0.5.23. The weight that does something is 1000. On Charlie it keeps the colour of the held-out photos the same (23.91 dB) and brings their rendered depth closer to the alignment's points: the median error goes from 0.38% to 0.23% of the distance. The surface model and the mesh get only slightly closer to the reference survey's points (median 0.41 m to 0.40 m), so it tightens surfaces that were already close and does not remove large errors. See [meshes](docs/meshes.md).
+- The rendered depth now has a gradient, the groundwork for more geometry losses (#50).
+
+## 0.5.23
+
+This version is for Windows. The Mac app stays at 0.5.2 for now.
+
+**Better**
+- **Training sees the whole scene.** The reconstruction region no longer limits training. Photos that missed it were dropped, the start points were cut to it, the photos were masked outside it and only splats inside it could grow. Kept out of training, the surroundings were imitated by splats inside the region, as floaters. Now every photo and every point train, and the region cuts only what comes out: the finished model, the orthophoto, the surface model and the views. Survey tiles that miss the region are still not trained, and refining a cut model starts its surroundings from the aligned points. Old projects and their regions open as before.
+
+  PSNR on the held-out photos inside the region, as Studio draws it by default and with a region half its size, against 0.5.16:
+
+  | Dataset | Default region | Half the size |
+  |---|---|---|
+  | Charlie | +0.08 dB | +2.25 dB |
+  | Paestum | +3.26 dB | +3.49 dB |
+  | Frana | +0.41 dB | +0.79 dB |
+
+  The smaller the region, the more it gains. Studio's interactive refine of a region, with its clip box, is unchanged.
+- Without a region, alignment, training and their results are unchanged from 0.5.22.
+
+## 0.5.22
+
+This version is for Windows. The Mac app stays at 0.5.2 for now.
+
+**New**, both off by default:
+- **Local photo corrections** (`--ppisp-grid`, in Settings). Each photo gets a small grid of corrections over its own area and brightness, on top of its exposure and colour: a sky exposed differently from the ground, a cloud shadow on one photo and not the next, a camera that treats shadows and highlights differently from photo to photo. The model no longer has to explain those with floaters or view-dependent colour (#76).
+- **Calibration warp** (`--calibration-warp`). Each photo may move onto the render by a small smooth warp, at most 3 pixels: rolling shutter, gimbal motion, a camera that the alignment left half a pixel off. Edges stay sharp instead of splitting the difference between photos. A larger shift is a pose error and stays visible in the run's report (#77).
+- **Held-out scores with each photo aligned** (`--eval-align`): each test photo is first warped onto its render, so a run with the calibration warp is not judged on misalignment that the training photos no longer have. On by itself when the warp trained.
+
+**When to turn them on.** On the balanced preset, 3000 steps, against both off (mean of two seeds):
+
+| Dataset | Local corrections | Calibration warp | Both |
+|---|---|---|---|
+| Charlie | −0.01 dB | +0.07 dB | +0.05 dB |
+| Papi | +0.20 dB | +0.29 dB | +0.47 dB |
+| Paestum | −0.07 dB | −0.15 dB | −0.23 dB |
+
+The warp helps where photos disagree with the calibration by a fraction of a pixel, drone flights like Charlie and Papi; with each test photo aligned it gains on all three (+0.30, +0.41, +0.16 dB). The local corrections helped on Papi only; try them where the light changes across a photo, and check the held-out scores. Neither helps everywhere yet, so both stay off.
+
+**Cost.** On an RTX 4090, Charlie trains at 4.8 ms per step; the local corrections add 25% to that, the warp 8%, and a few tens of MB of graphics memory. With both off, training and its results are the same as 0.5.21.
+
+## 0.5.21
+
+This version is for Windows. The Mac app stays at 0.5.2 for now.
+
+**New**
+- **Meshes.** A new step, **Mesh**, makes a triangle mesh of a trained model, as GLB, OBJ and PLY, placed like the orthophoto when the photos have GPS (a `.prj` beside it), in the model's own units when they have none. See [Meshes](docs/meshes.md).
+  - *Surface* (the default) is the surface model as an adaptive mesh, with the orthophoto as its texture, for surveys seen from above. No point of it is further from the heights than its tolerance, and tiles join without cracks (#59). **Heights from** takes the splat centres, as the surface model does, or the rendered model, which covers more ground with fewer holes.
+  - *Volume* fuses the model's depth from every training camera into a 3D mesh with walls and overhangs, in bricks of bounded memory that join without seams, then cleans and simplifies it: small pieces, holes, non-manifold edges and vertices, and a simplification that keeps the joins (#60, #61).
+  - On Charlie (88 photos): a surface mesh in 18 to 27 s (556,000 triangles from the splat centres, 385,000 from the rendered model), a volume mesh of 1.29 million triangles in 13 minutes on an RTX 4090. Every mesh passes its own check: no non-manifold edges, no flipped faces, no triangles of no area.
+- Alignment, training and their results are unchanged from 0.5.20.
+
+## 0.5.20
+
+This version is for Windows. The Mac app stays at 0.5.2 for now.
+
+**Changed**
+- Videos are decoded on the processor again. While other work kept the graphics card busy, a training for example, its video decoder gave frames whose lower part was wrong, and the frames after them too, which also changed which photos were kept. On an idle card it is exact.
+- The processor is as fast: two 4K drone videos took 11.0 s and 13.6 s on the processor against 11.6 s and 14.7 s on an RTX 4090, with the same photos.
+- **Video on the graphics card** in Settings still decodes videos larger than 1080p on the card, which leaves a slow processor free. Leave it off while a model trains or a game runs.
+
+## 0.5.19
+
+This version is for Windows. The Mac app stays at 0.5.2 for now.
+
+**Changed**
+- Training is faster and needs less graphics memory: each splat's backward pass, its regularizers and its optimizer step now run as one step, without the intermediate gradient buffers. That is 80 bytes per splat less (#94). Against 0.5.17, with the same quality and the same number of splats:
+
+  | Dataset | PSNR | Training time | Peak VRAM |
+  |---|---|---|---|
+  | Charlie | +0.019 dB | −6.1% | −199 MB |
+  | Papi | +0.033 dB | −5.4% | −198 MB |
+  | Paestum | +0.012 dB | −8.4% | −205 MB |
+  | Frana | +0.013 dB | −7.6% | −200 MB |
+
+- `--fused-step off` keeps the separate steps of before.
+
+## 0.5.18
+
+This version is for Windows. The Mac app stays at 0.5.2 for now.
+
+**Fixed**
+- The surface model (DSM) no longer has cells far under the ground. Floaters below the surface, or a rendered height taken far behind it, gave some cells heights hundreds of metres too low: on Charlie up to 2.7 km under the ground with *Heights from: The rendered model*, and a few hundred cells with the splat centres too. A cell whose height lies far outside the heights the alignment saw is now left empty, for both height sources, and the job's log says how many there were (#51).
+
+## 0.5.17
+
+This version is for Windows. The Mac app stays at 0.5.2 for now.
+
+**New**
+- Videos from an Insta360 or Antigravity 360° camera carry their GPS: the fixes the camera writes at the end of its .insv are read, so the model is placed and scaled in metres.
+
+**Changed**
+- A video with a GPS track also keeps a photo every 20 m the camera went, however little the picture moved: flying high and fast, the gaps between photos stay short enough to join (#125).
+- When photos end up far from their GPS after the alignment, as a loosely joined piece of a flight can, they are aligned again with each photo held softly to its GPS, and those still far off are left out instead of kept in the wrong place (#125).
+- No change to alignment, training or the held-out scores on photos without GPS: the benchmark against 0.5.16 is within noise on Charlie, Papi, Paestum and Frana.
+
+## 0.5.16
+
+This version is for Windows. The Mac app stays at 0.5.2 for now.
+
+**New**
+- The viewer can show the model's depth: tick **Depth** in the viewport settings. Near and far are coloured on a scale around the point you orbit, and shaded by the surface's slope, so you can see shapes, gaps and floaters that the colours hide (#50).
+- The surface model has a new advanced setting, **Heights from**: *Splat centres*, as before and still the default, or *The rendered model*. Rendered heights come from the model as the orthophoto sees it, the highest of 3 × 3 pixels per cell; where the model hides less than half of the ground (water, glass, gaps) the cell has no height. On Charlie they fill more cells than the centres (48% against 46%; 74% against 55% inside Campogalliano's region) and are as close to Metashape's tie points (median 0.39 m both), at about five times the job time (#51).
+- `scripts/dsm_check.py` checks a surface model against reference points, such as an alignment's 3D points: how many cells have a height, the shift between the two, and the height error that remains (#51).
+
+**Changed**
+- The surface model from splat centres no longer reserves the graphics card in the queue; only rendered heights do, as much as the orthophoto.
+- No change to alignment, training or the held-out scores: the benchmark against 0.5.15 is within noise on Charlie, Papi and Paestum.
+
+## 0.5.15
+
+This version is for Windows. The Mac app stays at 0.5.2 for now.
+
+**New**
+- Each photo's colours are learned more fully: besides its exposure, every photo gets a white balance and colour shift of its own and a tone curve per channel, while the model keeps one set of true colours. Photos taken with different settings or in changing light leave fewer colour patches in the model. On the benchmark Paestum gains 0.8 dB of held-out PSNR (#75).
+- The model can be shown **In this photo's colours** in the viewer: the colours each photo was trained with are kept next to the model as `<model>.appearance.json` (#75).
+- The held-out scores now also come with the colour taken out: `PSNR cc` and `SSIM cc` after the colour fit Mip-NeRF 360 uses, and `PSNR isp` after Aertak's own photo colours fitted on one half of the photo and scored on the other. They show how much of the error is only colour. The usual scores stay as they were, so they still compare with earlier versions (#73).
+- Large surveys trained in tiles share one appearance: the alignment solves every photo's exposure and white balance for the whole survey, and each tile starts from it. After training, the photos two tiles share show whether their colours still differ, and if they do, each tile's colours are matched to the largest tile's before the join, so the orthophoto and the model have no colour step along the tiles' edges (#78).
+
+**Changed**
+- Held-out PSNR on the benchmark, mean of two seeds: Charlie 23.88 dB (+0.05), Paestum 28.11 (+0.81), Papi 19.94 (−0.09, within the spread of its seeds).
+- `--ppisp-colour chroma`, `--ppisp-gauge gain` and `--ppisp-optimizer adagrad` are the new defaults; `white_balance`, `stops` and `adam` remain available (#75).
+
+## 0.5.14
+
+This version is for Windows. The Mac app stays at 0.5.2 for now.
+
+**Fixed**
+- The extra starting points from stereo now come out the same whatever the model's size. Cameras spaced exactly evenly made two neighbours equally good stereo partners, and rounding chose between them, so the same photos could start from a different set of points at another size. Now the first of the two is always taken. On the benchmark scenes the points are the same as before (#114).
+
+## 0.5.13
+
+This version is for Windows. The Mac app stays at 0.5.2 for now.
+
+**New**
+- **About N photos** when adding videos in Studio, next to Let Aertak choose and One every N frames: say how many photos you want from all the videos together, and they are spread along the walk. On the command line `--video-photos N` (#90).
+- Photos from a video now carry what the video knows: make, model and the time of each frame, and from a DJI `.SRT` beside the video, GoPro GPS or a CAMM track, each photo's position at its own frame. The `.SRT` is found by itself, and taken with its video when both are dropped on Studio (#93, #95).
+- HLG and PQ (HDR) videos are turned into ordinary photos, from 10 bits. Log videos (DJI D-Log and D-Log M, Apple Log, GoPro GP-Log, Sony S-Log3, Panasonic V-Log, Fujifilm F-Log, Canon Log 3, Nikon N-Log, Insta360 I-Log) are converted when you choose the curve under **Colour** when adding the video, or `--video-colour` (#96).
+- GoPro `.360` files are read directly, without exporting them with GoPro Player first (#97).
+
+**Changed**
+- An HD video that does not say which colour matrix it uses is now read as BT.709, as such videos are made, instead of BT.601. Photos from some drone videos have slightly different colours than before (#96).
+
+**New, off by default**
+- `--video-spacing view` spaces the photos by how much of the picture is new, not by time. On the walks measured so far it placed as many photos, not more, so it stays an option (#90).
+
+GPS from a video, log curves and `.360` files are checked on files made to the published descriptions; checks on real clips follow.
+
 ## 0.5.12
 
 This version is for Windows. The Mac app stays at 0.5.2 for now.

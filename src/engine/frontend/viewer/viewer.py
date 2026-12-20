@@ -20,6 +20,7 @@ import queue
 import sys
 import threading
 import time
+import weakref
 from collections.abc import Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -47,6 +48,7 @@ from engine.frontend.viewer.camera import (  # noqa: F401 - re-exported for call
     _build_view_matrix,
     _fovy_from_proj,
 )
+from engine.frontend.viewer.photo_colours import Look, PhotoColoursPass
 from engine.frontend.viewer.session import ERROR, MODE_HUB, WARN, Session
 from engine.frontend.viewer.skybox import FILTERS as SKY_FILTERS
 from engine.frontend.viewer.skybox import Skybox
@@ -268,6 +270,12 @@ class _ShaderWatcher:
             self._on_reload()
 
 
+def _depth_view_texture(device: spy.Device, width: int, height: int) -> spy.Texture:
+    return device.create_texture(format=spy.Format.rgba32_float, width=width, height=height,
+                                 usage=spy.TextureUsage.shader_resource | spy.TextureUsage.unordered_access,
+                                 label="depth_view")
+
+
 class _Presenter:
     """Scales the rendered sub-rect into the viewport and fills the background (one compute pass)."""
 
@@ -458,6 +466,27 @@ class Viewer:
         self._floaters = 0
         self._lod_sample = (np.zeros((0, 3), np.float32), 1)
         self._drawn_splats = 0
+        # "In this photo's colours" (#75): the pass of the current pipeline, and the look on screen.
+        self._photo_pass: tuple[weakref.ref, PhotoColoursPass] | None = None
+        self._look_shown: tuple | None = None
+
+    def _photo_look(self, view) -> Look | None:
+        """The ISP to show the scene with: the photo looked through, when the user asked for its colours
+        and the model's record has it (#75). None: the model's canonical colours."""
+        ws = getattr(self, "workspace", None)
+        if ws is None or ws.overlay is None or not ws.photo_colours.on:
+            return None
+        result = getattr(view, "result", None)
+        look = ws.overlay_look(getattr(result, "run_dir", ""), bool(getattr(view, "training_live", False)))
+        return look if look is not None and look.params is not None else None
+
+    def _photo_colours_pass(self) -> PhotoColoursPass:
+        """The pass for the current pipeline (it is rebuilt when the model's settings change)."""
+        held = self._photo_pass
+        if held is None or held[0]() is not self._pipeline:
+            held = self._photo_pass = (weakref.ref(self._pipeline),
+                                       PhotoColoursPass(self._pipeline.commands, self._pipeline.kernels))
+        return held[1]
 
     def _build_view_pipeline(self, max_splats: int, sh_degree: int,
                              mip_enabled: bool, mip_kernel_size: float,
@@ -946,13 +975,41 @@ class Viewer:
         self.workspace.compare_split = -1.0
         self.invalidate_scene()
 
+    def _depth_view(self, enc, width: int, height: int, camera) -> spy.Texture:
+        """Studio's depth view of the frame just rendered with depth (#50), into its own texture."""
+        raster = self._pipeline.rasterizer
+        tex = getattr(self, "_depth_tex", None)
+        if tex is None or tex.width < raster.alloc_width or tex.height < raster.alloc_height:
+            tex = self._depth_tex = _depth_view_texture(self.device, raster.alloc_width, raster.alloc_height)
+            self._depth_kernel = KernelLibrary(self.device, self._slang_session).kernel(
+                "viewer/depth_view.slang", "depthView")
+        focal = 0.5 * height * float(camera.proj_matrix[1, 1])
+        self._depth_kernel.dispatch(thread_count=[width, height, 1], command_encoder=enc,
+                                    depth_image=raster.depth_image, view_image=tex,
+                                    frame_dim=spy.uint2(width, height),
+                                    centre_depth=float(self._rig.cam.pivot_dist), focal_px=focal)
+        return tex
+
     def render_image(self, camera, width: int, height: int, *,
                      alpha: bool = False) -> np.ndarray | None:
         """Render ``camera`` offscreen at width x height: an (h, w, 3) float RGB image over
         black, or (h, w, 4) premultiplied RGBA with ``alpha`` (None without a model).
         Holds the render lock; the window redraws after."""
+        out = self._render_offscreen(camera, width, height, alpha, None)
+        return None if out is None else out[0]
+
+    def render_depth(self, camera, width: int, height: int, depth_origin: float = 0.0,
+                     ) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
+        """As :meth:`render_image` with alpha, and the view depth of each pixel (#50): (rgba, expected,
+        median), the depths (h, w) float64 in scene units, NaN where nothing was drawn (expected) or
+        nothing hid half the light (median). ``depth_origin`` is subtracted in the shader and added back,
+        so a camera far above the model keeps its precision."""
+        return self._render_offscreen(camera, width, height, True, float(depth_origin))
+
+    def _render_offscreen(self, camera, width: int, height: int, alpha: bool, depth_origin: float | None):
         if not self._has_data:
             return None
+        depth = None
         with self._render_lock:
             if width > self.width or height > self.height:
                 self._grow_frame(max(width, self.width), max(height, self.height))
@@ -966,17 +1023,23 @@ class Viewer:
                     shown = self._shown_count()
                     if shown < self._splat_count:
                         counter.copy_from_numpy(np.array([shown], dtype=np.uint32))
+                    raster = self._pipeline.rasterizer
+                    raster.depth, raster.depth_origin = depth_origin is not None, depth_origin or 0.0
                     try:
                         self._pipeline.rasterize(camera)
                         self.runtime.wait_for_idle()
                     finally:
+                        raster.depth = False
                         if shown < self._splat_count:
                             counter.copy_from_numpy(np.array([self._splat_count], dtype=np.uint32))
                     img = self._pipeline.read_output_image()[:height, :width, :4 if alpha else 3].copy()
+                    if depth_origin is not None:
+                        depth = self._pipeline.read_depth_image()
                 if not self._check_sort_overflow():
                     break
         self.invalidate_scene()
-        return np.clip(img, 0.0, 1.0)
+        img = np.clip(img, 0.0, 1.0)
+        return (img,) if depth is None else (img, *depth)
 
     def preview_points(self, initial_points: dict) -> int:
         means = np.asarray(initial_points["means"], dtype=np.float32)
@@ -1846,6 +1909,9 @@ class Viewer:
                 rendered = False
                 if gpu_clock["pool"] is not None:
                     gpu_clock["pool"].reset()
+                look = self._photo_look(view)
+                if (None if look is None else look.key) != self._look_shown:
+                    self._scene_dirty.set()
                 if self._has_data and self._scene_due(now):
                     (rw, rh), scale = self._render_size(viewport, moving)
                     if rw > self.width or rh > self.height:
@@ -1870,11 +1936,23 @@ class Viewer:
                     counter = self._pipeline.buffers.primitive.active_count.storage
                     if lod is not None:
                         enc.upload_buffer_data(counter, 0, np.array([lod], dtype=np.uint32))
-                    with self._pipeline.commands.attached(batch):
-                        self._pipeline.rasterize(camera)
+                    raster = self._pipeline.rasterizer
+                    raster.depth, raster.depth_origin = bool(self.view_settings.show_depth), 0.0
+                    try:
+                        with self._pipeline.commands.attached(batch):
+                            self._pipeline.rasterize(camera)
+                            if look is not None:
+                                self._photo_colours_pass().record(
+                                    self._pipeline.buffers.raster.output_image, (rw, rh), look)
+                    finally:
+                        raster.depth = False
+                    self._look_shown = None if look is None else look.key
                     # The indirect-dispatch readback fallback can finish and replace the
                     # batch encoder inside rasterize: re-read it before any later use.
                     enc = batch.encoder
+                    self._depth_shown = None
+                    if self.view_settings.show_depth and raster.depth_image is not None:
+                        self._depth_shown = self._depth_view(enc, rw, rh, camera)
                     if lod is not None:
                         enc.upload_buffer_data(counter, 0, np.array([self._splat_count],
                                                                     dtype=np.uint32))
@@ -1900,8 +1978,9 @@ class Viewer:
                 sky = skybox.texture(enc, studio.sky_source(self.view_settings))
                 comparing = self._compare is not None and self.workspace.compare_split >= 0.0
                 buffers = self._pipeline.buffers     # None after an allocation that failed
+                shown = getattr(self, "_depth_shown", None) if self.view_settings.show_depth else None
                 present = presenter.record(
-                    enc, source=blank if buffers is None else buffers.raster.output_image,
+                    enc, source=blank if buffers is None else shown or buffers.raster.output_image,
                     src_size=(1, 1) if buffers is None else self._scene_size,
                     viewport=viewport, has_scene=self._has_data,
                     background=self.view_settings.background,
