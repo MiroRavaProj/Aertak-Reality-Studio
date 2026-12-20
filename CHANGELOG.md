@@ -2,6 +2,15 @@
 
 Each release's section here is the top of its release page on GitHub.
 
+## 0.5.27
+
+This version is for Windows. The Mac app stays at 0.5.2 for now.
+
+On the benchmark against 0.5.25 the results are the same to the last digit: the same photos aligned, the same matches, the same scores. Alignment and training are within 1.1 %.
+
+**Better**
+- **The alignment matches photos the same way every time.** Before matching, the aligner times its two ways of finding each feature's nearest neighbour on the graphics card: DP4A (the card's instruction that multiplies four bytes at once) and the bytes multiplied one by one. On an RTX 4090 the two came out close in that quick test, and about one alignment in ten took the slower way. The test now times enough work to tell them apart, and DP4A is left only for a way that takes under half its time, as on drivers that emulate DP4A (about ten times slower). The slower way matches in 2.6–2.8 s instead of 1.5 s on Charlie, 0.9 s instead of 0.6 s on Papi and 3.4 s instead of 2.0 s on Paestum, with the same matches, so alignment times are now steadier. The alignment log gives the test's times beside the way it picked (#135).
+
 ## 0.5.26
 
 This version is for Windows. The Mac app stays at 0.5.2 for now.

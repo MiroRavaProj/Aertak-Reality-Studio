@@ -23,7 +23,7 @@ def test_gps_of_exactly_zero_is_none(tmp_path, lat, located):
 def _engine(tmp_path, monkeypatch, models, log):
     """An engine that has read 12 photos with GPS, whose alignment is ``models``."""
     class Found:
-        matcher = type("M", (), {"route": "cpu"})
+        matcher = type("M", (), {"route": "cpu", "probe": None})
 
         def __init__(self, *_a, **_k): ...
         def extract(self, *_a): ...
