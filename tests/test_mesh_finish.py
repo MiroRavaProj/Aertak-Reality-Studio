@@ -162,3 +162,24 @@ def test_a_hole_patch_never_adds_an_edge_the_mesh_already_has() -> None:
     out, filled = fill_holes(Mesh(vertices, faces), 32, 1.0)
     assert check(out, allow_nonmanifold_vertices=True).nonmanifold_edges == 0
     assert filled == 0 and out.face_count == len(faces)
+
+
+def _side_edges(mesh) -> set:
+    e = np.sort(np.stack([mesh.faces, np.roll(mesh.faces, -1, axis=1)], axis=2).reshape(-1, 2), axis=1)
+    e = e[mesh.locked[e].all(axis=1)]
+    return {tuple(map(tuple, mesh.vertices[p])) for p in e}
+
+
+def test_decimation_joins_no_two_locked_vertices_by_a_new_edge() -> None:
+    # A fan whose rim alternates locked (on a brick's side) and free vertices. Collapsing the middle onto a
+    # locked rim vertex would join it to the other locked ones by edges the neighbouring brick may use too.
+    k = 12
+    ring = np.array([(np.cos(2 * np.pi * i / k), np.sin(2 * np.pi * i / k), 0.0) for i in range(k)])
+    v = np.r_[[[0.0, 0.0, 0.0]], ring]
+    f = np.array([(0, 1 + i, 1 + (i + 1) % k) for i in range(k)], np.int64)
+    mesh = Mesh(v, f)
+    mesh.locked = np.r_[False, np.arange(k) % 2 == 0]
+    out = decimate(mesh, 1.0)
+    assert out.face_count < mesh.face_count
+    assert _side_edges(out) <= _side_edges(mesh)
+    assert check(out).ok()

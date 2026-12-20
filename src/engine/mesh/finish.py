@@ -442,6 +442,17 @@ def _apply(v: np.ndarray, f: np.ndarray, survivor: np.ndarray, gone: np.ndarray,
     # same face, so a collapse may not make a new one.
     walled = locked[nf].all(axis=1) & ~locked[f[touched]].all(axis=1)
     bad[who[touched][walled]] = True
+    # Nor may it join two locked vertices by an edge they did not have: the neighbour brick may use that edge
+    # for faces of its own, and after the join it would have three or four.
+    ends = np.stack([nf, np.roll(nf, -1, axis=1)], axis=2).reshape(-1, 2)          # the new faces' edges
+    side = locked[ends].all(axis=1)
+    if side.any():
+        of = f[touched]
+        old = np.stack([of, np.roll(of, -1, axis=1)], axis=2).reshape(-1, 2)
+        old = old[locked[old].all(axis=1)]
+        new_key = ends[side].min(axis=1) * n + ends[side].max(axis=1)
+        fresh = ~np.isin(new_key, old.min(axis=1) * n + old.max(axis=1))
+        bad[np.repeat(who[touched], 3)[side][fresh]] = True
     kept = new_f[keep]
     # Every check below is about the faces around a survivor: all of them hold it, and a face that does not
     # cannot break them. So they look at those faces only, not at the whole mesh.
