@@ -7,10 +7,10 @@ the original so that none of its sharpness is lost.
 
 Each training picture is made once from the photo's original file (#53): the lens is removed at
 the original's resolution with cubic sampling, then one area filter takes it to the training size,
-and it is stored once in the photo's format: a JPEG at quality 95 with full colour resolution (4:4:4),
-a lossless photo lossless. A camera without lens distortion is only area-filtered. With a GPU both
-steps run there (:mod:`engine.sfm.pictures`, OpenCV's weights and order) while threads read and write
-the files, and only the small picture comes back; without one, OpenCV does them in threads."""
+and it is stored once as JPEG quality 95 with full colour resolution (4:4:4). A camera without lens
+distortion is only area-filtered. The warp is one remap table per camera, applied by OpenCV in
+threads: the photos' JPEG decoding and encoding is CPU work either way, and a GPU warp would add a
+full readback per photo."""
 from __future__ import annotations
 
 import shutil
@@ -24,8 +24,7 @@ import numpy as np
 
 from engine.sfm import cube
 from engine.sfm import reference as ref
-from engine.sfm.cutting import Cut, _device, cut_all
-from engine.sfm.pictures import GpuPictures, make_on_gpu
+from engine.sfm.cutting import Cut, cut_all
 from engine.survey import colmap_io as io
 
 MODEL_NAMES = {0: "SIMPLE_PINHOLE", 1: "PINHOLE", 2: "SIMPLE_RADIAL", 3: "RADIAL", 4: "OPENCV",
@@ -191,28 +190,6 @@ def _into_faces(model: io.Model, cameras: set[int]) -> io.Model:
                     points=model.points, colours=model.colours, cameras_bin=model.cameras_bin)
 
 
-def _picture_maker(gpu, plans: dict, say: Callable[[str], None]):
-    """(the GPU's picture maker, a device of its own to close after) when there is a GPU and every
-    picture is a reduction, else (None, None): the CPU makes them."""
-    def reduced(full, size, photo) -> bool:
-        source = (full.width, full.height) if full is not None else photo
-        return size[0] <= source[0] and size[1] <= source[1]
-
-    if gpu is None or not all(reduced(full, size, photo) for _, _, full, size, _, photo in plans.values()):
-        return None, None
-    try:
-        where, own = _device(gpu)
-        try:
-            return GpuPictures(where), where if own else None
-        except BaseException:
-            if own:
-                where.close()
-            raise
-    except RuntimeError as error:
-        say(f"the graphics card could not make the training pictures ({error}): using the processor")
-        return None, None
-
-
 def undistort_model(model_dir: Path, images: Path, out: Path, max_size: int,
                     progress: Callable[[int, int], None] = lambda done, total: None,
                     stopped: Callable[[], bool] = lambda: False,
@@ -261,7 +238,7 @@ def undistort_model(model_dir: Path, images: Path, out: Path, max_size: int,
             else:
                 f, c, k = (a[0] for a in ref.full_params(name, np.asarray(params, float)[None]))
                 kept_model, kept = FULL_OPENCV, scaled_params("FULL_OPENCV", (*f, *c, *k), sx, sy)
-            plans[cid] = (name, params, None, (target.width, target.height), files, (w, h))
+            plans[cid] = (name, params, None, (target.width, target.height), files)
             cameras.append((cid, kept_model, target.width, target.height, kept))
             continue
         # The full view at the photo's resolution; the training camera is it reduced to the training
@@ -269,47 +246,31 @@ def undistort_model(model_dir: Path, images: Path, out: Path, max_size: int,
         full = (undistorted_camera(name, params, w, h) if lens
                 else Pinhole(w, h, *_focal_centre(name, params)))
         target = capped(full, max_size)
-        plans[cid] = (name, params, full if lens else None, (target.width, target.height), files, (w, h))
+        plans[cid] = (name, params, full if lens else None, (target.width, target.height), files)
         cameras.append((cid, PINHOLE, target.width, target.height, (target.fx, target.fy, target.cx, target.cy)))
     (out / "images").mkdir(parents=True, exist_ok=True)
 
     total = len(model.names)
     done = 0
+    for cid, (name, params, full, size, files) in plans.items():
+        table = None if full is None else fast_table(remap_table(name, params, full))
 
-    def counted() -> None:
-        nonlocal done
-        done += 1
-        progress(done, total)
+        def make(item: tuple[str, Path], table=table, size=size) -> None:
+            photo_name, path = item
+            if stopped():
+                raise RuntimeError("stopped")
+            picture = training_picture(read_photo(path), table, size)
+            target = out / "images" / photo_name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            write_training_picture(target, picture)
 
-    maker, device = _picture_maker(gpu, plans, say)
-    try:
-        for cid, (name, params, full, size, files, photo) in plans.items():
-            table = None if full is None else fast_table(remap_table(name, params, full))
-
-            def store(photo_name: str, picture: np.ndarray) -> None:
-                target = out / "images" / photo_name
-                target.parent.mkdir(parents=True, exist_ok=True)
-                write_training_picture(target, picture)
-
-            if maker is not None:
-                make_on_gpu(maker, photo, table, size, files, read_photo, store, counted, stopped, THREADS)
-                continue
-
-            def make(item: tuple[str, Path], table=table, size=size, store=store) -> None:
-                photo_name, path = item
-                if stopped():
-                    raise RuntimeError("stopped")
-                store(photo_name, training_picture(read_photo(path), table, size))
-
-            pixels = (full.width * full.height) if full is not None else max(1, size[0] * size[1])
-            threads = max(1, min(THREADS, THREAD_PIXELS // max(1, pixels)))
-            with ThreadPoolExecutor(threads) as pool:
-                for _ in pool.map(make, files.items()):
-                    counted()
-            del table
-    finally:
-        if device is not None:
-            device.close()
+        pixels = (full.width * full.height) if full is not None else max(1, size[0] * size[1])
+        threads = max(1, min(THREADS, THREAD_PIXELS // max(1, pixels)))
+        with ThreadPoolExecutor(threads) as pool:
+            for _ in pool.map(make, files.items()):
+                done += 1
+                progress(done, total)
+        del table
     ordinary = done
     jobs = [Cut(originals[name], faces[cid], faces[cid] / 2,
                 tuple(out / "images" / cube.face_name(name, k) for k in range(len(cube.FACES))))
