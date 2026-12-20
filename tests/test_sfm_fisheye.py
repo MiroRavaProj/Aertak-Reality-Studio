@@ -348,3 +348,21 @@ def test_fisheye_photos_rendered_from_panoramas_align(gpu_device, tmp_path, monk
     assert rotation < 0.3 and share < 0.01 and abs(focal) < 0.04, (rotation, position, share, focal, lines[-40:])
     record = json.loads((sparse / "fisheye.json").read_text(encoding="utf-8"))
     assert abs(record["cameras"]["1"]["theta_max"] - truth["theta_max"]) < math.radians(2)
+
+
+def test_the_lens_hint_reads_a_png_without_decoding_it(tmp_path, monkeypatch) -> None:
+    """The hint reads the EXIF that comes before a PNG's pixels and never decodes the picture: on 4K video
+    frames that cost 2.6 s of every alignment. A PNG whose EXIF names a fisheye still says so."""
+    from PIL import Image, ImageFile
+    plain, named = tmp_path / "plain.png", tmp_path / "named.png"
+    Image.new("RGB", (64, 48)).save(plain)
+    exif = Image.Exif()
+    exif[0x010F] = "Maker"
+    exif.get_ifd(0x8769)[0xA434] = "Fisheye 8mm"
+    Image.new("RGB", (64, 48)).save(named, exif=exif.tobytes())   # Pillow writes it after the pixels
+
+    def decoded(self):
+        raise AssertionError("the picture was decoded")
+    monkeypatch.setattr(ImageFile.ImageFile, "load", decoded)
+    assert not fe.says_fisheye(plain)
+    assert fe.says_fisheye(named)

@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import math
 import threading
+from pathlib import Path
 from dataclasses import dataclass
 
 import cv2
@@ -254,14 +255,38 @@ def scaled(params: np.ndarray, circle: Circle | None, factor: float):
 LENS_WORDS = ("fisheye", "fish-eye", "fish eye")
 
 
+def _png_exif(path) -> bytes | None:
+    """A PNG's eXIf chunk, found by its chunks' lengths: the pixels are skipped, not decoded."""
+    import struct
+    with open(path, "rb") as f:
+        if f.read(8) != b"\x89PNG\r\n\x1a\n":
+            return None
+        while len(head := f.read(8)) == 8:
+            size, kind = struct.unpack(">I4s", head)
+            if kind == b"eXIf":
+                return f.read(size)
+            if kind == b"IEND":
+                return None
+            f.seek(size + 4, 1)
+    return None
+
+
 def says_fisheye(path) -> bool:
     """Whether a photo's EXIF names a fisheye lens (LensModel, LensMake or the maker's own lens name)."""
     from PIL import Image
     try:
-        with Image.open(path) as im:
-            exif = im.getexif()
-            sub = exif.get_ifd(0x8769)
-    except (OSError, ValueError, TypeError):
+        if Path(path).suffix.lower() == ".png":
+            # PIL decodes a PNG's whole picture to reach EXIF written after it: 2.6 s on 116 4K frames.
+            data = _png_exif(path)
+            if data is None:
+                return False
+            exif = Image.Exif()
+            exif.load(data)
+        else:
+            with Image.open(path) as im:
+                exif = im.getexif()
+        sub = exif.get_ifd(0x8769)
+    except (OSError, ValueError, TypeError, SyntaxError):
         return False
     words = " ".join(str(v) for v in (sub.get(0xA434), sub.get(0xA433), exif.get(0xA434)) if v).lower()
     return any(w in words for w in LENS_WORDS)
