@@ -2,6 +2,20 @@
 
 Each release's section here is the top of its release page on GitHub.
 
+## 0.5.31
+
+This version is for Windows. The Mac app stays at 0.5.2 for now.
+
+On the benchmark against 0.5.28, ordinary photos train as before: Charlie and Paestum are identical, and Papi is 0.03 dB lower, within the limits. On Big Sur, 100 real 360° panoramas, training is 0.17 dB better for 2.9 % more time, alignment is 8.6 % faster, and graphics memory is the same.
+
+**Better**, for 360° panoramas (#57):
+- **Two cubes of faces.** Training also uses a second cube of six faces, turned so that its corners fall on the middles of the first cube's faces. Every direction is then close to the middle of a face, so a 360° model looks as sharp when you turn around in it as straight ahead. On Big Sur, scored on the turned cube, the model is 1.9 dB better than with one cube. It costs about 8 % more training time on scenes with panoramas, and the same graphics memory. **360° face sets** (training, advanced) or `--face-sets 1` trains one cube, as before. When the pictures of the second cube would take more than half the free memory, training uses one cube and says so.
+- **Panoramas that don't cover the whole sphere are aligned and trained.** Their place on the sphere comes from their GPano tags, or from the black rows at their top and bottom. What they don't show is left out of the matching and of training. One showing less than a quarter of the sphere's height is still left out, with a line in the log.
+- **Videos from Insta360 and Antigravity 360° cameras bring their GPS.** These cameras write it at the end of the `.insv` file, after the video. The frames taken from such a video are now placed by it.
+
+**Faster**
+- **No face pictures on disk.** An alignment no longer writes six JPEGs per panorama: training cuts the faces from the panorama itself when it reads it. **Write 360° faces as pictures** (alignment, advanced, off by default) still writes them, for other programs. Projects with face pictures open as before.
+
 ## 0.5.30
 
 This version is for Windows. The Mac app stays at 0.5.2 for now.

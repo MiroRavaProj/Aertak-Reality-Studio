@@ -136,8 +136,12 @@ A stitched 360° photo (equirectangular, twice as wide as high) is one photo wit
 survey mixes panoramas with ordinary photos.
 
 - A photo is a panorama when its file says so (GPano). Without that: when it is exactly twice as wide as
-  high, records no focal length, and its left and right edges continue each other. Panoramas that do not
-  cover the whole sphere are left out, with a line in the log.
+  high, records no focal length, and its left and right edges continue each other.
+- A panorama that shows only a part of the sphere is used too (#57): where its GPano block says it lies, or
+  between black rows at its top and bottom. It is put in its place on the whole sphere, black around it;
+  features there are left out, faces that show less than 5% of it are not trained, and training ignores the
+  pixels of the others that fall there. One that shows less than a quarter of the sphere's height, or
+  whose block does not say which part, is left out, with a line in the log.
 - Photos from 360° videos carry that mark. Files with two lenses are stitched first (`src/engine/survey/insta360.py`).
 - Features are found on the six faces of a cube, each with a margin of a sixteenth so that none is lost at
   an edge; each face is an ideal 90° pinhole camera. A feature belongs to the face its direction falls on.
@@ -146,9 +150,22 @@ survey mixes panoramas with ordinary photos.
   first pose of each pair also comes from directions, for all pairs at once on the GPU.
 - In the adjustment a face is a fixed turn of its panorama: six faces share one pose, and there is no lens
   to refine. A point may be seen on two faces of one panorama.
-- Training gets the faces as six photos at one place, cut from the original. A panorama is held out of
-  training whole, and counts as two photos when a survey is split into tiles.
-- The faces are cut on the GPU, on Windows always over Direct3D 12 (reading back over Vulkan is many times
+- Training gets the faces as six photos at one place, cut from the original when training reads them
+  (`src/engine/data/panoramas.py`): one area filter and one cubic resample, no JPEG in between. The scene
+  lists each panorama's file and face size in `images/panoramas.json` instead of writing the faces;
+  **Write 360° faces as pictures** writes them too, for other programs. Projects from before keep their files.
+- Training also uses a second cube, turned 45° about the vertical and 35.26° about the horizontal, so that its
+  corners fall on the middles of the first cube's faces: every direction is within 47° of a face's middle in
+  one of the two, against 55° in one cube (**360° face sets**, 2 by default; `--face-sets`). Held-out scores use
+  the first cube only, as before; `--eval-face-set 1` scores them on the turned one, whose directions no face of a
+  trained panorama starts from.
+- Memory: training keeps every picture decoded, files or not, so the turned cube doubles a panorama's share
+  (Big Sur at full size: 10.7 GB of pictures with one cube, 21.5 GB with two). When the pictures with the turned
+  cube would take more than half the RAM free, training leaves it out and says so. A cut needs about 1 GB beyond its
+  faces for a 7680 × 3840 panorama; two are cut at a time (OpenCV already uses every core for one), one when the
+  RAM free is short.
+- A panorama is held out of training whole, and counts as two photos when a survey is split into tiles.
+- The feature sheet is cut on the GPU, on Windows always over Direct3D 12 (reading back over Vulkan is many times
   slower there). Where the GPU cannot do a step, all processor cores do it, in processes.
 
 RTX 4090, alignment from the matches alone, all panoramas placed:

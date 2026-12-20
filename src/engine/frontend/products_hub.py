@@ -146,10 +146,15 @@ class ProductsController:
             return
 
         def load_photo(name: str, w: int, h: int):
-            path = ws.photo_path(name)
-            if path is None:
-                return None
             from PIL import Image
+            path = ws.photo_path(name)
+            if path is None or path.name != Path(name).name:
+                from engine.data.panoramas import face  # A panorama's face is cut from its own file (#57).
+                picture = face(Path(ws.image_dir), name)
+                if picture is None:
+                    return None
+                im = Image.fromarray(np.ascontiguousarray(picture[..., ::-1])).resize((w, h), Image.BILINEAR)
+                return np.asarray(im, dtype=np.float32) / 255.0
             with Image.open(path) as im:
                 im = im.convert("RGB").resize((w, h), Image.BILINEAR)
                 return np.asarray(im, dtype=np.float32) / 255.0
