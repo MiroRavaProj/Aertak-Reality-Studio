@@ -57,7 +57,8 @@ M_IDX = [0, 1, 2, 6, 7, 8, 12, 13, 14, 15, 20, 22, 23, 24]
 BETA1 = 0.9
 
 
-def _first_moments(p, sh_degree: int, opacity_reg: float = 0.0) -> tuple[np.ndarray, np.ndarray | None]:
+def _first_moments(p, sh_degree: int, opacity_reg: float = 0.0,
+                   track_peak: bool = False) -> tuple[np.ndarray, np.ndarray | None]:
     """One step with every learning rate 0: Adam's first moment is (1 - beta1) times the gradient it was
     given, per pixel, and nothing moves."""
     from engine.config.config import AdamLRs
@@ -65,7 +66,7 @@ def _first_moments(p, sh_degree: int, opacity_reg: float = 0.0) -> tuple[np.ndar
 
     cam = simple_camera(40, 32, eye=(-0.3, -0.2, 0.0), target=(0.0, 0.0, 4.0), fovy_degrees=55.0)
     p.train_step(cam, lrs=AdamLRs(mean=0.0, scale=0.0, rot=0.0, opacity=0.0, color=0.0, sh_rest=0.0),
-                 active_sh_degree=sh_degree, opacity_reg=opacity_reg)
+                 active_sh_degree=sh_degree, opacity_reg=opacity_reg, track_peak=track_peak)
     p.device.wait_for_idle()
     n = p.primitives.count()
     state = np.frombuffer(p.buffers.adam.state.storage.to_numpy().tobytes(), np.float32)
@@ -122,7 +123,7 @@ def test_the_fused_step_matches_the_split_chain_under_the_default_opacity_method
 
     def run(fused: bool):
         p = _pipeline(gpu_device, fused, 2, dead_splats=DeadSplatConfig(weight=0.02))
-        m, rest = _first_moments(p, 2, opacity_reg=0.01)
+        m, rest = _first_moments(p, 2, opacity_reg=0.01, track_peak=True)
         n = p.primitives.count()
         peak = p.buffers.densification.peak_weight.storage.to_numpy().view(np.uint32)[:n].copy()
         return p, m, rest, peak

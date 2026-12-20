@@ -39,12 +39,14 @@ class TestPipeline(TrainingPipeline):
     def train_step(self, camera: Camera, lrs: AdamLRs | None = None,
                    active_sh_degree: int | None = None, hardness_value: float = 1.0,
                    structure_tensor=None, structure_kwargs: dict | None = None,
-                   stbn: StbnVariables | None = None, opacity_reg: float = 0.0) -> None:
+                   stbn: StbnVariables | None = None, opacity_reg: float = 0.0,
+                   track_peak: bool = False) -> None:
         degree = self.active_sh_degree if active_sh_degree is None else int(active_sh_degree)
         super().train_step(camera, lrs=lrs if lrs is not None else AdamLRs(),
             contextual=IterationContextualVariables(
                 hardness_value=hardness_value, sh_degree=degree,
-                densification_variables=DensificationProperties(structure_tensor, structure_kwargs),
+                densification_variables=DensificationProperties(structure_tensor, structure_kwargs,
+                                                                track_peak=track_peak, track_rendered=track_peak),
                 contextual_stbn=stbn, opacity_reg=opacity_reg))
 
     def set_primitive_from_numpy(self, **snapshot) -> None:
