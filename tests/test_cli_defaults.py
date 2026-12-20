@@ -82,7 +82,7 @@ EXPECTED_DEFAULTS = {
     "mean_noise_until": 0,
     "mean_noise_opacity": 0.005,
     "mean_noise_gate": "opacity",
-    "fused_step": "off",
+    "fused_step": "on",
     "scale_reg": 0.0,
     "anisotropy_reg": 0.0,
     "max_anisotropy": 10.0,
