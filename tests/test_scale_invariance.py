@@ -77,8 +77,10 @@ def _train(device, scene, seed: int, monkeypatch,
 SEEDS = tuple(range(5, 13))   # Eight: with fewer, the seeds' noise alone could fail the checks (#114).
 # The opacity method the scale test trains with. The position check needs a quiet median, and only resets give
 # one: under the default regularizer and dead-splat test (#110) which faint splats die varies from seed to seed,
-# and one run's median moves by about 3 % of the extent between seeds, ten times as much (#110).
-RESETS = ("--opacity-control", "reset")
+# and one run's median moves by about 3 % of the extent between seeds, ten times as much (#110). It keeps the
+# densification its limits were measured with: threshold growth, the 3DGS split and no pruning of unseen splats.
+RESETS = ("--opacity-control", "reset", "--densify-growth", "threshold", "--split-rule", "3dgs",
+          "--dead-after-epochs", "0")
 _trained: dict[tuple[float, tuple[str, ...]], tuple[float, float, np.ndarray, float, float]] = {}
 
 
@@ -116,7 +118,7 @@ def test_a_scaled_scene_trains_the_same(gpu_device, scale, tmp_path, monkeypatch
 
 @pytest.mark.parametrize("scale", [2.0, 0.01, 1000.0])
 def test_the_default_opacity_method_trains_the_same_at_any_size(gpu_device, scale, tmp_path, monkeypatch) -> None:
-    """The opacity regularizer and the dead-splat test, the default since 0.5.16 (#110), at any size.
+    """The default training, with the opacity regularizer, the dead-splat test and recycling (#110, #69), at any size.
 
     PSNR and count keep test_a_scaled_scene_trains_the_same's limits: over eight seeds they agreed to 0.12 dB and
     0.7 %. Its position check is left out here: with dead splats removed one run's median moves by 3 % of the
@@ -127,9 +129,10 @@ def test_the_default_opacity_method_trains_the_same_at_any_size(gpu_device, scal
     psnr_1, count_1, _, extent_1, initial_1 = _trained_at(gpu_device, 1.0, tmp_path, monkeypatch, opacity=())
     psnr_s, count_s, _, extent_s, _ = _trained_at(gpu_device, scale, tmp_path, monkeypatch, opacity=())
     assert extent_s == pytest.approx(scale * extent_1, rel=1e-5)
-    # The dead-splat test removes what resets kept, so the count grows less: 1.53 to 1.67 times the initial
-    # splats in every run measured, and 1.0 if densification did nothing.
-    assert count_1 > 1.3 * initial_1, f"densification should have added splats: {initial_1:.0f} -> {count_1:.0f}"
+    # Recycling turns the dead splats into the splits, so on this small scene, where many of the random seed
+    # points die, the count grows only by what is over the threshold beyond them: 1.07 times the initial splats.
+    # Without densification it would shrink, as the dead splats are pruned.
+    assert count_1 > initial_1, f"densification should have added splats: {initial_1:.0f} -> {count_1:.0f}"
     assert psnr_s == pytest.approx(psnr_1, abs=0.25), f"PSNR {psnr_1:.3f} at x1, {psnr_s:.3f} at x{scale}"
     assert count_s == pytest.approx(count_1, rel=0.01), f"{count_1:.0f} splats at x1, {count_s:.0f} at x{scale}"
 
