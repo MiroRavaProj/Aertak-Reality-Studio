@@ -478,7 +478,7 @@ def allocate(
     """Allocate everything forward, backward, Adam and densification use.
 
     ``geometry_gradients``: the ten 3D gradient buffers at full size (80 B per splat with int64 accumulators),
-    for the split chain (``--fused-step off``, the default, or the per-pixel backward); one element each for the
+    for the split chain (``--fused-step off`` or the per-pixel backward); one element each for the
     fused step.
 
     ``view_size``: keep each splat's nearest camera distance for the view-relative size limit (8 B per splat).

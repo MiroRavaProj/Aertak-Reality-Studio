@@ -30,7 +30,8 @@ def _scene():
     return np.c_[x, y, z], np.c_[ex, ey, np.full(len(ex), 30.0)], np.array(rotations)
 
 
-def _job(tmp_path, frame, points, centres, **settings) -> Job:
+def _job(tmp_path, frame, points, centres, floaters=None, **settings) -> Job:
+    """``floaters``: splats in the model only, not points the alignment saw."""
     align, model = tmp_path / "align", tmp_path / "model"
     (align / "_survey").mkdir(parents=True)
     model.mkdir()
@@ -41,6 +42,8 @@ def _job(tmp_path, frame, points, centres, **settings) -> Job:
     n = len(centres)
     np.savez(align / "_survey" / "cameras.npz", looks=centres[:, :2], dirs=np.tile([0, 0, -1.0], (n, 1)),
              site_of=np.zeros(n, int), eyes=centres)
+    if floaters is not None:
+        points = np.r_[points, floaters]
     m = len(points)
     write_snapshot_ply({"means": points, "rot_quats": np.tile([1.0, 0.0, 0.0, 0.0], (m, 1)),
                         "log_scales": np.full((m, 3), -2.0), "opacities": np.full(m, 0.9),
@@ -69,9 +72,9 @@ def painted(monkeypatch):
     monkeypatch.setattr(O, "_renderer", lambda data, depth=False: lambda cam, w, h: np.full((h, w, 4), (0.5, 0.5, 0.5, 1.0)))
 
 
-def _flat_at(height: float, hole=None):
+def _flat_at(height: float, hole=None, deep=None):
     """Stands in for the GPU's depth: a flat top at ``height`` (plan z) seen from each top-down camera,
-    with no surface where ``hole(x, y)`` holds."""
+    with no surface where ``hole(x, y)`` holds and one 200 under the ground where ``deep(x, y)`` holds."""
     def renderer(data, depth=False):
         assert depth
 
@@ -80,7 +83,7 @@ def _flat_at(height: float, hole=None):
             rotation, shift = view[:3, :3], view[:3, 3]
             eye = -rotation.T @ shift
             out = np.full((h, w), eye[2] - height)
-            if hole is not None:
+            if hole is not None or deep is not None:
                 # pixel centres in plan coordinates: the camera looks down, north up the image
                 tan_y = 1.0 / float(np.asarray(cam.proj_matrix)[1, 1])
                 half_h = (eye[2] - height) * tan_y
@@ -88,7 +91,10 @@ def _flat_at(height: float, hole=None):
                 x = eye[0] + (np.arange(w) + 0.5 - w / 2) * cell
                 y = eye[1] - (np.arange(h) + 0.5 - h / 2) * cell
                 gx, gy = np.meshgrid(x, y)
-                out[hole(gx, gy)] = np.nan
+                if hole is not None:
+                    out[hole(gx, gy)] = np.nan
+                if deep is not None:
+                    out[deep(gx, gy)] = eye[2] - height + 200.0
             return out
         return median
     return renderer
@@ -199,6 +205,34 @@ def test_the_surface_model_can_be_rendered(tmp_path, monkeypatch, capsys):
     assert holes[(x > 6.3) & (x < 7.7)].all() and not holes[(x < 5.7) | (x > 8.3)].any()
     out = capsys.readouterr().out
     assert '"dsm_source": "rendered"' in out and "cells of 50.0 cm, rendered" in out
+
+
+def test_rendered_heights_far_under_the_ground_are_left_empty(tmp_path, monkeypatch, capsys):
+    """0.5.16 wrote cells hundreds of metres under Charlie's ground, where the rendered model's median lay
+    far behind the surface. Heights outside what the alignment saw, give or take the site box's margin,
+    are no surface."""
+    points, centres, _ = _scene()
+    monkeypatch.setattr(O, "_renderer", _flat_at(7.5, deep=lambda x, y: (x > -8) & (x < -6)))
+    O.surface(_job(tmp_path, UTM, points, centres, cell_cm=50.0, source="rendered"))
+    dsm = Raster(tmp_path / "model" / "ortho" / "orthophoto_dsm.tif")
+    cells = dsm.window(0, 0, dsm.width, dsm.height)
+    assert np.unique(cells[cells != NODATA].round(3)).tolist() == pytest.approx([7.5 + UTM.origin[2]])
+    x = dsm.x0 + (np.arange(dsm.width) + 0.5) * dsm.pixel - UTM.origin[0]
+    holes = (cells == NODATA).all(axis=0)
+    assert holes[(x > -7.7) & (x < -6.3)].all() and not (cells == NODATA).any(axis=0)[(x < -8.3) | (x > -5.7)].any()
+    assert "outside the scene" in capsys.readouterr().out
+
+
+def test_a_splat_centre_far_under_the_ground_leaves_its_cell_empty(tmp_path, painted):
+    """The same rule for the default heights, from the splat centres: a lone floater 300 under the ground."""
+    points, centres, _ = _scene()
+    floater = np.array([[-21.05, 0.05, -300.0]])   # just west of the field, alone in its cell
+    job = _job(tmp_path, UTM, points, centres, floaters=floater, cell_cm=50.0)
+    O.surface(job)
+    dsm = Raster(tmp_path / "model" / "ortho" / "orthophoto_dsm.tif")
+    cells = dsm.window(0, 0, dsm.width, dsm.height)
+    found = cells[cells != NODATA] - UTM.origin[2]
+    assert found.min() > -1.0, found.min()
 
 
 def test_only_rendered_heights_reserve_the_graphics_card():
