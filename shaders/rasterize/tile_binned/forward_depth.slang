@@ -42,6 +42,7 @@ void blendForwardDepth<S : IPrimitiveSource, let N : int>(
     out float transmittance[N],
     out float expected_depth[N],
     out float median_depth[N],
+    out uint median_slot[N],
     out uint processed[N])
 {
     Compositor compositor;
@@ -55,6 +56,7 @@ void blendForwardDepth<S : IPrimitiveSource, let N : int>(
         transmittance[j] = 1.0;
         expected_depth[j] = 0.0;
         median_depth[j] = NO_SURFACE;
+        median_slot[j] = 0u;
         processed[j] = 0u;
         active[j] = valid_pixel[j];
     }
@@ -86,7 +88,10 @@ void blendForwardDepth<S : IPrimitiveSource, let N : int>(
                 float before = transmittance[j];
                 transmittance[j] *= compositor.transmittance(alpha);
                 if (before >= depth_level && transmittance[j] < depth_level)
+                {
                     median_depth[j] = depth;
+                    median_slot[j] = local_index + 1u;
+                }
                 processed[j] = local_index + 1u;
                 active[j] = transmittance[j] >= BLEND_T_EARLY_BREAK;
             }
@@ -114,6 +119,9 @@ void forwardRasterizeDepth(
     RWTexture2D<float4> output_image,
     RWTexture2D<uint> gaussian_count_per_pixel,
     RWTexture2D<float2> depth_image,       // (sum w_i d_i, median depth or NO_SURFACE)
+    // The median's splat, as its place in the tile's list + 1 (0: none): the backward gives the depth
+    // losses' gradient to exactly this splat, not to one its rebuilt transmittance picks.
+    RWTexture2D<uint> median_slot,
     uniform float extinction_hardness,
     uniform float depth_origin,
     uniform float depth_level)          // the transmittance at which the surface is taken: 0.5, the median
@@ -151,11 +159,12 @@ void forwardRasterizeDepth(
     float T[DEPTH_PIXELS_PER_THREAD];
     float D[DEPTH_PIXELS_PER_THREAD];
     float M[DEPTH_PIXELS_PER_THREAD];
+    uint S[DEPTH_PIXELS_PER_THREAD];
     uint processed[DEPTH_PIXELS_PER_THREAD];
     blendForwardDepth<GaussianSource, DEPTH_PIXELS_PER_THREAD>(
         src, projected_2d, depth_origin, depth_level, t_start, tile_count, pixel_center, valid_pixel,
         pixel_in_tile, tile_bucket_base, sorted_gaussian_ids,
-        raster_checkpoints, extinction_hardness, C, T, D, M, processed);
+        raster_checkpoints, extinction_hardness, C, T, D, M, S, processed);
 
     [unroll]
     for (uint j = 0u; j < DEPTH_PIXELS_PER_THREAD; ++j)
@@ -165,5 +174,6 @@ void forwardRasterizeDepth(
         output_image[pixel[j]] = float4(C[j] * camera[0].lensGain(pixel[j]), 1.0 - T[j]);
         gaussian_count_per_pixel[pixel[j]] = processed[j];
         depth_image[pixel[j]] = float2(D[j], M[j]);
+        median_slot[pixel[j]] = S[j];
     }
 }

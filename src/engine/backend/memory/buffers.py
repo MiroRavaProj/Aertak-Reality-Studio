@@ -182,6 +182,14 @@ class GradientResources:
 
 
 @dataclass
+class DepthResources:
+    """The depth losses' images (#50, #52): the forward's depth, its median's splat and dL/d(median depth)."""
+    image: spy.Texture                # rg32_float (sum w_i d_i, median depth), forward_depth.slang
+    median_slot: spy.Texture          # r32_uint, the median's splat: its place in the tile's list + 1
+    gradient: spy.Texture             # r32_float, dL/d(median depth), written by the depth loss
+
+
+@dataclass
 class LossResources:
     target_image: spy.Texture         # rgba8_unorm sRGB
     image_gradient: spy.Texture       # dL/dC
@@ -301,6 +309,7 @@ class GaussianBuffers:
     mip: MipResources | None = None
     eta: EtaResources | None = None
     structure: StructureSplitResources | None = None
+    depth: DepthResources | None = None   # only with a depth loss
 
     @property
     def num_tiles(self) -> int:
@@ -474,6 +483,7 @@ def allocate(
     peak_weight: bool = False,
     last_rendered: bool = False,
     geometry_gradients: bool = True,
+    depth_gradients: bool = False,
 ) -> GaussianBuffers:
     """Allocate everything forward, backward, Adam and densification use.
 
@@ -482,6 +492,8 @@ def allocate(
     fused step.
 
     ``view_size``: keep each splat's nearest camera distance for the view-relative size limit (8 B per splat).
+
+    ``depth_gradients``: a depth loss is on (#52): the depth seed per splat and three images.
     """
     types = _reflect_types(shared_data_module)
     fixed_dtype = fixed_point_format(shared_data_module or device).buffer_dtype
@@ -534,8 +546,15 @@ def allocate(
                        f"grad_buffers[{name}]",
                        max_splats if geometry_gradients or name not in GRAD_GEOMETRY_COMPONENTS else 1)
                    for name in GRAD_SCALAR_COMPONENTS}
+    seed_names = GRAD_2D_SEED_COMPONENTS + (("depth",) if depth_gradients else ())
     grad_seeds = {name: allocator.fixed_buffer(f"grad_2d_seed_buffers[{name}]", max_splats)
-                  for name in GRAD_2D_SEED_COMPONENTS}
+                  for name in seed_names}
+    depth = None
+    if depth_gradients:
+        depth = DepthResources(
+            image=allocator.tex(spy.Format.rg32_float, "depth_image"),
+            median_slot=allocator.tex(spy.Format.r32_uint, "median_slot"),
+            gradient=allocator.tex(spy.Format.r32_float, "dL_dM"))
     adam_state = allocator.typed_buffer("adam.state", types.adam, max_splats)
 
     grad_mean_2d_mag = allocator.fixed_buffer("densification.grad_mean_2d_mag", max_splats)
@@ -645,7 +664,7 @@ def allocate(
         primitive=primitive, scan=scan, sort=sort, raster=raster, sh=sh,
         backward=backward, gradients=gradients, loss=loss, adam=adam,
         densification=densification, mip=mip, eta=eta, structure=structure,
-        ppisp=ppisp,
+        ppisp=ppisp, depth=depth,
     )
 
 
@@ -759,7 +778,9 @@ class _AllocationCounter:
         self.total += self.pixels * {
             spy.Format.rgba32_float: 16,
             spy.Format.rgba8_unorm: 4,
+            spy.Format.rg32_float: 8,
             spy.Format.r32_uint: 4,
+            spy.Format.r32_float: 4,
         }[fmt]
 
 

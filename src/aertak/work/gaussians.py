@@ -161,7 +161,8 @@ class Trainer:
         apply_setup(self.setup, self.fixed, args, photos, points)
         dead = DeadSplatConfig(weight=float(args.dead_weight), after_epochs=float(args.dead_after_epochs),
                                stats=bool(args.dead_splat_stats))
-        tracking = tracking_buffers(dead, float(args.opacity_reg))
+        tracking = tracking_buffers(dead, float(args.opacity_reg),
+                                    depth_loss=float(args.depth_points) > 0.0)
         tracking["view_size"] = (float(getattr(args, "max_view_size", 0.0)) > 0.0
                                  or bool(getattr(args, "view_size_stats", False)))
         return estimate_pipeline_bytes(_module_for_reflection(self.app.device), structure_aware=True,
