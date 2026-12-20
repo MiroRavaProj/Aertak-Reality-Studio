@@ -177,8 +177,9 @@ def build_parser() -> argparse.ArgumentParser:
                          help="threshold (default): grow every splat over the gradient threshold and prune "
                               "the dead on every tick. recycle: as many splits, of live splats drawn by their "
                               "gradient, but their second halves fill dead slots first, so the count stays "
-                              "the threshold's; only the last tick of the window compacts. budget: recycle, "
-                              "and grow the count by a factor g per tick instead of by the threshold. With "
+                              "the threshold's; the dead left over are pruned on every tick. budget: recycle, "
+                              "but keep the dead left over until the last tick of the window, and grow the "
+                              "count by a factor g per tick instead of by the threshold. With "
                               "structure-aware densification, on the ticks between its "
                               "structure passes.")
     recycle.add_argument("--recycle-churn", type=float, default=RecycleConfig.churn,

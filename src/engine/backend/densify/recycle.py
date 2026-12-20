@@ -4,8 +4,8 @@
 
 A recycling tick keeps the dead splats' slots instead of compacting them away. It draws sources among the live
 splats by weighted sampling without replacement (Efraimidis and Spirakis: the smallest keys -log(u) / s), splits
-each source once, and puts the second half in a dead slot while any is left, else at the tail. Only the last
-tick of the window compacts. Every count is decided on the GPU (``recyclePlan``), so a tick waits for nothing.
+each source once, and puts the second half in a dead slot while any is left, else at the tail. Recycle growth
+compacts the dead left over on every tick, budget growth only on the last tick of the window. Every count is decided on the GPU (``recyclePlan``), so a tick waits for nothing.
 """
 
 from __future__ import annotations
@@ -78,7 +78,7 @@ class RecycleTick:
     split_opacity: float        # k
     seed: int
     step: int
-    compact: bool               # the last tick of the window: prune the dead left over
+    compact: bool               # prune the dead left over: every recycle tick, the last budget one
 
 
 @dataclass(frozen=True)

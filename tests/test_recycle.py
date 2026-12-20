@@ -239,7 +239,7 @@ def _controller(cfg: RecycleConfig, ticks, **args):
         densify_ticks=ticks, initial_count=38_000, optimization_steps=3000)
 
 
-def test_controller_ticks_compact_only_at_the_end_and_follow_the_budget() -> None:
+def test_controller_ticks_compact_as_their_growth_needs_and_follow_the_budget() -> None:
     ticks = list(range(200, 2000, 100))
     assert len(ticks) == 18
     assert _controller(RecycleConfig(), ticks)._recycle_tick(200, 38_000) is None, "off: today's tick"
@@ -252,6 +252,7 @@ def test_controller_ticks_compact_only_at_the_end_and_follow_the_budget() -> Non
     assert first.split_opacity == pytest.approx(rc.split_opacity(200, 3000))
     recycle = _controller(RecycleConfig(growth="recycle", churn=0.2), ticks)._recycle_tick(300, 1000)
     assert (recycle.churn, recycle.budget, recycle.split_rule) == (rc.to_factor(0.2), 0, 0)
+    assert recycle.compact, "recycle growth prunes the dead left over on every tick, as the threshold does"
     fixed = _controller(RecycleConfig(growth="budget", budget_factor=1.1), ticks)._recycle_tick(300, 1000)
     assert fixed.budget == rc.to_factor(1.1) and fixed.churn == rc.to_factor(0.15)
 

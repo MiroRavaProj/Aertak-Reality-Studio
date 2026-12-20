@@ -201,7 +201,10 @@ class DensificationController:
         churn, budget = self.recycle_factors(live)
         args = self._args
         last = max(self._densify_ticks) if self._densify_ticks else 0
-        compact = it >= last if last else it + int(args.densify_every) > int(args.densify_to)
+        # Recycle growth prunes the dead it did not reuse on every tick, as the threshold does, so the count
+        # stays the threshold's; budget growth keeps them until the last tick of the window.
+        compact = cfg.growth == "recycle" or (
+            it >= last if last else it + int(args.densify_every) > int(args.densify_to))
         return RecycleTick(
             churn=churn, budget=budget, split_rule=SPLIT_RULE_IDS[cfg.split_rule],
             split_opacity=split_opacity(it, self._optimization_steps), seed=int(getattr(args, "seed", 0)),
