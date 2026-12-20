@@ -46,6 +46,7 @@ def view_size_adam_fields(view_size: ViewSizeConfig | None) -> dict:
 class AdamOptimizer(ComputePass):
     """Owns the Adam dispatches, the moments and the bias-correction step count."""
 
+    LENS_KERNELS = frozenset({"fused"})   # the fused step projects splats (#54)
     KERNELS = {
         "prepare_args": ("densify/densify_dispatch.slang", "prepareDensifyArgs"),
         "adam": ("optimizers/adam.slang", "adamStep"),
@@ -83,7 +84,7 @@ class AdamOptimizer(ComputePass):
         self._sh = sh
         self._cluster_visible = cluster_visible
         self._capacity = capacity
-        self._pixels = float(width * height)
+        self._pixels = float(width * height)  # The frame's pixels: the loss is their mean.
         # The step each splat was last rendered (#68): the opacity regularizer's gate. A one-word buffer when
         # the run does not track it, and then the regularizer stays off.
         self._last_rendered = last_rendered
@@ -107,6 +108,10 @@ class AdamOptimizer(ComputePass):
         if self._view_size_cfg["view_size_track"] and (tracking is None or tracking.view_distance is None):
             raise ValueError("the view-size limit needs the densification resources' view distances")
         self.step_count = 0
+
+    def set_frame(self, width: int, height: int) -> None:
+        """The frames from now on have this size: the loss averages over their pixels."""
+        self._pixels = float(int(width) * int(height))
 
     def reset(self) -> None:
         self.step_count = 0
@@ -194,7 +199,7 @@ class AdamOptimizer(ComputePass):
         rest_floats = sh.rest_floats if sh is not None else 0
         active_rest = min(sh_rest_coeffs(sh_degree) * 3, rest_floats) if sh_degree else 0
         with self._marker_group("fused_step"):
-            self._dispatch_indirect(self._k.fused, "fused_step", args,
+            self._dispatch_indirect(self._kernels(int(getattr(self._camera, "lens", 0))).fused, "fused_step", args,
                 gaussians=self._primitive.values.storage,
                 adam_state=self._adam.state.storage,
                 num_gaussians_counter=count.storage,

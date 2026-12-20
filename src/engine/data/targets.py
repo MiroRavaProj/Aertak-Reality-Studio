@@ -40,7 +40,9 @@ class TargetDataset:
     def __init__(self, scene: ColmapDataset, width: int, height: int, use_alpha: bool,
                  only=None) -> None:
         """``only``: the camera indices to decode (a region refinement trains on a few photos
-        of a large dataset; the others stay None instead of filling the RAM)."""
+        of a large dataset; the others stay None instead of filling the RAM). ``width`` and
+        ``height``: the size to read at when the views share one camera size; in a scene with
+        several, each view is read at its own camera's size (#53)."""
         self._scene = scene
         self._width = width
         self._height = height
@@ -53,16 +55,20 @@ class TargetDataset:
         # A panorama's faces one after the other: all of its sets are cut from one decode, and kept until taken (#57).
         entries.sort(key=lambda pair: split_name(pair[1].image_name)[0])
         workers = default_workers_numbers(max(1, len(entries)))
+        sizes = {tuple(entry.camera.image_size) for entry in scene.images}
+        own = len(sizes) > 1
         decoded = list(map_ordered(
             lambda pair: read_colmap_image(
-                pair[1], scene.image_dir, width, height, load_alpha=use_alpha),
+                pair[1], scene.image_dir, *(pair[1].camera.image_size if own else (width, height)),
+                load_alpha=use_alpha),
             entries, workers=workers))
         # As decoded, not as float32: a run keeps all of them, and float32 took 4 times the memory.
         self._srgb: list[np.ndarray | None] = [None] * len(scene.images)
         for (i, _), image in zip(entries, decoded):
             self._srgb[i] = image
         forget(scene.image_dir)  # Faces cut with the others and not trained on.
-        print(f"[data] loaded {len(entries)} of {len(scene.images)} targets at {width}x{height} "
+        size = f"{len(sizes)} sizes up to {width}x{height}" if own else f"{width}x{height}"
+        print(f"[data] loaded {len(entries)} of {len(scene.images)} targets at {size} "
               f"in {time.time() - started:.1f}s ({workers} decode threads)", flush=True)
         self._linear_cache: dict[int, np.ndarray] = {}
 

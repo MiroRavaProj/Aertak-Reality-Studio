@@ -38,20 +38,6 @@ void reduce(uint3 tid: SV_DispatchThreadID, StructuredBuffer<uint> source, RWStr
     target[tid.y * to.x + tid.x] = pack(sum / weights);
 }
 
-// The drivers' atan2 may be off by a pixel of a large panorama (Vulkan allows 4096 ulp).
-float arctan(float y, float x)
-{
-    float a = abs(y), b = abs(x);
-    float r = min(a, b) / max(max(a, b), 1e-30);
-    float base = 0.0;
-    if (r > 0.4142135623730950) { r = (r - 1.0) / (r + 1.0); base = 0.25 * PI; }
-    float z = r * r;
-    r = base + r + r * z * (((8.05374449538e-2 * z - 1.38776856032e-1) * z + 1.99777106478e-1) * z - 3.33329491539e-1);
-    if (a > b) r = 0.5 * PI - r;
-    if (x < 0.0) r = PI - r;
-    return y < 0.0 ? -r : r;
-}
-
 float4 cubic(float t)
 {
     static const float A = -0.75;

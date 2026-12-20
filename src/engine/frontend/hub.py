@@ -1070,6 +1070,7 @@ class TrainingHub:
                 downsample=self.app.args.downsample,
                 init_opacity=self.app.args.init_opacity,
                 face_sets=int(getattr(self.app.args, "face_sets", 1)),
+                common_size=getattr(self.app.args, "common_size", False),
             )
             shown = self.app.viewer.preview_points(dataset.initial_points)
             self._scene_cache = self._colmap_key(scene_dir, dataset), dataset

@@ -196,7 +196,8 @@ class Trainer:
             prepared = None
             if seed is not None:
                 prepared = load_colmap(scene, init_opacity=app.args.init_opacity,
-                                       face_sets=int(getattr(app.args, "face_sets", 1)))
+                                       face_sets=int(getattr(app.args, "face_sets", 1)),
+                                       common_size=getattr(app.args, "common_size", False))
                 seed = P.shifted(seed, -np.asarray(prepared.origin))
                 if outside is not None:
                     found = prepared.initial_points

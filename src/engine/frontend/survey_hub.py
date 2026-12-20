@@ -98,7 +98,8 @@ class SurveyController:
         return SurveyOptions(image_size=a.survey_image_size, video_stride=a.survey_video_stride,
                              aligner=(ws.survey_aligner if ws is not None else "") or a.survey_aligner,
                              exclude=tuple(a.survey_exclude), backend=a.backend,
-                             panoramas=a.survey_panoramas, hide_below=a.survey_hide_below)
+                             panoramas=a.survey_panoramas, hide_below=a.survey_hide_below,
+                             keep_lens=a.survey_lens == "keep", pictures=a.survey_pictures)
 
     def run(self, folders: list[Path], out: Path, setup, steps=STEPS) -> None:
         """The chosen steps in order; a step that fails stops the ones after it."""
@@ -560,7 +561,8 @@ class SurveyController:
             prepared = None
             if seed is not None:
                 prepared = load_colmap(scene_dir, init_opacity=self.app.args.init_opacity,
-                                       face_sets=int(getattr(self.app.args, "face_sets", 1)))
+                                       face_sets=int(getattr(self.app.args, "face_sets", 1)),
+                                       common_size=getattr(self.app.args, "common_size", False))
                 stack.callback(self.hub._end_refine)
                 seed = P.shifted(seed, -np.asarray(prepared.origin))
             return self._train_prepared(scene_dir, setup, log, seed, overrides or {}, prepared,
