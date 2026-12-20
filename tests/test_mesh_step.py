@@ -13,6 +13,7 @@ import numpy as np
 import pytest
 
 from aertak.work import mesh as M
+from aertak.work.ortho import RENDER_SAMPLES
 from engine.frontend.viewer import exports as X
 from engine.mesh.check import check
 from engine.mesh.files import read_glb, read_ply
@@ -182,7 +183,10 @@ def test_heights_from_the_rendered_model_when_it_renders_depth(tmp_path, monkeyp
         def render_depth(self, cam, w, h, origin):
             return None
 
-    def flat(render, plan, extent, cell, keep=None, cancelled=None):     # 3 m everywhere
+    asked = {}
+
+    def flat(render, plan, extent, cell, keep=None, cancelled=None, **how):     # 3 m everywhere
+        asked.update(how)
         x0, x1, y0, y1 = extent[:4]
         return np.full((int(np.ceil((y1 - y0) / cell)), int(np.ceil((x1 - x0) / cell))), 3.0, np.float32)
     monkeypatch.setattr(X, "render_surface", flat, raising=False)
@@ -190,6 +194,7 @@ def test_heights_from_the_rendered_model_when_it_renders_depth(tmp_path, monkeyp
     scene.settings["source"] = "rendered"
     parts = M._surface(_Job(tmp_path), scene, Depth(), tmp_path)
     assert parts[0]["heights_from"] == "rendered"
+    assert asked == {"samples": RENDER_SAMPLES, "top": 100.0}            # the heights the surface model shows
     assert np.allclose(read_ply(tmp_path / "mesh.ply").vertices[:, 2], 3.0)
     full = 2 * (np.ceil(10.0 / parts[0]["cell"]) - 1) ** 2
     assert parts[0]["triangles"] < 0.2 * full                       # flat: large triangles, small at the edge

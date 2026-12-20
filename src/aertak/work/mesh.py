@@ -16,7 +16,7 @@ from pathlib import Path
 import numpy as np
 
 from aertak.work.job import Job
-from aertak.work.ortho import DSM_CELLS, LOCAL_NOTE, STANDARD_PX, _pixel, _row, _Scene
+from aertak.work.ortho import DSM_CELLS, LOCAL_NOTE, RENDER_SAMPLES, STANDARD_PX, _pixel, _row, _Scene
 
 TEXTURE_PX = 4096          # the longest side of the texture of one surface tile
 SURFACE_LEVELS = 10        # a surface tile is at most 2^10 cells across
@@ -103,7 +103,9 @@ def _heights(scene: _Scene, viewer, extent, cell: float, here, stop, log=print) 
         if scene.region is not None:
             region = scene.region
             keep = lambda x, y: region.covers(np.c_[x.ravel(), y.ravel()]).reshape(x.shape)  # noqa: E731
-        z = render_surface(median, scene.plan, extent, cell, keep=keep, cancelled=lambda: (stop(), False)[1])
+        # As the surface model makes them: the highest of RENDER_SAMPLES^2 pixels per cell.
+        z = render_surface(median, scene.plan, extent, cell, keep=keep, cancelled=lambda: (stop(), False)[1],
+                           samples=RENDER_SAMPLES, top=100.0)
     else:
         z = X.elevation_model(scene.means[here], scene.plan, extent, cell)
     z = np.asarray(z, np.float64)
