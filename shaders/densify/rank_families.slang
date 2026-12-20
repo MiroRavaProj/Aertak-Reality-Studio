@@ -12,26 +12,17 @@ uint priorityBin(float score)
     return uint(clamp(int(asuint(score) >> 20u) - (127 - 16) * 8, 0, int(BINS) - 1));
 }
 
-bool claimCutoffSlots(RWStructuredBuffer<uint> histogram, uint cost)
-{
-    uint available = histogram[REMAINING];
-    while (available >= cost)
-    {
-        uint observed;
-        InterlockedCompareExchange(histogram[REMAINING], available, available - cost, observed);
-        if (observed == available) return true;
-        available = observed;
-    }
-    return false;
-}
-
+// apply: 0 counts the slots each upgrade asks for into the histogram (chooseCutoff then picks the cutoff bin).
+// 1 writes the slots each parent asks for in the cutoff bin to cutoff_slots, which the host scans. 2 admits
+// the upgrades above the cutoff, and those in it while the slots of the parents before it leave room: the
+// remaining slots go to the parents in index order, the same on every run.
 [shader("compute")]
 [numthreads(256, 1, 1)]
 void rankFamilies(uint3 tid : SV_DispatchThreadID, StructuredBuffer<uint> pre_count,
     RWStructuredBuffer<uint> histogram, RWStructuredBuffer<uint> action,
     RWStructuredBuffer<uint> factor_x, RWStructuredBuffer<uint> factor_y, RWStructuredBuffer<uint> factor_z,
     StructuredBuffer<uint> eta_x, StructuredBuffer<uint> eta_y, StructuredBuffer<uint> eta_z,
-    StructuredBuffer<uint> views, StructuredBuffer<fixed_t> gradient,
+    StructuredBuffer<uint> views, StructuredBuffer<fixed_t> gradient, RWStructuredBuffer<uint> cutoff_slots,
     uniform float gradient_scale, uniform uint capacity, uniform uint apply)
 {
     uint i = tid.x;
@@ -43,6 +34,8 @@ void rankFamilies(uint3 tid : SV_DispatchThreadID, StructuredBuffer<uint> pre_co
     float evidence = fromFixed(gradient[i]) / max(float(views[i]), 1.0) / gradient_scale;
     uint3 granted = uint3(1u);
     uint size = 1u;
+    uint first = apply == 2u ? cutoff_slots[i] : 0u;   // the cutoff-bin slots of the parents before this one
+    uint asked = 0u;
     for (uint level = 0u; level < 3u; ++level)
     {
         // Each upgrade adds one complete axis, strongest structure signal first.
@@ -64,13 +57,18 @@ void rankFamilies(uint3 tid : SV_DispatchThreadID, StructuredBuffer<uint> pre_co
             uint cutoff = histogram[CUTOFF];
             if (bin < cutoff) break;
             if (bin == cutoff)
-                if (!claimCutoffSlots(histogram, cost)) break;
+            {
+                asked += cost;
+                if (apply == 2u && first + asked > histogram[REMAINING]) break;
+            }
             granted[axis] = factors[axis];
         }
         size = next_size;
         factors[axis] = 1u;
     }
-    if (apply != 0u)
+    if (apply == 1u)
+        cutoff_slots[i] = asked;
+    if (apply == 2u)
     {
         if (size == 1u) action[i] = 0u;
         if (act == 1u)

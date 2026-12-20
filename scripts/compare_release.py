@@ -8,11 +8,11 @@
 ``prepare`` copies the benchmark datasets under DIR (default D:\\Aertak Research\\bench\\data) and never writes into
 their sources: Charlie (photos and its ready training scene), Papi (photos) and Paestum (unzipped).
 
-``run`` aligns and trains each dataset with each seed, before and after, on Vulkan: the alignment with
-scripts/baseline.py's settings (from the photos' GPS, or from the matches when they have none), then balanced
-training scored on every 8th photo, which it never trains on (white STBN, fixed seed). Charlie trains on its
-reference scene, Papi and Paestum on their own alignment. A checkout is a folder (a clone or a worktree) or a git
-ref of this repository, exported under the output folder. Each side runs with its own runtime when it has one,
+``run`` aligns and trains each dataset with each seed (seed 0 unless --seeds), before and after, on Vulkan:
+the alignment with scripts/baseline.py's settings (from the photos' GPS, or from the matches when they have none),
+then balanced training scored on every 8th photo, which it never trains on (white STBN, fixed seed). Charlie
+trains on its reference scene, Papi and Paestum on their own alignment. A checkout is a folder (a clone or a
+worktree) or a git ref of this repository, exported under the output folder. Each side runs with its own runtime when it has one,
 else with this Python.
 
 Before each run it waits until no other process uses the graphics card; a run that had to share it is marked
@@ -968,7 +968,9 @@ def main() -> None:
     c.add_argument("--data", type=Path, default=BENCH / "data")
     c.add_argument("--datasets", type=lambda s: [d for d in s.split(",") if d], default=list(DATASETS),
                    help="comma-separated; empty (\"\") with --frana for Frana alone")
-    c.add_argument("--seeds", type=lambda s: [int(x) for x in s.split(",")], default=[0, 1])
+    c.add_argument("--seeds", type=lambda s: [int(x) for x in s.split(",")], default=[0],
+                   help="comma-separated (default 0): the same seed now gives the same result (#107), so one is "
+                        "enough; --seeds 0,1 for a second")
     c.add_argument("--api", default="vulkan", choices=("vulkan", "d3d12", "metal"))
     c.add_argument("--before-python", default="", help="default: the checkout's runtime, else this Python")
     c.add_argument("--after-python", default="")

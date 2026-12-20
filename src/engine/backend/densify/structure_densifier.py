@@ -151,16 +151,24 @@ class StructureDensifier(Densifier):
                 self._dispatch(k.clear_uint, "clear_family_histogram",
                     thread_count=[512, 1, 1], buffer=histogram, count=512)
                 common = dict(histogram=histogram, pre_count=r.pre_count.storage, capacity=capacity)
+                # The cutoff bin's slots go to its parents in index order, by a scan of what each asks for.
+                cutoff_slots = self._scan.resources.work
                 args = dict(**common, action=r.actions.storage,
                             factor_x=split.split_factor_x.storage, factor_y=split.split_factor_y.storage,
                             factor_z=split.split_factor_z.storage, eta_x=eta["max_x"].storage,
                             eta_y=eta["max_y"].storage, eta_z=eta["max_z"].storage,
                             views=r.visibility_count.storage, gradient=r.grad_mean_2d_mag.storage,
+                            cutoff_slots=cutoff_slots.storage,
                             gradient_scale=self._grad_threshold_internal(cfg.grad_threshold) or 1.0)
                 self._dispatch_indirect(k.rank_families, "score_family_upgrades", r.dispatch_args, apply=0, **args)
                 self._dispatch(k.choose_cutoff, "budget_family_upgrades",
                     thread_count=[1, 1, 1], **common)
-                self._dispatch_indirect(k.rank_families, "admit_family_upgrades", r.dispatch_args, apply=1, **args)
+                self._dispatch(k.clear_uint, "clear_cutoff_slots",
+                    thread_count=[capacity, 1, 1], buffer=cutoff_slots.storage, count=capacity)
+                self._dispatch_indirect(k.rank_families, "ask_cutoff_slots", r.dispatch_args, apply=1, **args)
+                # post_count is free until the tail scan below sets it; the scan's own total holds selected_count.
+                self._scan.scan(capacity, cutoff_slots, cutoff_slots, total_buf=r.post_count)
+                self._dispatch_indirect(k.rank_families, "admit_family_upgrades", r.dispatch_args, apply=2, **args)
 
             # Tail slots by a scan of each parent's growth, after ranking changed the factors.
             factors = dict(split_factor_x=split.split_factor_x.storage,
