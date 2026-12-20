@@ -339,7 +339,7 @@ class Rasterizer(ComputePass):
         normals = {}
         if self.normals is not None:
             if self._normal_kernels is None:
-                self._normal_kernels = self._kernels.load(self.NORMAL_KERNELS)
+                self._normal_kernels = self._library.load(self.NORMAL_KERNELS)
             self._dispatch(self._normal_kernels.splat_normals, "splat_normals",
                 thread_count=[int(self.normals.splat_normals.shape[0]), 1, 1],
                 gaussians=self._primitive.values.storage,
