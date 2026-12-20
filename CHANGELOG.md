@@ -2,6 +2,18 @@
 
 Each release's section here is the top of its release page on GitHub.
 
+## 0.5.30
+
+This version is for Windows. The Mac app stays at 0.5.2 for now.
+
+On the benchmark against 0.5.26, training gives the same results: Charlie, Paestum and Frana are identical, and Papi, which aligns its own photos, is 0.02 dB higher. Alignment and training times are within 2 %, and graphics memory is the same.
+
+**Better**, for the splat recycling options, still off by default:
+- **Recycling works with structure-aware densification.** `--densify-growth recycle` and `budget` now also run with `--densify-mode structure`, on the steps between its structure passes. A splat that is moved keeps no score from the slot it fills (#69).
+- **Recycling keeps the splat count of ordinary growth.** `--densify-growth recycle` splits as many busy splats as are over the gradient threshold, no more. The second halves fill the slots of splats that never show first, and the empty slots left over are pruned at every step, as ordinary growth prunes them. Before, the model grew past the usual count, so recycling did not compare fairly with plain growth (#69).
+
+Recycling and `--split-rule long-axis` stay off. On the four benchmark scenes, both together are the best on Charlie, Papi and the Campogalliano farm, by 0.35 to 0.6 dB. But on Campogalliano they leave more splats under the ground: the area covered by splats more than 2 m below the surface grows from 0.145 to 0.228. Recycling alone is 0.13 dB lower on Paestum. On a scene without floater trouble, `--densify-growth recycle --split-rule long-axis` is worth trying.
+
 ## 0.5.29
 
 This version is for Windows. The Mac app stays at 0.5.2 for now.
