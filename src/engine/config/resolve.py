@@ -283,11 +283,9 @@ def _dead_splats(args: argparse.Namespace) -> DeadSplatConfig:
 def _recycle(args: argparse.Namespace) -> RecycleConfig:
     # getattr: namespaces built before #69 have none of these flags.
     defaults = RecycleConfig()
-    growth = getattr(args, "densify_growth", defaults.growth)
     return RecycleConfig(
         split_rule=getattr(args, "split_rule", defaults.split_rule),
-        # --densify-mode none has no densify ticks to recycle on.
-        growth=defaults.growth if str(getattr(args, "densify_mode", "")) == "none" else growth,
+        growth=getattr(args, "densify_growth", defaults.growth),
         churn=float(getattr(args, "recycle_churn", defaults.churn)),
         budget_factor=float(getattr(args, "budget_factor", defaults.budget_factor)),
     )

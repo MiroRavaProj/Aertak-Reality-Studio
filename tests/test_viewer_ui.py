@@ -466,7 +466,7 @@ def test_setup_round_trips_through_the_real_cli_args():
     setup.set("lambda_ssim", 0.5)
     changes = setup.apply_to(args)
     assert (args.iters, args.lambda_ssim) == (9000, pytest.approx(0.5))
-    assert changes == ["iters: 7,000 -> 9,000", "lambda_ssim: 0.200 -> 0.500"]
+    assert changes == ["iters: 7,000 -> 9,000", "lambda_ssim: 0.300 -> 0.500"]
 
 
 def test_setting_coerce_clamps_instead_of_rejecting():

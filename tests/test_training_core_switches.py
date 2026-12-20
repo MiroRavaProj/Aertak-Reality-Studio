@@ -1,6 +1,6 @@
 # Copyright (c) 2026 Electronic Arts Inc. All rights reserved.
 
-"""Training-core switches for recipe sweeps, each off by default: --scale-lr-final-ratio, --adam-eps, --alpha-cap;
+"""Training-core switches for recipe sweeps: --scale-lr-final-ratio and --adam-eps, off by default, and --alpha-cap, 0.999;
 and the existing flags that give the other parts of such a recipe (the loss, SH from the start).
 
 CPU: the flags parse, default to today's values and reach the shader defines only when changed. GPU: the default
@@ -75,10 +75,10 @@ def test_the_scale_lr_decays_exponentially_to_its_ratio_on_top_of_the_recipe() -
 # --- existing flags: the loss and SH parts of the recipe -------------------------------------------------------------
 
 def test_l1_ssim_without_l2_keeps_the_learning_rates() -> None:
-    """The default loss is 0.8 L1 + 0.2 SSIM and no L2, with the structure-aware learning rates; the SADGS loss is
-    --lambda-ssim 0.3 --sad-lambda-l2 6. The short recipe's L2 ramp multiplies zero."""
-    recipe = RunConfig.from_args(_parse(), 1.0)
-    default = RunConfig.from_args(_parse("--lambda-ssim", "0.3", "--sad-lambda-l2", "6"), 1.0)
+    """0.8 L1 + 0.2 SSIM and no L2 with the structure-aware learning rates: --lambda-ssim 0.2 --sad-lambda-l2 0.
+    The short recipe's L2 ramp multiplies zero."""
+    default = RunConfig.from_args(_parse(), 1.0)
+    recipe = RunConfig.from_args(_parse("--lambda-ssim", "0.2", "--sad-lambda-l2", "0"), 1.0)
     assert (recipe.loss.ssim_weight, recipe.loss.l2_weight) == (0.2, 0.0)
     assert (default.loss.ssim_weight, default.loss.l2_weight) == (0.3, 6.0)
     assert recipe.base_lrs == default.base_lrs

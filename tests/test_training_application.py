@@ -245,7 +245,7 @@ def test_pipeline_factory_separates_configuration_ownership(monkeypatch) -> None
     )
     assert captured["densify_mode"] == DensificationMode.STRUCTURE_AWARE
     assert captured["loss_config"] == LossConfig(
-        alpha_weight=0.4, ssim_weight=0.2, l2_weight=1.5, solid_weight=0.2)
+        alpha_weight=0.4, ssim_weight=0.3, l2_weight=1.5, solid_weight=0.2)
     assert captured["regularization_config"] == RegularizationConfig(
         opacity_weight=0.03, scale_weight=0.07, colour_range=True)
     assert captured["appearance_config"] == AppearanceConfig(

@@ -190,14 +190,14 @@ def build_parser() -> argparse.ArgumentParser:
                            "Reads the splats back on every tick.")
     recycle = parser.add_argument_group(
         "splits and dead-splat recycling (#69): how densify ticks split, and where the dead splats go")
-    recycle.add_argument("--split-rule", choices=SPLIT_RULES, default="long-axis",
-                         help="3dgs: both children drawn inside the parent, scales / 1.6, each "
-                              "keeping the parent's opacity. long-axis (default): the two halves of the longest axis, "
+    recycle.add_argument("--split-rule", choices=SPLIT_RULES, default=RecycleConfig.split_rule,
+                         help="3dgs (default): both children drawn inside the parent, scales / 1.6, each "
+                              "keeping the parent's opacity. long-axis: the two halves of the longest axis, "
                               "that axis halved and the others times 0.85, each with k times the parent's "
                               "opacity (k from 0.5 to 0.55 over the run); the first half keeps the Adam moments.")
-    recycle.add_argument("--densify-growth", choices=DENSIFY_GROWTHS, default="recycle",
-                         help="threshold: grow every splat over the gradient threshold and prune "
-                              "the dead on every tick. recycle (default): as many splits, of live splats drawn by their "
+    recycle.add_argument("--densify-growth", choices=DENSIFY_GROWTHS, default=RecycleConfig.growth,
+                         help="threshold (default): grow every splat over the gradient threshold and prune "
+                              "the dead on every tick. recycle: as many splits, of live splats drawn by their "
                               "gradient, but their second halves fill dead slots first, so the count stays "
                               "the threshold's; the dead left over are pruned on every tick. budget: recycle, "
                               "but keep the dead left over until the last tick of the window, and grow the "
@@ -369,9 +369,8 @@ def build_parser() -> argparse.ArgumentParser:
                     help="when --densify-mode structure_aware: 1 (default) = use SADGS's loss (lambda_l2) "
                          "and per-parameter LRs so we train exactly as they do; 0 = keep our "
                          "own loss/LR defaults and only swap the densification strategy.")
-    parser.add_argument("--sad-lambda-l2", type=float, default=0.0,
-                    help="additive L2 loss weight with SADGS's LRs (their opt.lambda_l2 is 6; default 0: "
-                         "0.8 L1 + 0.2 SSIM). Applied when "
+    parser.add_argument("--sad-lambda-l2", type=float, default=6.0,
+                    help="SADGS additive L2 loss weight (their opt.lambda_l2). Applied when "
                          "--densify-mode structure_aware and --sad-match-loss-lrs (else --lambda-l2 is used).")
     parser.add_argument("--lambda-l2", type=float, default=LossConfig.l2_weight,
                     help="additive L2 loss weight for non-SAD runs (0 = pure L1(+SSIM))")

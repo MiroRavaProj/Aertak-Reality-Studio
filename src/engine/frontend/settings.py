@@ -402,10 +402,10 @@ SETTINGS: tuple[Setting, ...] = (
             about="After growth, keep the splats whose removal changes the training images most. "
                   "1 keeps them all.",
             minimum=0.01, maximum=1.0, speed=0.01, fmt="%.2f"),
-    Setting("lambda_ssim", "SSIM weight", "loss", float, default=0.2,
+    Setting("lambda_ssim", "SSIM weight", "loss", float, default=0.3,
             about="Weight of the structural-similarity (SSIM) term in the loss; the "
                   "rest is per-pixel error.",
-            help="SSIM loss weight (default 0.2, with 0.8 L1); 0 = pure L1/L2",
+            help="SSIM loss weight (3DGS default 0.2); 0 = pure L2",
             minimum=0.0, maximum=1.0, speed=0.005, fmt="%.3f",
             note="0 = pure L1/L2"),
     Setting("log_every", "log every N iters", "loss", int, default=0,

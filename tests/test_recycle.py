@@ -188,15 +188,12 @@ def test_densify_ticks_are_the_events(control: str) -> None:
     assert _schedule(densify_mode=DensificationMode.NONE).densify_ticks() == []
 
 
-def test_flags_default_to_recycling_with_long_axis_splits_and_resolve() -> None:
+def test_flags_are_off_by_default_and_resolve() -> None:
     from engine.config.resolve import RunConfig
     from engine.frontend.cli import build_parser
 
     default = RunConfig.from_args(build_parser().parse_args(["--scene", "x"]), 10.0).recycle
-    assert default == RecycleConfig(split_rule="long-axis", growth="recycle") and default.recycles and default.long_axis
-    # --densify-mode none has no densify ticks: the default growth reads as the threshold's.
-    none = RunConfig.from_args(build_parser().parse_args(["--scene", "x", "--densify-mode", "none"]), 10.0).recycle
-    assert not none.recycles
+    assert default == RecycleConfig() and not default.recycles and not default.long_axis
     args = build_parser().parse_args(["--scene", "x", "--split-rule", "long-axis", "--densify-growth", "budget",
                                       "--recycle-churn", "0.2", "--budget-factor", "1.1"])
     cfg = RunConfig.from_args(args, 10.0).recycle
@@ -208,6 +205,7 @@ def test_flags_default_to_recycling_with_long_axis_splits_and_resolve() -> None:
 
 
 @pytest.mark.parametrize("argv, match", [
+    (["--densify-growth", "recycle", "--densify-mode", "none"], "--densify-mode none"),
     (["--recycle-churn", "1.5"], "--recycle-churn"),
     (["--budget-factor", "0.9"], "--budget-factor"),
 ])
