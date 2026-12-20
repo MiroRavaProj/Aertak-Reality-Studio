@@ -214,6 +214,7 @@ class Rasterizer(ComputePass):
                 depth_keys=r.depth_sort.keys_lo.storage,
                 depth_ids=r.depth_sort.values.storage,
                 depth_count=r.depth_count.storage,
+                visible_stats=r.visible_stats.storage,
                 cluster_visible=r.cluster_visible.storage,
                 filter_3D=primitive.filter_3d.storage,
                 mip_enabled=1 if config.mip_enabled else 0,
@@ -245,6 +246,7 @@ class Rasterizer(ComputePass):
                 depth_count=r.depth_count.storage,
                 tile_count_per_gaussian=r.tile_count_per_gaussian.storage,
                 tile_count_by_depth=r.tile_count_by_depth.storage,
+                visible_stats=r.visible_stats.storage,
                 max_splats=capacity)
 
         with self._marker_group("scan_tile_offsets"):
