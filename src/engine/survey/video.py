@@ -9,7 +9,7 @@ Run as ``python -m engine.survey.video VIDEO FOLDER RATE``: its own process, and
 part of the video, as decoding is what takes the time. While the sharpness changes (a video from the
 hand) every frame is looked at; while it does not (a steady drone) most are passed over, as every look at
 a 4K frame costs as much as decoding it. Frames are judged on the brightness the decoder gives, and a frame
-larger than 1080p is decoded by the graphics card where it can (:mod:`engine.survey.frames`).
+larger than 1080p is decoded by the graphics card when it is asked for (:mod:`engine.survey.frames`).
 
 Each part decides which photos to keep while it reads (:class:`engine.survey.choice.Walk`) and writes only
 those: it holds the frames of one window, not a file for every candidate. It starts reading a little before
@@ -74,7 +74,7 @@ BYTES_PER_PIXEL = 0.6  # Of such a JPEG, on the safe side.
 PROCESS_BYTES_PER_PIXEL = 150  # Of a frame, for each process: about 1.2 GB at 4K.
 STEADY, LOOKS, SKIP = 0.02, 3, 3  # So many looks in a row within this part of each other: pass over so many frames.
 MOST_WORKERS = 8
-HARDWARE_PIXELS = 1920 * 1088  # Larger frames are decoded by the graphics card: smaller ones are as fast without.
+HARDWARE_PIXELS = 1920 * 1088  # Larger frames go to the graphics card when it is asked for: smaller ones are as fast without.
 HARDWARE_WORKERS = 4  # Its decoder is one engine: more processes only wait for it (4K HEVC on an RTX 4090).
 HOLD = 8  # Frames a part holds before it lets go of those that cannot be chosen.
 LENS_LOOKS = 32  # Frames, spread over the video, that say what its lens alone leaves on an edge.

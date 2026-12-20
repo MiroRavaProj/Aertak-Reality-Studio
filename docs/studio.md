@@ -76,7 +76,10 @@ stretches, and the sharpest frame of each becomes a photo.
   along a plain wall still gives its photos. It is off because on a slow walk round a building the steady stretches
   it left out cost the model a seventh of its photos and a decibel of quality; tick it for a video that stands still
   for long.
-- Only the photos kept are written. A video larger than 1080p is decoded by the graphics card where it can.
+- Only the photos kept are written. The processor decodes the video. **Video on the graphics card** (Settings) decodes
+  a video larger than 1080p with the graphics card's decoder instead, which leaves the processor free; with a 16-core
+  processor it is no faster. Its pictures are exact only while nothing else uses the graphics card, so leave it off
+  while a model trains.
 - If parts of a walk are left out of the alignment, film it again more slowly, or take more photos.
 - The photos are saved in the project, also with **Leave the photos where they are**. The video is only read.
 - A folder of videos adds them all, each with a lens of its own. In a folder that also holds photos the videos are
