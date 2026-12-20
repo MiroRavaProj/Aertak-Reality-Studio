@@ -88,8 +88,7 @@ void bakeViews(
         float band = max(near, near_px * foot);
         // The eye in the world: -R^T t.
         float3 t = float3(view.r0.w, view.r1.w, view.r2.w);
-        float3 eye = -(float3(view.r0.x, view.r1.x, view.r2.x) * t.x + float3(view.r0.y, view.r1.y, view.r2.y) * t.y
-                       + float3(view.r0.z, view.r1.z, view.r2.z) * t.z);
+        float3 eye = -(view.r0.xyz * t.x + view.r1.xyz * t.y + view.r2.xyz * t.z);
         float3 ray = eye - x;
         float c = dot(n, ray) / max(length(ray), 1e-20);
         if (dot(n, n) == 0.0)
