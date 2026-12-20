@@ -166,11 +166,15 @@ def evaluate_test_views(
     *,
     render_dir: Path | None,
     with_lpips: bool = False,
+    aligned: bool = False,
     progress: Callable[[int, int], None] = lambda _d, _t: None,
     checkpoint: Checkpoint = uninterrupted,
 ) -> tuple[list[dict], dict]:
     """Per-view PSNR/SSIM over the held-out split, optionally dumping renders.
-    Metrics use the float render, not the PNG, so the 8-bit round trip cannot move a score."""
+    Metrics use the float render, not the PNG, so the 8-bit round trip cannot move a score.
+
+    ``aligned``: also score each photo warped onto its render first (``_al``, and colour-corrected after it,
+    ``_alcc``), as the calibration warp (#77) would place it."""
     checkpoint()
     pipeline.runtime.wait_for_idle()
     if render_dir is not None:
@@ -181,6 +185,10 @@ def evaluate_test_views(
         from engine.common import perceptual
         lpips_ready = perceptual.load()
 
+    aligner = None
+    if aligned and len(test_indices):
+        from engine.backend.render.calibration_warp import PhotoAligner
+        aligner = PhotoAligner(pipeline)
     per_view: list[dict] = []
     total = max(1, len(test_indices))
     for done, cam_i in enumerate(test_indices, start=1):
@@ -210,6 +218,9 @@ def evaluate_test_views(
         record["lpips"] = (perceptual.lpips(rendered, target)
                                 if lpips_ready else None)
         record.update(_corrected_scores(rendered, target, mask, lpips_ready))
+        if aligner is not None:
+            photo = full if full.shape[-1] == 4 else np.concatenate([full, np.ones_like(full[..., :1])], -1)
+            record.update(_aligned_scores(rendered, aligner.align(entry.camera, photo.astype(np.float32))))
         if render_dir is not None:
             name = f"cam_{cam_i:04d}.png"
             Image.fromarray((rendered * 255.0 + 0.5).astype(np.uint8),
@@ -240,6 +251,7 @@ def evaluate_test_views(
         "lpips_std_views": _std("lpips"),
         # The same scores with each photo's own colour taken out (#73): raw stays the reference.
         **{key: _mean(key) for key in CORRECTED_KEYS},
+        **({key: _mean(key) for key in ALIGNED_KEYS} if aligner is not None else {}),
         "psnr_cc_std_views": _std("psnr_cc"),
         "n_cc_identity_channels": int(sum(r.get("cc_identity_channels", 0) for r in per_view)),
         "overdraw": {key: _mean(key) for key in
@@ -324,6 +336,21 @@ def _corrected_scores(rendered: np.ndarray, target: np.ndarray, mask: np.ndarray
         from engine.common import perceptual
         out["lpips_cc"] = perceptual.lpips(corrected, target)
     return out
+
+
+ALIGNED_KEYS = ("psnr_al", "ssim_al", "gmsd_al", "detail_kept_al", "psnr_alcc", "ssim_alcc", "gmsd_alcc")
+
+
+def _aligned_scores(rendered: np.ndarray, aligned: np.ndarray) -> dict:
+    """Held-out scores against the photo brought onto the render by the calibration warp (#77), then also
+    with its colour taken out as ``cc`` does."""
+    target = aligned[..., :3]
+    mask = aligned[..., 3] > 0.75
+    corrected, _ = colour_corrected(rendered, target, mask)
+    return {"psnr_al": psnr_image(rendered, target), "ssim_al": ssim_image(rendered, target),
+            "gmsd_al": gmsd(rendered, target), "detail_kept_al": detail_kept(rendered, target),
+            "psnr_alcc": psnr_image(corrected, target), "ssim_alcc": ssim_image(corrected, target),
+            "gmsd_alcc": gmsd(corrected, target)}
 
 
 def measure_render_fps(pipeline: "TrainingPipeline", scene,

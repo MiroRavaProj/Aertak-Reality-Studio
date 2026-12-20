@@ -36,7 +36,9 @@ from engine.config.config import (
     POSITION_UNIT_PER_EXTENT,
     tracking_buffers,
     DensificationProperties,
+    IspConfig,
     IterationContextualVariables,
+    WarpConfig,
     StbnVariables,
 )
 from engine.config.config_types import DensificationMode, LearningRateRecipe
@@ -493,10 +495,18 @@ class TrainingApplication:
         return summary
 
     def _write_appearance(self) -> None:
-        """appearance.json: each training photo's fitted ISP as it was used, kept after training (#75)."""
+        """appearance.json: each training photo's fitted ISP as it was used, kept after training (#75); the
+        bilateral grids (#76) as appearance_grid.npy and the calibration warp (#77) as calibration_warp.json."""
+        self._write_calibration_warp()
         ppisp = getattr(self._pipeline, "ppisp", None)
         if ppisp is None:
             return
+        if ppisp.config.grid:
+            grids = ppisp.read_grid()
+            np.save(self.paths.root / "appearance_grid.npy", grids.astype(np.float16))
+            spread = grids[..., 0].reshape(len(grids), -1).std(axis=1)
+            print(f"[appearance] bilateral grids: exposure spread within a photo {np.median(spread):.3f} stops "
+                  f"median, {spread.max():.3f} largest -> appearance_grid.npy", flush=True)
         from engine.frontend.appearance import appearance_record, write_appearance
         images = self._sceneContext.colmapScene.images
         record = appearance_record(ppisp, [images[i].image_name for i in ppisp.views])
@@ -506,6 +516,33 @@ class TrainingApplication:
         print(f"[appearance] {len(record['photos'])} photos: exposure spread {s['exposure_std_stops']:.2f} stops "
               f"({s['exposure_min_stops']:+.2f} to {s['exposure_max_stops']:+.2f}), gauge {record['gauge']}, "
               f"colour {record['colour']} -> {path}", flush=True)
+
+    def _eval_aligned(self) -> bool:
+        """Whether the held-out scores are also taken with each photo aligned to its render (#77): 'auto' when
+        the training warped its photos."""
+        choice = getattr(self.args, "eval_align", "auto")
+        if choice == "auto":
+            return getattr(self._pipeline, "warp", None) is not None
+        return choice == "on"
+
+    def _write_calibration_warp(self) -> None:
+        warp = getattr(self._pipeline, "warp", None)
+        if warp is None:
+            return
+        images = self._sceneContext.colmapScene.images
+        report = warp.report()
+        for view in report["views"]:
+            view["name"] = images[view["view"]].image_name
+        report["table_mrad"] = {images[v].image_name: t.round(4).tolist()
+                                for v, t in zip(warp.views, warp.read_table())}
+        path = self.paths.root / "calibration_warp.json"
+        path.write_text(json.dumps(report, indent=1), encoding="utf-8")
+        fitted = report["views"]
+        if fitted:
+            mean = np.median([v["mean_px"] for v in fitted])
+            worst = max(fitted, key=lambda v: v["max_px"])
+            print(f"[warp] {len(fitted)} photos: median displacement {mean:.2f} px, largest "
+                  f"{worst['max_px']:.2f} px ({worst['name']}) -> {path}", flush=True)
 
     def _report_memory(self) -> dict:
         """Print and return the run's sort-pair demand, owned GPU bytes and VRAM use."""
@@ -658,6 +695,12 @@ class TrainingApplication:
                                     getattr(self._config, "mean_noise", None))
         # The split chain keeps the 3D gradients in buffers; the fused step (#94) does not.
         tracking["geometry_gradients"] = not getattr(self._config, "fused_step", False)
+        # The bilateral grid (#76): 147 KiB per training photo.
+        tracking["ppisp_grid"] = bool(ppisp_view_count) and getattr(self._config, "isp", IspConfig()).grid
+        # The calibration warp (#77): 8 B per pixel and a few hundred bytes per photo.
+        warp = getattr(self._config, "warp", WarpConfig())
+        tracking["warp_view_count"] = len(scene.train_indices) if warp.enabled else 0
+        tracking["warp_grid"] = warp.grid
 
         def cost(capacity: int) -> int:
             shape = {"max_splats": capacity, "width": scene.width,
@@ -962,6 +1005,7 @@ class TrainingApplication:
                 sceneContext.test_indices, self._targets.srgb,
                 render_dir=renders_dir,
                 with_lpips=bool(getattr(self.args, "eval_lpips", False)),
+                aligned=self._eval_aligned(),
                 progress=lambda done, total: self._publish_finalize(
                     f"held-out view {done}/{total}", 0.05 + 0.5 * done / max(total, 1)),
                 checkpoint=self._training_runtime.viewer.checkpoint,
@@ -983,6 +1027,10 @@ class TrainingApplication:
                       f"(lower = edges closer to the photos); with each photo's colour taken out "
                       f"{quality['psnr_cc']:.2f} dB, SSIM {quality['ssim_cc']:.4f} (cc), "
                       f"{quality['psnr_isp']:.2f} dB (isp, other half)", flush=True)
+            if quality.get("psnr_al") is not None:
+                print(f"[quality] with each photo aligned to its render (#77): {quality['psnr_al']:.2f} dB, "
+                      f"SSIM {quality['ssim_al']:.4f}, GMSD {quality['gmsd_al']:.4f}; and its colour taken out "
+                      f"{quality['psnr_alcc']:.2f} dB, SSIM {quality['ssim_alcc']:.4f} (alcc)", flush=True)
         else:
             psnr, count = eval_test_psnr_srgb(
                 self._pipeline, sceneContext.colmapScene,
@@ -1000,6 +1048,9 @@ class TrainingApplication:
                 # The same renders with each photo's colour taken out (#73).
                 "cc": {"psnr": quality.get("psnr_cc"), "ssim": quality.get("ssim_cc"),
                        "psnr_isp": quality.get("psnr_isp"), "ssim_isp": quality.get("ssim_isp")},
+                # Each photo aligned to its render first (#77), with --eval-align.
+                "aligned": {"psnr": quality.get("psnr_al"), "ssim": quality.get("ssim_al"),
+                            "psnr_cc": quality.get("psnr_alcc"), "ssim_cc": quality.get("ssim_alcc")},
                 "detail_kept": quality.get("detail_kept"),
                 "gmsd": quality.get("gmsd"),
                 "n_gaussians": count,
@@ -1308,7 +1359,7 @@ class TrainingLoop:
                     track_rendered=self._tracks_rendered(self.training_step),
                 ),
                 contextual_stbn=self._stbn_variables(camera_index),
-                ppisp_view_index=camera_index if self.ppisp_enabled else None,
+                ppisp_view_index=camera_index,
                 opacity_reg=self._opacity_reg(self.training_step),
                 mean_noise=self.mean_noise.scale_at(self.training_step, self.learning_rates.mean_ratio(
                     learning_rates, short=self.args.lr_recipe == LearningRateRecipe.SHORT)),
