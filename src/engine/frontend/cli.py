@@ -234,6 +234,9 @@ def build_parser() -> argparse.ArgumentParser:
                     help="weight that makes what the photos show solid, so that black surfaces do not become "
                          "holes, strongest where they are dark; the sky and masked pixels are left out, "
                          "and --w-alpha > 0 replaces it. 0 = off")
+    parser.add_argument("--depth-points", type=float, default=LossConfig.depth_points_weight,
+                        help="weight that pulls the rendered surface to the alignment's 3D points seen in each "
+                             "photo (needs a COLMAP alignment with its observations); 0 = off")
     parser.add_argument("--sky-model", default="", metavar="FILE",
                         help="SkyWater-Seg ONNX file: keep the photos' sky empty instead of learning it")
     _shared(parser, "lambda_ssim")
