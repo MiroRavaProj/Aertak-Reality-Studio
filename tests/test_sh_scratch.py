@@ -81,7 +81,8 @@ def test_allocator_shrinks_scratch_not_persistent_moments(monkeypatch, degree) -
                                   max_sort_pairs=1, sh_rest_floats=rest_floats)
 
     assert allocated.densification.scratch_arena.capacity_bytes == 1_120_000_000
-    assert allocations["densification.scratch_arena"] == 1_120_000_000
+    assert allocations["raster_checkpoints"] == 1_120_000_000   # the arena lives in the checkpoints (#121)
+    assert "densification.scratch_arena" not in allocations
     if degree:
         assert allocations["sh.adam_rest"] == capacity * rest_floats * 8
         assert allocations["sh.features_rest"] == capacity * ((rest_floats + 1) // 2) * 4

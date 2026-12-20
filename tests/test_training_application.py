@@ -225,7 +225,7 @@ def test_pipeline_factory_separates_configuration_ownership(monkeypatch) -> None
         "--w-alpha", "0.4", "--w-solid", "0.2", "--opacity-reg", "0.03", "--scale-reg", "0.07",
         "--densify-mode", "structure_aware", "--sad-lambda-l2", "1.5",
     )
-    scene = Namespace(width=64, height=32, train_indices=[0, 1])
+    scene = Namespace(width=64, height=32, train_indices=[0, 1], mean_pixels=lambda: 64 * 32)
 
     result = create_pipeline(device="device", gpu_lock="lock", scene=scene,
                              max_splats=123, config=RunConfig.from_args(args, 1.0))
@@ -271,7 +271,7 @@ def test_pipeline_factory_ensures_stbn_before_constructing_pipeline(monkeypatch)
         lambda **kwargs: order.append("pipeline") or "ok",
     )
     args = _parse("--preset", "ultrafast")
-    scene = Namespace(width=64, height=32, train_indices=[0, 1])
+    scene = Namespace(width=64, height=32, train_indices=[0, 1], mean_pixels=lambda: 64 * 32)
 
     assert create_pipeline(
         device="device", gpu_lock="lock", scene=scene,
@@ -551,13 +551,16 @@ def test_prepare_run_creates_viewer_only_when_absent() -> None:
         assert steps == expected
 
 
-def test_photos_are_kept_as_decoded_and_read_as_before(tmp_path) -> None:
-    """A run keeps every photo for its whole length: as float32 they took 4 times the memory of 8 bits."""
+@pytest.mark.parametrize("common_size", [True, False])
+def test_photos_are_kept_as_decoded_and_read_as_before(tmp_path, common_size) -> None:
+    """A run keeps every photo for its whole length: as float32 they took 4 times the memory of 8 bits.
+    Views of one size are read at the size asked for; views of several sizes each at their own (#53)."""
     from engine.data.colmap import load_colmap, load_colmap_image
-    scene = load_colmap(write_colmap_scene(tmp_path / "scene"))
+    scene = load_colmap(write_colmap_scene(tmp_path / "scene"), common_size=common_size)
     targets = TargetDataset(scene, 40, 30, use_alpha=False)
-    assert targets.host_image_bytes()["decoded_images_bytes"] == len(scene.images) * 40 * 30 * 3
+    sizes = [(40, 30) if common_size else e.camera.image_size for e in scene.images]
+    assert targets.host_image_bytes()["decoded_images_bytes"] == sum(w * h * 3 for w, h in sizes)
     assert len(targets.srgb) == len(scene.images)
-    for i, entry in enumerate(scene.images):
-        before = load_colmap_image(entry, scene.image_dir, 40, 30)
+    for i, (entry, size) in enumerate(zip(scene.images, sizes)):
+        before = load_colmap_image(entry, scene.image_dir, *size)
         assert targets.srgb[i].dtype == np.float32 and np.array_equal(targets.srgb[i], before)

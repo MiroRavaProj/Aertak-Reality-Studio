@@ -4,7 +4,8 @@
 feature_extractor (OPENCV camera per group, focal length from EXIF, SIFT at most 2,000 px) and
 matches_importer (the planned pairs, verified) write. The database grows: photos with features
 and pairs already verified are kept. A panorama's working copy is the sheet of its faces
-(:mod:`engine.sfm.cube`); it stays one image, with the features of all six."""
+(:mod:`engine.sfm.cube`); it stays one image, with the features of all six. A fisheye's features are
+found on pinhole faces cut from it and taken back to its own pixels (:mod:`engine.sfm.fisheye`)."""
 from __future__ import annotations
 
 import time
@@ -18,8 +19,10 @@ import numpy as np
 import slangpy as spy
 from PIL import Image
 
+from engine.data.sky import at_points
 from engine.sfm import cube
-from engine.sfm.database import OPENCV, Database, pair_id
+from engine.sfm import fisheye as fe
+from engine.sfm.database import OPENCV, OPENCV_FISHEYE, Database, pair_id
 from engine.sfm.features import Features, Sift, SiftOptions
 from engine.sfm.gpu import Gpu
 from engine.sfm.matching import CPU, Matcher, MatchOptions, count_cpu
@@ -69,7 +72,8 @@ BLOCK = 4096  # Pairs matched at once.
 FOCAL_BAND = (0.1, 100.0)  # A focal length from EXIF outside so many times the long side is not believed.
 _UNIT_MM = {2: 25.4, 3: 10.0, 4: 1.0, 5: 0.001}  # FocalPlaneResolutionUnit: inch, cm, mm, micrometre.
 FOCAL_SOURCES = {"35mm": "from the 35 mm value", "focal plane": "from the focal length and focal plane resolution",
-                 "guess": "guessed"}
+                 "guess": "guessed", "circle": "from its image circle, taken as 180 degrees across",
+                 "diagonal": "from its diagonal, taken as 180 degrees across"}
 
 
 def exif_focal(path: Path, width: int, height: int) -> tuple[float, str]:
@@ -114,6 +118,18 @@ def camera_prior(path: Path, width: int, height: int) -> tuple[np.ndarray, bool]
     return np.array([focal, focal, width / 2, height / 2, 0, 0, 0, 0], np.float64), prior
 
 
+def fisheye_prior(path: Path, width: int, height: int) -> tuple[np.ndarray, bool, str, fe.Circle | None]:
+    """A fisheye's OPENCV_FISHEYE parameters (equidistant), whether its focal length came from EXIF,
+    from where, and its image circle (None when the picture fills the frame): EXIF's focal length is
+    an equidistant lens's too (r = f theta), else 180 degrees across its circle or diagonal."""
+    circle = fe.circle_of(_gray(path))
+    focal, source = exif_focal(path, width, height)
+    prior = focal > 0
+    if not prior:
+        focal, source = fe.guess_focal(width, height, circle), "circle" if circle is not None else "diagonal"
+    return fe.start_params(width, height, focal, circle), prior, source, circle
+
+
 def largest_scale(keypoints: np.ndarray, descriptors: np.ndarray, rows: int = LARGEST) -> np.ndarray:
     """The ``rows`` descriptors of largest scale (the determinant of the keypoint's affine shape,
     columns 2 to 5), largest first, ties by row: the most repeatable features of a photo."""
@@ -138,20 +154,25 @@ class Correspondences:
                  stopped: Callable[[], bool] = lambda: False,
                  sky: Callable[[str], np.ndarray | None] = lambda name: None,
                  panoramas: set[str] | frozenset[str] = frozenset(), hide_below: float = 0.0,
-                 quality: AlignQuality = QUALITY[DEFAULT_QUALITY], log: Callable[[str], None] = lambda line: None) -> None:
+                 quality: AlignQuality = QUALITY[DEFAULT_QUALITY], log: Callable[[str], None] = lambda line: None,
+                 fisheyes: set[str] | frozenset[str] = frozenset()) -> None:
         """``panoramas``: the photos whose working copy is a sheet; ``sky`` gives six masks for them.
+        ``fisheyes``: the photos taken through a fisheye lens (OPENCV_FISHEYE cameras).
         ``hide_below``: no features within so many degrees of straight down in them. ``quality``: the
         size the features of the other photos are found at, and how many. ``log``: where each new
         camera's focal length and its source are told."""
         self.gpu, self.database, self.images = gpu, Path(database), Path(images)
         self.progress, self.stopped, self.sky, self.log = progress, stopped, sky, log
-        self.panoramas, self.hide_below = panoramas, float(hide_below)
+        self.panoramas, self.hide_below, self.fisheyes = panoramas, float(hide_below), fisheyes
+        self.lenses: dict[str, tuple[np.ndarray, fe.Circle | None]] = {}  # A fisheye's start lens and circle.
+        self.circles: dict[int, fe.Circle | None] = {}  # By camera.
         self.quality, self.feature_size = quality, int(quality.size)
         self.sift = Sift(gpu.commands, gpu.kernels, quality.sift())
         self.matcher = Matcher(gpu.commands, gpu.kernels, MatchOptions())
         self.features: dict[str, Features] = {}  # Those with descriptors on the GPU.
         self.resident = RESIDENT
         self.sizes: dict[str, tuple[int, int]] = {}
+        self.sizes_stored: dict[str, tuple[int, int]] = {}  # Of fisheyes, before their features are found.
         self.largest: dict[str, np.ndarray] = {}  # Each photo's LARGEST largest-scale descriptors.
 
     def close(self) -> None:
@@ -181,15 +202,27 @@ class Correspondences:
                     continue
                 if key not in camera_of:
                     w, h = Image.open(self.images / name).size
-                    whole = name in self.panoramas
-                    params, prior = ((cube.camera_params(h // cube.ROWS), True) if whole
-                                     else camera_prior(self.images / name, w, h))
-                    if not whole:
+                    whole, wide = name in self.panoramas, name in self.fisheyes
+                    title = f"camera {' '.join(key.split('|')[1:2]) or 'without a name'} {w}x{h}"
+                    if wide:
+                        params, prior, source, circle = fisheye_prior(self.images / name, w, h)
+                        seen = np.degrees(fe.theta_max(params, w, h, circle))
+                        self.log(f"{title}, a fisheye: focal {params[0]:,.0f} px {FOCAL_SOURCES[source]}, "
+                                 + (f"image circle of {circle.radius:,.0f} px" if circle else "no image circle")
+                                 + f", up to {seen:.0f} degrees from its axis")
+                    else:
+                        params, prior = ((cube.camera_params(h // cube.ROWS), True) if whole
+                                         else camera_prior(self.images / name, w, h))
+                    if not whole and not wide:
                         source = exif_focal(self.images / name, w, h)[1]
-                        self.log(f"camera {' '.join(key.split('|')[1:2]) or 'without a name'} {w}x{h}: "
-                                 f"focal {params[0]:,.0f} px {FOCAL_SOURCES[source]}")
-                    camera_of[key] = db.add_camera(w, h, params, prior, cube.CUBE if whole else OPENCV)
+                        self.log(f"{title}: focal {params[0]:,.0f} px {FOCAL_SOURCES[source]}")
+                    camera_of[key] = db.add_camera(w, h, params, prior,
+                                                   cube.CUBE if whole else OPENCV_FISHEYE if wide else OPENCV)
+                    if wide:
+                        self.circles[camera_of[key]] = circle
+                        db.set_circle(camera_of[key], circle)
                 ids[name] = db.add_image(name, camera_of[key], positions.get(name))
+            self._read_lenses(db, [n for n in todo if n in self.fisheyes])
             recorded = {c for (c,) in db.db.execute("select camera_id from aertak_extraction")}
             for camera, model, longest in db.db.execute(
                     "select camera_id, model, max(width, height) from cameras").fetchall():
@@ -202,12 +235,14 @@ class Correspondences:
                 loaded = zip(todo, pool.map(self._load_image, todo))
                 following = next(loaded, None)
                 for k in range(len(todo)):
-                    (name, (image, size, sky)), following = following, next(loaded, None)
+                    (name, (image, size, sky, faces)), following = following, next(loaded, None)
                     if self.stopped():
                         raise RuntimeError("stopped")
                     # The next photo's pyramid is made while this one's results are read.
-                    ahead = following[1][0] if following and following[0] not in self.panoramas else None
+                    ahead = following[1][0] if following and following[1][3] is None \
+                        and following[0] not in self.panoramas else None
                     features = (self._cube_features(image, sky) if name in self.panoramas
+                                else self._fisheye_features(name, image, sky, faces) if faces is not None
                                 else self.sift.extract(image, sky, ahead))
                     if image.shape[::-1] != size:
                         features.keypoints[:, [0, 2, 3]] *= size[0] / image.shape[1]
@@ -247,6 +282,48 @@ class Correspondences:
         if not sum(map(len, keypoints)):
             return Features(np.zeros((0, 6), np.float32), None)
         return Features(np.concatenate(keypoints), self._upload(np.concatenate(descriptors)))
+
+    def _fisheye_features(self, name: str, image: np.ndarray, sky: np.ndarray | None,
+                          faces: list[np.ndarray]) -> Features:
+        """The features of a fisheye's faces, in pixels of ``image`` (the fisheye as its features are
+        found), each kept on the face its direction falls on and where the lens shows the scene."""
+        lens, cuts = self._cuts(name, image.shape[1], image.shape[0])
+        keypoints, descriptors = [], []
+        usual, self.sift.options = self.sift.options, self.quality.sift(faces=True)
+        try:
+            for c, face in zip(cuts, faces):
+                found = self.sift.extract(face)
+                if not len(found.keypoints):
+                    continue
+                own, keep = fe.to_fisheye(found.keypoints, lens, c)
+                keep &= ~at_points(sky, own[:, 0], own[:, 1], image.shape[1], image.shape[0])
+                keypoints.append(own[keep])
+                descriptors.append(found.read_descriptors()[keep])
+        finally:
+            self.sift.options = usual
+        if not sum(map(len, keypoints)):
+            return Features(np.zeros((0, 6), np.float32), None)
+        return Features(np.concatenate(keypoints), self._upload(np.concatenate(descriptors)))
+
+    def _cuts(self, name: str, width: int, height: int) -> tuple[np.ndarray, list[fe.FaceCut]]:
+        """A fisheye's start lens in pixels of its picture ``width`` pixels wide, and its faces' cuts."""
+        params, circle = self.lenses[name]
+        lens, circle = fe.scaled(params, circle, width / self.sizes_stored[name][0])
+        return lens, fe.cuts_for(lens, width, height, circle)
+
+    def _read_lenses(self, db: Database, names: list[str]) -> None:
+        """The start lens of these fisheyes, and their camera's image circle (found again in one of its
+        photos when the camera was made before)."""
+        camera_of = db.camera_of()
+        for name in names:
+            camera = camera_of[name]
+            width, height, blob = db.db.execute("select width, height, params from cameras where camera_id = ?",
+                                                (camera,)).fetchone()
+            if camera not in self.circles:
+                known = db.circles().get(camera)
+                self.circles[camera] = fe.Circle(*known) if known else fe.circle_of(_gray(self.images / name))
+            self.lenses[name] = np.frombuffer(blob, np.float64).copy(), self.circles[camera]
+            self.sizes_stored[name] = (int(width), int(height))
 
     def _upload(self, descriptors: np.ndarray):
         buffer = self.gpu.device.create_buffer(size=descriptors.nbytes, usage=_USAGE)
@@ -327,14 +404,19 @@ class Correspondences:
         """Stored pixels in a pixel of the image the features of a photo ``longest`` pixels long are found in."""
         return max(1.0, longest / self.feature_size)
 
-    def _load_image(self, name: str) -> tuple[np.ndarray, tuple[int, int], np.ndarray | None]:
-        """The photo in grey in [0, 1], at most ``feature_size`` pixels, its own size, and its sky."""
+    def _load_image(self, name: str) -> tuple[np.ndarray, tuple[int, int], np.ndarray | None, list | None]:
+        """The photo in grey in [0, 1], at most ``feature_size`` pixels, its own size, its sky, and a
+        fisheye's faces (None for others)."""
         image = _gray(self.images / name)
         height, width = image.shape
         scale = 1.0 if name in self.panoramas else max(width, height) / self.feature_size
         if scale > 1:
             image = cv2.resize(image, (round(width / scale), round(height / scale)), interpolation=cv2.INTER_AREA)
-        return image.astype(np.float32) / 255, (width, height), self.sky(name)
+        image = image.astype(np.float32) / 255
+        faces = None
+        if name in self.fisheyes:
+            faces = fe.cut(image, self._cuts(name, image.shape[1], image.shape[0])[1])
+        return image, (width, height), self.sky(name), faces
 
     def match(self, pairs: list[tuple[str, str]]) -> float:
         """Matches and two-view geometry of the pairs not verified yet, in blocks whose photos'
@@ -349,6 +431,7 @@ class Correspondences:
             todo = sorted({tuple(sorted((a, b), key=ids.get)) for a, b in pairs
                            if a in ids and b in ids and a != b and pair_id(ids[a], ids[b]) not in done},
                           key=lambda pair: (ids[pair[0]], ids[pair[1]]))
+            lenses = self._lenses(db)
             matched = 0
             for part in self._blocks(todo, db, ids):
                 if self.stopped():
@@ -364,13 +447,21 @@ class Correspondences:
                                              np.array([(index[a], index[b]) for a, b in part]),
                                              np.array([pair_id(ids[a], ids[b]) for a, b in part]),
                                              np.array([n in self.panoramas for n in names]),
-                                             np.array([scale_of[camera_of[n]] for n in names]))
+                                             np.array([scale_of[camera_of[n]] for n in names]),
+                                             [lenses.get(camera_of[n]) for n in names])
                 for (a, b), r in zip(part, results):
                     db.write_pair(ids[a], ids[b], r.matches, r.inliers, r.config, r.F, r.H)
                 db.commit()
                 matched += len(part)
                 self.progress(matched, len(todo))
         return time.perf_counter() - started
+
+    def _lenses(self, db: Database) -> dict[int, np.ndarray]:
+        """Each fisheye camera's start lens (parameters in stored pixels), by camera: its matches are
+        verified on the directions it gives. Verification fits a fundamental matrix to those, which takes
+        up a wrong focal length near the middle: the adjustment finds the lens."""
+        return {c: np.frombuffer(blob, np.float64).copy() for c, blob in
+                db.db.execute("select camera_id, params from cameras where model = ?", (OPENCV_FISHEYE,))}
 
     def _blocks(self, todo: list[tuple[str, str]], db: Database, ids: dict[str, int]):
         """Runs of at most BLOCK pairs whose photos' descriptors fit in ``resident`` bytes."""
