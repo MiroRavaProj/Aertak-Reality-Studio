@@ -659,7 +659,13 @@ class SurveyEngine(threading.Thread):
             (self.scene / "sparse" / "0" / "fisheye.json").write_text(json.dumps({"cameras": angles}, indent=1),
                                                                       encoding="utf-8")
         if originals and self.opts.hide_below > 0:
-            (self.scene / "images" / cube.BELOW_FILE).write_text(json.dumps({"hide_below": self.opts.hide_below}))
+            from engine.survey.insta360 import lens_down, rig_of
+            frames = {cube.split_name(n)[0] for n in io.read_model(self.scene / "sparse" / "0").names
+                      if (cube.split_name(n)[1] or 0) >= len(cube.FACES)}
+            # A rig frame's lenses (#56): which way straight down is in each.
+            down = {n: lens_down(rig) for n in frames if n in originals and (rig := rig_of(originals[n]))}
+            (self.scene / "images" / cube.BELOW_FILE).write_text(json.dumps(
+                {"hide_below": self.opts.hide_below, **({"lens_down": down} if down else {})}))
 
     def _tile(self):
         """Spatial tiles to train in turn, when there are more photos than one tile holds. The appearance

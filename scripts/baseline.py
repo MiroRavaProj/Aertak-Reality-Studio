@@ -5,6 +5,7 @@
     python scripts/baseline.py train   SCENE OUT [--api ...]
     python scripts/baseline.py lenses  MODEL PHOTOS OUT [--api ...]
     python scripts/baseline.py faces   FISHEYE_SCENE OUT [--api ...]
+    python scripts/baseline.py rig     LENS_SCENE PHOTOS OUT [--api ...]
 
 lenses: one aligned model with its distortion (OPENCV, FULL_OPENCV), made into a scene with the lens kept and
 one with it removed, both trained the same way, and both models scored on the removed scene's held-out
@@ -13,6 +14,10 @@ pictures (the undistorted ones): one reference for both (#54).
 faces: a fisheye scene trained as it is, against five pinhole faces cut from the same pictures (front, and four
 tilted 55 degrees, all at the fisheye's own focal length) trained as photos; the held-out fisheyes' faces are
 left out, and both models are scored on the held-out fisheye pictures inside their image circle (#55).
+
+rig: a two-lens 360° recording's scene of rig frames (each lens a Mei camera, #56), trained as it is, against the
+panorama's six cube faces cut from the same frames stitched, at the same poses; both models are scored on the
+held-out frames' lens pictures (inside their circle) and on their faces.
 
 REFERENCE and RUN are COLMAP models, text or binary, from any program: photos are paired by name and the two
 frames fitted by a similarity (seven numbers), so neither the origin, the axes nor the scale have to agree."""
@@ -315,6 +320,73 @@ def faces(scene: Path, out: Path, api: str) -> dict:
     return result
 
 
+def rig_faces(scene: Path, photos: Path, out: Path, size: int = 1600) -> Path:
+    """The panorama's six faces of each rig frame of ``scene``, from its first lens's pose, cut from the frame stitched
+    (``photos``: the rig frames), as the scene of a panorama would have them."""
+    import cv2
+
+    from engine.sfm import cube
+    from engine.sfm.cutting import _panorama
+    from engine.survey import colmap_io as io
+    from engine.survey import insta360
+    model = io.read_model(model_folder(scene))
+    sources = _photos_by_name(photos)
+    rig = insta360.rig_of(next(iter(sources.values())))
+    (out / "images").mkdir(parents=True, exist_ok=True)
+    rows = {}
+    for name, rot, centre in zip(model.names, model.rotations, model.centres):
+        frame, lens = cube.split_name(name)
+        rows.setdefault(frame, {})[lens - len(cube.FACES)] = (rot, centre)
+    names, rots, cents = [], [], []
+    for frame, lenses in sorted(rows.items()):
+        (r0, c0), (_, c1) = lenses[0], lenses[1]
+        turn, centre = insta360.lens_place(rig, 0, np.linalg.norm(c1 - c0) / rig.apart)
+        rot = turn.T @ r0
+        middle = c0 - rot.T @ centre
+        width = cube.width_of(sources[cube.original_name(Path(frame).name)])
+        face = cube.face_size(width, size)
+        for k, picture in enumerate(cube.cut(_panorama(sources[cube.original_name(Path(frame).name)]), face, face / 2)):
+            names.append(cube.face_name(frame, k))
+            target = out / "images" / names[-1]
+            target.parent.mkdir(parents=True, exist_ok=True)
+            cv2.imwrite(str(target), picture, [cv2.IMWRITE_JPEG_QUALITY, 95, cv2.IMWRITE_JPEG_SAMPLING_FACTOR,
+                                               cv2.IMWRITE_JPEG_SAMPLING_FACTOR_444])
+            rots.append(cube.ROTATIONS[k] @ rot)
+            cents.append(middle)
+    faced = io.Model(names=names, image_ids=list(range(1, len(names) + 1)), camera_ids=[1] * len(names),
+                     rotations=np.array(rots), centres=np.array(cents), points=model.points, colours=model.colours,
+                     cameras_bin=io.write_cameras([(1, 1, face, face, (face / 2, face / 2, face / 2, face / 2))]))
+    io.write_model(faced, out / "sparse" / "0")
+    return out
+
+
+def rig(scene: Path, photos: Path, out: Path, api: str) -> dict:
+    """Each lens against the stitched panorama's faces, at the same poses (module docstring)."""
+    import shutil
+    result: dict = {**setup(api), "scene": str(scene)}
+    face_scene = out / "faces" / "scene"
+    if not (face_scene / "sparse" / "0").is_dir():
+        shutil.rmtree(face_scene, ignore_errors=True)
+        rig_faces(scene, photos, face_scene)
+    runs, models = {}, {}
+    for kind, where in (("lenses", scene), ("faces", face_scene)):
+        report, models[kind] = train_with_model(where, out / kind, api)
+        runs[kind] = {"views": len(load_names(where)), "train_s": report.get("timing", {}).get("train_active_s"),
+                      "splats": report.get("model", {}).get("n_gaussians"),
+                      "own": {k: report["quality"].get(k) for k in ("psnr_srgb", "ssim_srgb")}}
+    for kind in runs:
+        runs[kind]["on_held_out_lenses"] = held_out_score(models[kind], scene, api)
+        runs[kind]["on_held_out_faces"] = held_out_score(models[kind], face_scene, api)
+    result.update(runs)
+    (out / "rig.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
+    return result
+
+
+def load_names(scene: Path) -> list[str]:
+    from engine.survey import colmap_io as io
+    return io.read_model(model_folder(scene)).names
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="do", required=True)
@@ -337,6 +409,11 @@ def main() -> None:
     c.add_argument("scene", type=Path)
     c.add_argument("out", type=Path)
     c.add_argument("--api", choices=("vulkan", "d3d12", "metal"), default="metal" if sys.platform == "darwin" else "vulkan")
+    c = sub.add_parser("rig")
+    c.add_argument("scene", type=Path)
+    c.add_argument("photos", type=Path)
+    c.add_argument("out", type=Path)
+    c.add_argument("--api", choices=("vulkan", "d3d12", "metal"), default="metal" if sys.platform == "darwin" else "vulkan")
     c = sub.add_parser("compare")
     c.add_argument("reference", type=Path)
     c.add_argument("run", type=Path)
@@ -352,6 +429,8 @@ def main() -> None:
                   f"taken out: {q['psnr_cc']:.3f} dB, SSIM {q['ssim_cc']:.4f} (cc), {q['psnr_isp']:.3f} dB (isp)")
     elif a.do == "faces":
         print(json.dumps(faces(a.scene, a.out, a.api), indent=2))
+    elif a.do == "rig":
+        print(json.dumps(rig(a.scene, a.photos, a.out, a.api), indent=2))
     elif a.do == "lenses":
         print(json.dumps(lenses(a.model, a.photos, a.out, a.api), indent=2))
     else:

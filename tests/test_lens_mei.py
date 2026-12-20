@@ -122,3 +122,74 @@ def test_the_mei_jacobian_is_the_projections_derivative(gpu_device, name) -> Non
             fd = (D.mei_direction(p + step, lens.xi, lens.k, lens.p)
                   - D.mei_direction(p - step, lens.xi, lens.k, lens.p))[:, row] / 2e-6
             np.testing.assert_allclose(jac[:, axis], fd, rtol=2e-3, atol=2e-4)
+
+
+def _mei_camera(side: int = 160):
+    from engine.data.colmap import _projection_matrix
+    from engine.data.dataset import Camera, simple_camera
+    params = _params(_calibrated("level"), side)
+    base = simple_camera(side, side, eye=(0.0, 0.0, -3.0), target=(0.0, 0.0, 0.0))
+    return Camera(base.view_matrix, _projection_matrix(*params[:4], side, side, 0.01, 100.0), (side, side),
+                  lens=D.lens_of("MEI", params, side, side)), params
+
+
+@pytest.mark.gpu
+def test_the_mei_camera_reads_back_as_python_packs_it(gpu_device) -> None:
+    import slangpy as spy
+    from engine.backend.render.camera_data import CAMERA_BYTES, LENS_MEI, pack_camera
+    camera, _ = _mei_camera()
+    packed = pack_camera(camera)
+    assert packed[35:36].view(np.uint32)[0] == LENS_MEI and packed.nbytes == CAMERA_BYTES
+    buffer = gpu_device.create_buffer(size=CAMERA_BYTES, usage=spy.BufferUsage.shader_resource)
+    buffer.copy_from_numpy(packed.view(np.uint8))
+    fields = gpu_device.create_buffer(size=CAMERA_BYTES, usage=spy.BufferUsage.unordered_access)
+    kernel = gpu_device.create_compute_kernel(gpu_device.slang_session.load_program(str(SHADER), ["readCamera"]))
+    kernel.dispatch(thread_count=[1, 1, 1], camera=buffer, fields=fields)
+    assert fields.to_numpy().view(np.uint32).tolist() == packed.view(np.uint32).tolist()
+
+
+@pytest.mark.gpu
+def test_the_mei_camera_draws_splats_where_its_lens_sees_them(gpu_device) -> None:
+    """Small splats beside and behind the lens's plane land on the pixel the calibration's projection gives."""
+    from test_lens_render import _render
+    camera, params = _mei_camera()
+    view = np.asarray(camera.view_matrix, np.float64)
+    eye = -view[:3, :3].T @ view[:3, 3]
+    angles = np.radians([0.0, 50.0, 85.0, -95.0])
+    local = np.column_stack([3 * np.sin(angles), 0.6 * np.sin(angles), 3 * np.cos(angles)])
+    calibrated, side = _calibrated("level"), 160
+    u, v = calibrated.project(local, side)
+    pixels = np.column_stack([u, v]) + 0.5  # The calibration's pixel centres are whole numbers.
+    n = len(angles)
+    splats = dict(means=(eye + local @ view[:3, :3]).astype(np.float32),
+                  log_scales=np.log(np.full((n, 3), 0.008, np.float32)),
+                  rot_quats=np.tile(np.float32([[1, 0, 0, 0]]), (n, 1)), opacities=np.full(n, 0.9, np.float32),
+                  color_logits=np.zeros((n, 3), np.float32))
+    alpha = _render(gpu_device, camera, False, splats)[..., 3]
+    ys, xs = np.mgrid[0:side, 0:side] + 0.5
+    for pixel in pixels:
+        near = np.hypot(xs - pixel[0], ys - pixel[1]) < 5
+        assert alpha[near].sum() > 0.3, pixel
+        centre = np.array([(xs * alpha)[near].sum(), (ys * alpha)[near].sum()]) / alpha[near].sum()
+        np.testing.assert_allclose(centre, pixel, atol=0.35)
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("fused", [False, True], ids=["split", "fused"])
+def test_a_mei_camera_trains(gpu_device, fused) -> None:
+    from _pipeline_testkit import TestPipeline
+    from test_lens_render import _around
+    camera, _ = _mei_camera()
+    target = np.random.default_rng(4).uniform(0, 1, (160, 160, 3)).astype(np.float32)
+    pipeline = TestPipeline(device=gpu_device, width=160, height=160, max_splats=256, fused_step=fused)
+    pipeline.set_gaussians(**_around())
+    before = pipeline.primitives.read()
+    for _ in range(3):
+        pipeline.targets.set_image(target)
+        pipeline.train_step(camera)
+    pipeline.runtime.wait_for_idle()
+    assert pipeline.rasterizer.lens == 3
+    after = pipeline.primitives.read()
+    for name in after.dtype.names:
+        assert np.isfinite(after[name][:200]).all(), name
+    assert not np.array_equal(after["mean"][:200], before["mean"][:200])

@@ -247,7 +247,8 @@ def undistort_model(model_dir: Path, images: Path, out: Path, max_size: int,
     faces stay pinholes. Without ``sources`` a camera whose lens is removed gets the pictures it got
     before #53: its reduced copies remapped bilinearly straight to the training size, JPEG quality 98.
     A rig frame (#56, a panorama whose original is the two lens pictures of a 360 camera) becomes two Mei cameras
-    with each lens's own picture, ``metre`` model units per metre apart as the rig's lenses are."""
+    with each lens's own picture, ``metre`` model units per metre apart as the rig's lenses are, each picture as sharp
+    in its middle as the panorama's faces would be."""
     model = io.read_model(model_dir)
     copies = sources is None  # The pictures as before #53 (see above).
     sources = sources or {}
@@ -260,8 +261,10 @@ def undistort_model(model_dir: Path, images: Path, out: Path, max_size: int,
     for cid, mid, w, h, params in records:
         if mid == cube.CUBE and (rig := _rig(originals, names_of.get(cid, []))):
             from engine.survey.insta360 import lens_params
+            from engine.survey.insta360 import lens_side
             side = cube.width_of(originals[names_of[cid][0]]) // 2
-            size = min(side, max_size) if max_size > 0 else side
+            # As sharp in the middle as the panorama's faces would be: as many pixels a frame as its six.
+            size = lens_side(rig, side, cube.face_size(2 * side, max_size if max_size > 0 else 2 * side) / 2)
             rigs[cid] = (rig, (spare + 1, spare + 2), size)
             for k in range(2):
                 cameras.append((spare + 1 + k, MEI, size, size, lens_params(rig, k, size)))

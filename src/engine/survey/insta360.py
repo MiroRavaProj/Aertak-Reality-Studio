@@ -588,6 +588,18 @@ def lens_params(rig: Rig, lens: int, side: int) -> list[float]:
             *(*n.radial, 0.0, 0.0, 0.0, 0.0, 0.0)[:5], *n.tangential[:2]]
 
 
+def lens_down(rig: Rig) -> list[list[float]]:
+    """Straight down below the camera (the panorama's y) in each lens's frame."""
+    return [(lens_place(rig, n)[0] @ np.array([0.0, 1.0, 0.0])).tolist() for n in range(2)]
+
+
+def lens_side(rig: Rig, side: int, focal: float) -> int:
+    """Pixels of the lens pictures, at most their own ``side``, that are as sharp in the middle as a pinhole of
+    ``focal`` pixels (a panorama's cube faces): there a Mei lens has ``fx / (1 + xi)`` pixels a radian."""
+    sharpest = max(n.focal[0] * side / n.side / (1 + n.xi) for n in rig.lenses)
+    return max(2, min(side, round(side * focal / sharpest)))
+
+
 def frame_turn(rig: Rig) -> np.ndarray:
     """The turn from a stitched panorama's frame (x right, y down, z to its middle) to the camera's (z where the first
     lens looks)."""

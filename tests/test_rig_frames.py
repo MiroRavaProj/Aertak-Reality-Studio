@@ -66,17 +66,21 @@ def test_a_rig_frame_becomes_two_mei_cameras_at_the_lenses_places(tmp_path, metr
     images = tmp_path / "images"
     images.mkdir()
     seen = []
-    undistort_model(tmp_path / "sparse", images, tmp_path / "out", 160, lambda k, n: seen.append((k, n)),
+    undistort_model(tmp_path / "sparse", images, tmp_path / "out", 100, lambda k, n: seen.append((k, n)),
                     originals=dict(zip(names, paths)), metre=metre)
     assert seen[-1] == (2, 2)
     out = io.read_model(tmp_path / "out" / "sparse")
     lenses = [cube.lens_name(n, k) for n in names for k in range(2)]
     assert out.names == lenses
     cameras = {c[0]: c for c in io.read_cameras(out.cameras_bin)}
-    assert {c[1] for c in cameras.values()} == {MEI} and all(c[2:4] == (160, 160) for c in cameras.values())
+    # As sharp in the middle as faces of 100 pixels (a focal length of 50): 3750.5 * 200 / 5248 / 2.504 = 57 pixels
+    # a radian at 200 pixels, so 175.
+    size = insta360.lens_side(rig(), SIDE, 50.0)
+    assert size == 175 == round(SIDE * 50 / (3750.5 * SIDE / 5248 / 2.504))
+    assert {c[1] for c in cameras.values()} == {MEI} and all(c[2:4] == (size, size) for c in cameras.values())
     for k in range(2):
         cid = out.camera_ids[k]
-        assert cameras[cid][4] == pytest.approx(insta360.lens_params(rig(), k, 160))
+        assert cameras[cid][4] == pytest.approx(insta360.lens_params(rig(), k, size))
         assert out.camera_ids[2 + k] == cid  # One camera for each lens, for every frame.
     for f in range(2):
         for k in range(2):
@@ -90,7 +94,7 @@ def test_a_rig_frame_becomes_two_mei_cameras_at_the_lenses_places(tmp_path, metr
         assert abs((out.rotations[2 * f][2] @ turns[f].T)[1]) == pytest.approx(1, abs=0.03)
     # Each picture is its own lens's: the first lens's is the darker, second half of the frame (swapped).
     first, second = (cv2.imread(str(tmp_path / "out" / "images" / n)) for n in lenses[:2])
-    assert first.shape == (160, 160, 3) and first.mean() < 0.7 * second.mean()
+    assert first.shape == (size, size, 3) and first.mean() < 0.7 * second.mean()
 
     (tmp_path / "out" / "sparse").rename(tmp_path / "out" / "sparse0")
     (tmp_path / "out" / "sparse").mkdir()
@@ -100,3 +104,27 @@ def test_a_rig_frame_becomes_two_mei_cameras_at_the_lenses_places(tmp_path, metr
     assert scene.images[0].camera.lens.xi == pytest.approx(1.504)
     test, train = holdout_split(4, 2, True, [im.image_name for im in scene.images])
     assert test == [0, 1] and train == [2, 3]  # A frame is held out whole.
+
+
+def test_hide_below_leaves_out_what_is_under_the_camera_in_each_lens():
+    """A level camera's first lens looks straight down: the middle of its picture is hidden, nothing of the other's."""
+    from engine.data.colmap import _projection_matrix
+    from engine.data.dataset import Camera, simple_camera
+    from engine.data.distortion import lens_below, lens_of
+    down = insta360.lens_down(rig())
+    assert np.allclose(down[0], [0, 0, 1]) and down[1][2] < -0.99
+    said = {"hide_below": 30.0, "lens_down": {"f.360.jpg": down}}
+    side = 120
+    hidden = []
+    for k in range(2):
+        params = insta360.lens_params(rig(), k, side)
+        base = simple_camera(side, side, eye=(0.0, 0.0, -3.0), target=(0.0, 0.0, 0.0))
+        camera = Camera(base.view_matrix, _projection_matrix(*params[:4], side, side, 0.01, 100.0), (side, side),
+                        lens=lens_of("MEI", params, side, side))
+        hidden.append(lens_below(camera, side, side, said, "f.360.jpg", k))
+        assert lens_below(camera, side, side, said, "g.360.jpg", k) is None
+    assert hidden[0][side // 2, side // 2] and not hidden[0][0, 0] and not hidden[1].any()
+    # 30 degrees from the axis: about 0.27 of the way to the circle's edge at 100 degrees, more (the lens squeezes
+    # the rim).
+    radius = np.sqrt(hidden[0].sum() / np.pi) / (side / 2)
+    assert 0.25 < radius < 0.45

@@ -317,3 +317,28 @@ def mei_mask(lens: Lens, fx: float, fy: float, cx: float, cy: float, width: int,
     m = np.stack(np.broadcast_arrays(u[None, :], v[:, None]), -1)
     ray, ok = mei_ray(m, lens.xi, lens.k, lens.p)
     return ok & (ray[..., 2] >= np.cos(lens.theta_max))
+
+
+def lens_below(camera, width: int, height: int, said: dict, frame: str, lens: int) -> np.ndarray | None:
+    """(height, width) bool of a rig frame's lens picture (#56): the pixels within ``said["hide_below"]`` degrees of
+    straight down, which ``said["lens_down"][frame][lens]`` gives in the lens's frame; None when nothing is hidden."""
+    down = said.get("lens_down", {}).get(frame)
+    lens_model = getattr(camera, "lens", None)
+    if not said.get("hide_below") or down is None or lens_model is None or lens_model.model != "mei":
+        return None
+    proj = np.asarray(camera.proj_matrix, np.float64)
+    fx, fy = proj[0, 0] * width / 2, proj[1, 1] * height / 2
+    cx, cy = (proj[0, 2] + 1) * width / 2, (proj[1, 2] + 1) * height / 2
+    return _mei_below(lens_model, float(fx), float(fy), float(cx), float(cy), int(width), int(height),
+                      tuple(float(v) for v in down[lens]), float(said["hide_below"]))
+
+
+@functools.lru_cache(maxsize=4)
+def _mei_below(lens: Lens, fx: float, fy: float, cx: float, cy: float, width: int, height: int, down: tuple,
+               degrees: float) -> np.ndarray:
+    u = (np.arange(width) + 0.5 - cx) / fx
+    v = (np.arange(height) + 0.5 - cy) / fy
+    ray, ok = mei_ray(np.stack(np.broadcast_arrays(u[None, :], v[:, None]), -1), lens.xi, lens.k, lens.p)
+    mask = ok & (ray @ np.asarray(down) >= np.cos(np.radians(degrees)))
+    mask.setflags(write=False)
+    return mask
