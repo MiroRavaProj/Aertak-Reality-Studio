@@ -262,12 +262,14 @@ class TrainingApplication:
         if self.args.w_alpha <= 0:
             entry = self._sceneContext.colmapScene.images[index]
             frame, face = split_name(entry.image_name)
-            image_dir = self._sceneContext.colmapScene.image_dir
-            if face is not None and face >= len(FACES):  # A rig frame's lens (#56).
+            image_dir = None if face is None else self._sceneContext.colmapScene.image_dir
+            if face is None:
+                below = None
+            elif face >= len(FACES):  # A rig frame's lens (#56).
                 below = lens_below(entry.camera, packed.shape[1], packed.shape[0], cube_below(image_dir), frame,
                                    face - len(FACES))
             else:
-                below = None if face is None else hidden_in(image_dir, packed.shape[0])
+                below = hidden_in(image_dir, packed.shape[0])
                 below = None if below is None else below[face]
             if below is not None and below.any():
                 packed = packed.copy()
