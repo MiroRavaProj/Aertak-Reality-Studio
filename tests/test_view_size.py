@@ -160,7 +160,7 @@ def test_on_sends_the_hinge() -> None:
 
 def test_flags_reach_the_run_config() -> None:
     default = RunConfig.from_args(build_parser().parse_args([]), 1.0).view_size
-    # The default is the reference recipe's: 0.3, the hinge in the gradient, the clip raising opacity.
+    # The default: 0.3, the hinge in the gradient, the clip raising opacity.
     assert default == ViewSizeConfig(limit=0.3, hinge="coupled", clip_opacity=True)
     off = RunConfig.from_args(build_parser().parse_args(["--max-view-size", "0"]), 1.0).view_size
     assert not off.enabled and not off.tracked

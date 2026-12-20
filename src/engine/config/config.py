@@ -147,7 +147,7 @@ class RegularizationConfig:
     colour_range: bool = False
     # The hinge's weight above 1; below 0 it is COLOUR_RANGE_LOW_FACTOR times this (a negative colour
     # is never a real surface). 6.3e-3 and 26 give the gradient 0.001 (dc - 0.5 / SH_C0) above and 0.026 below
-    # on sh0, the base-colour pull of the reference recipe.
+    # on sh0, the default base-colour pull.
     colour_range_weight: float = 6.3e-3
     # The power p of the opacity regularizer's decay; 0 = a constant weight.
     opacity_decay: float = 1.0
