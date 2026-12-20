@@ -480,19 +480,25 @@ class TrainingPipeline:
             with group("forward"):
                 self.record_forward(camera, contextual)
             with group("loss"):
-                rendered = ppisp.record_forward(output, slot, step) if slot is not None else output
+                rendered = output
+                if slot is not None:
+                    with group("isp_forward"):
+                        rendered = ppisp.record_forward(output, slot, step)
                 self._loss_target = None
                 if warp_slot is not None:
                     self.targets.flush()
-                    self._loss_target = warp.record_target(self.targets.active, rendered, warp_slot, camera)
+                    with group("warp_target"):
+                        self._loss_target = warp.record_target(self.targets.active, rendered, warp_slot, camera)
                 self.record_loss(contextual, rendered=rendered, target=self._loss_target)
             with group("backward"):
                 # The warp reads the loss's gradient on the photo's own colours, before the ISP's backward
                 # rewrites it for the render.
                 if warp_slot is not None:
-                    warp.record_accumulate(rendered, gradient, warp_slot)
+                    with group("warp_accumulate"):
+                        warp.record_accumulate(rendered, gradient, warp_slot)
                 if slot is not None:
-                    ppisp.record_backward(output, gradient, slot, step)
+                    with group("isp_backward"):
+                        ppisp.record_backward(output, gradient, slot, step)
                 self.record_backward(contextual)
             if not self.fused_step:  # The fused step adds the regularizers itself (#94).
                 with group("regularization"):
@@ -500,7 +506,8 @@ class TrainingPipeline:
             if not read_stats:
                 self._record_adam(lrs, contextual, slot, step)
             if warp_slot is not None:
-                warp.record_solve(warp_slot)
+                with group("warp_solve"):
+                    warp.record_solve(warp_slot)
         if read_stats:
             # Debug: read the gradients before Adam consumes them, then step.
             self.runtime.wait_for_idle()
@@ -514,7 +521,8 @@ class TrainingPipeline:
                                   contextual.mean_noise, self._peak_scale(step + 1, contextual),
                                   fused=self.backward.fused_kwargs() if self.fused_step else None)
             if slot is not None:
-                self.ppisp.record_step(slot, step, update=lrs.color != 0.0)
+                with self.commands.marker_group("isp_step"):
+                    self.ppisp.record_step(slot, step, update=lrs.color != 0.0)
 
     def _peak_scale(self, step: int, contextual: IterationContextualVariables) -> float:
         """The factor from stored to true peak weights at ``step`` (the unit the backward stamps), for the
