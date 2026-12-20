@@ -2,6 +2,15 @@
 
 Each release's section here is the top of its release page on GitHub.
 
+## 0.5.25
+
+This version is for Windows. The Mac app stays at 0.5.2 for now.
+
+**Better**
+- **Training needs about 140 MB less graphics memory on every scene,** with the same quality and the same speed. The scratch space that densification uses between steps now lives inside the rasterizer's per-tile buffer, which is free between steps: about 53 bytes less per splat. Peak graphics memory against 0.5.24: Charlie 4,428 to 4,289 MB, Papi 3,477 to 3,338 MB, Paestum 4,408 to 4,271 MB, Frana 13,164 to 13,027 MB (#121).
+- **A view that needs more tile pairs than there is room for no longer loses splats for the rest of the run.** Training checks after every step, without waiting for the graphics card, how many pairs of splat and screen tile the views needed. When a view used more than 90 % of the room, the buffers grow before the next views need it. With the room forced down to a third of what Papi needs, 5 renders in the whole run missed splats instead of 168. On the benchmark scenes the room is already enough, so nothing changes there (#120).
+- The memory report at the end of training also gives the most splats any view saw against the capacity: 72 % on Charlie and 78 % on Frana (#119).
+
 ## 0.5.24
 
 This version is for Windows. The Mac app stays at 0.5.2 for now.
