@@ -2,6 +2,24 @@
 
 Each release's section here is the top of its release page on GitHub.
 
+## 0.5.23
+
+This version is for Windows. The Mac app stays at 0.5.2 for now.
+
+**Better**
+- **Training sees the whole scene.** The reconstruction region no longer limits training. Photos that missed it were dropped, the start points were cut to it, the photos were masked outside it and only splats inside it could grow. Kept out of training, the surroundings were imitated by splats inside the region, as floaters. Now every photo and every point train, and the region cuts only what comes out: the finished model, the orthophoto, the surface model and the views. Survey tiles that miss the region are still not trained, and refining a cut model starts its surroundings from the aligned points. Old projects and their regions open as before.
+
+  PSNR on the held-out photos inside the region, as Studio draws it by default and with a region half its size, against 0.5.16:
+
+  | Dataset | Default region | Half the size |
+  |---|---|---|
+  | Charlie | +0.08 dB | +2.25 dB |
+  | Paestum | +3.26 dB | +3.49 dB |
+  | Frana | +0.41 dB | +0.79 dB |
+
+  The smaller the region, the more it gains. Studio's interactive refine of a region, with its clip box, is unchanged.
+- Without a region, alignment, training and their results are unchanged from 0.5.22.
+
 ## 0.5.22
 
 This version is for Windows. The Mac app stays at 0.5.2 for now.

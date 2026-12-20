@@ -5,7 +5,6 @@
 #include "../common/waves.slang"
 #include "blend_weight.slang"
 #include "dead_splat.slang"
-#include "focus.slang"
 
 static const uint ACTION_KEEP  = 0;
 static const uint ACTION_SPLIT = 1;
@@ -51,7 +50,6 @@ void decideActionsStructure(
     StructuredBuffer<uint> last_rendered,
     RWStructuredBuffer<uint> dead_count,
     uniform DeadSplatTest dead_test,
-    uniform float3 focus_center, uniform float3 focus_half, uniform float2 focus_turn,
     uniform uint max_splats)
 {
     uint gaussian_idx = dtid.x;
@@ -91,8 +89,7 @@ void decideActionsStructure(
     countDeadSplat(dead_count, dead);
     bool is_prune = ((low_ratio > tau_prune) && seen) || (opacity < t_opacity) || dead != DEAD_ALIVE
         || isUnderweight(blend_weight_accum[gaussian_idx], vis, min_blend_weight);
-    bool triggered = (high_ratio > tau_split) && is_grad_high && seen
-        && inFocus(g.mean, focus_center, focus_half, focus_turn);
+    bool triggered = (high_ratio > tau_split) && is_grad_high && seen;
 
     if (is_prune)
     {

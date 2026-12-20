@@ -5,7 +5,6 @@
 
 #include "../common/types.slang"
 #include "../common/math.slang"
-#include "focus.slang"
 #include "recycle_common.slang"
 
 [shader("compute")]
@@ -32,7 +31,6 @@ void recycleKeys(
     uniform float min_opacity,
     uniform uint seed,
     uniform uint step,
-    uniform float3 focus_center, uniform float3 focus_half, uniform float2 focus_turn,
     uniform uint max_splats)
 {
     uint i = dtid.x;
@@ -51,7 +49,7 @@ void recycleKeys(
     {
         uint vis = visibility_count_accum[i];
         Gaussian3D g = gaussians[i];
-        if (vis > 0u && sigmoid(g.opacity) >= min_opacity && inFocus(g.mean, focus_center, focus_half, focus_turn))
+        if (vis > 0u && sigmoid(g.opacity) >= min_opacity)
         {
             float s = fromFixed(grad_mean_2d_mag_accum[i]) / float(vis);
             if (s > 0.0 && !isinf(s) && !isnan(s))
