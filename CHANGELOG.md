@@ -2,6 +2,15 @@
 
 Each release's section here is the top of its release page on GitHub.
 
+## 0.5.20
+
+This version is for Windows. The Mac app stays at 0.5.2 for now.
+
+**Changed**
+- Videos are decoded on the processor again. While other work kept the graphics card busy, a training for example, its video decoder gave frames whose lower part was wrong, and the frames after them too, which also changed which photos were kept. On an idle card it is exact.
+- The processor is as fast: two 4K drone videos took 11.0 s and 13.6 s on the processor against 11.6 s and 14.7 s on an RTX 4090, with the same photos.
+- **Video on the graphics card** in Settings still decodes videos larger than 1080p on the card, which leaves a slow processor free. Leave it off while a model trains or a game runs.
+
 ## 0.5.19
 
 This version is for Windows. The Mac app stays at 0.5.2 for now.
