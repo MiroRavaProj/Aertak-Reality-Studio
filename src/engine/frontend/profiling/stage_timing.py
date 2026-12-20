@@ -33,7 +33,8 @@ PARENT_MARKERS = ("forward", "backward")
 
 # Markers nested inside one a stage already counts; summing them would double count.
 CHILD_MARKERS = ("live_bucket_compaction", "adam_main", "adam_rest",
-                 "ssim_maps", "ssim_grad", "l1_l2_loss")
+                 "ssim_maps", "ssim_grad", "l1_l2_loss",
+                 "isp_forward", "warp_target", "isp_step")
 
 
 def _is_child(marker: str) -> bool:
