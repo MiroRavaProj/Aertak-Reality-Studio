@@ -7,6 +7,13 @@ Each release's section here is the top of its release page on GitHub.
 **New**
 - **Meshes.** A new step, **Mesh**, makes a triangle mesh of a trained model, as GLB, OBJ and PLY, placed like the orthophoto when the photos have GPS. *Surface* (the default) is the surface model as an adaptive mesh with the orthophoto as its texture, for surveys seen from above (#59). *Volume* fuses the model's depth from every training camera into a 3D mesh, with walls and overhangs, in bricks of bounded memory that join without seams, then cleans and simplifies it (#60, #61). See [Meshes](docs/meshes.md).
 
+## 0.5.18
+
+This version is for Windows. The Mac app stays at 0.5.2 for now.
+
+**Fixed**
+- The surface model (DSM) no longer has cells far under the ground. Floaters below the surface, or a rendered height taken far behind it, gave some cells heights hundreds of metres too low: on Charlie up to 2.7 km under the ground with *Heights from: The rendered model*, and a few hundred cells with the splat centres too. A cell whose height lies far outside the heights the alignment saw is now left empty, for both height sources, and the job's log says how many there were (#51).
+
 ## 0.5.17
 
 This version is for Windows. The Mac app stays at 0.5.2 for now.

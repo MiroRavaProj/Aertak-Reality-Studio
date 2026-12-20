@@ -231,7 +231,15 @@ def surface(job: Job) -> None:
             job.check()
         else:
             dem = X.elevation_model(scene.means[here], scene.plan, extent, size)
-        dem = np.where(dem == X.NODATA, X.NODATA, dem + oz).astype(np.float32)
+        # Heights far outside what the alignment saw are floaters, or a rendered median far behind the surface
+        # (0.5.16 wrote cells hundreds of metres under Charlie's ground): no surface there. The margin is the
+        # one the site's box has.
+        reach = max(2.0, 0.3 * float(scene.result["height"]))
+        outside = (dem != X.NODATA) & ((dem < extent[4] - reach) | (dem > extent[5] + reach))
+        if outside.any():
+            job.log(f"{int(outside.sum()):,} cells with heights outside the scene ({extent[4] + oz:.1f} to "
+                    f"{extent[5] + oz:.1f}, give or take {reach:.1f}) left without a surface.")
+        dem = np.where((dem == X.NODATA) | outside, X.NODATA, dem + oz).astype(np.float32)
         height, width = dem.shape
         path = folder / f"{name}_dsm.tif"
         with GeoTiff(path, width, height, 1, "f4", x0 + ox, y1 + oy, size, scene.epsg, X.NODATA,
