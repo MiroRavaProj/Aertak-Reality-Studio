@@ -2,6 +2,18 @@
 
 Each release's section here is the top of its release page on GitHub.
 
+## 0.5.33
+
+This version is for Windows. The Mac app stays at 0.5.2 for now.
+
+Nothing changes unless you turn something on. The three new options are off by default, and with them off the models come out as with 0.5.32.
+
+**New**, geometry options for the trainer (#52), for surface work such as meshing:
+- `--depth-distortion WEIGHT` gathers each ray's weight at one depth. On Charlie, weight 1 brings the held-out photos' depth slightly closer to the alignment's points, at the same colour. It costs Paestum 0.8 dB, and at 0.1 Papi gains 0.3 dB while Paestum loses 0.2 dB.
+- `--flatness-reg WEIGHT` turns splats into flat discs, each with a normal. At 10,000,000, a third of Charlie's splats become flat at about the same colour.
+- `--normal-consistency WEIGHT` holds the normal the splats render to the normal of the depth they render. Use it together with flat splats. On Charlie with `--flatness-reg 10000000`, weight 0.04 brings the median depth error from 0.38% to 0.29% of the distance, at the same PSNR (23.94 dB against 23.92) and a slightly lower SSIM.
+- None of the three helped every scene, so plain training does not use them. See [meshes](docs/meshes.md).
+
 ## 0.5.32
 
 This version is for Windows. The Mac app stays at 0.5.2 for now.
