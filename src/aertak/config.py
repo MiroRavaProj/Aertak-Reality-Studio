@@ -26,6 +26,7 @@ DEFAULTS = {
     "text_size": 100,  # Percent of the display scale, 80 to 200, for Studio's whole interface.
     "theme": "dark",  # Studio's colours: "dark", "light", or "system".
     "tutorial_seen": False,  # The tour opens by itself until it is finished or skipped.
+    "video_card": False,  # Decode videos with the graphics card's decoder: frees the processor, exact only on an idle card.
 }
 GPU_APIS = ("vulkan", "d3d12", "metal")
 GPU_CHOICES = ("auto", *GPU_APIS)
@@ -92,6 +93,15 @@ def gpu_api() -> str:
         return s["gpu_api"]
     from engine.backend.compute.device import default_backend
     return default_backend()
+
+
+_VIDEO_HARDWARE = os.environ.get("AERTAK_VIDEO_HARDWARE")  # Set before Aertak started: it wins over the setting.
+
+
+def video_decoder() -> None:
+    """Tell the video import, which runs in processes of its own, whether to ask the graphics card's decoder."""
+    if _VIDEO_HARDWARE is None:
+        os.environ["AERTAK_VIDEO_HARDWARE"] = "1" if settings()["video_card"] else "0"
 
 
 def settings() -> dict:

@@ -178,6 +178,7 @@ class Settings(BaseModel):
     gpu_api: str | None = None
     gpu: str | None = None
     live_view: str | None = None
+    video_card: bool | None = None
 
 
 def make_app(service, local: bool) -> FastAPI:
