@@ -1,8 +1,10 @@
-// The 3D scene of a model, streamed with Spark. Models are in metres, z up, as in Studio.
+// The 3D scene of a model, streamed with Spark, and its mesh when it has one. Models are in metres, z up,
+// as in Studio.
 
 import * as THREE from "./vendor/three.module.min.js";
 import { MapControls } from "./vendor/MapControls.js";
 import { SparkRenderer, SplatMesh } from "./vendor/spark.module.min.js";
+import { meshLayer } from "./mesh3d.js";
 
 export function sceneView(parts, info) {
   const { layer, tools, foot, hint, say } = parts;
@@ -66,8 +68,42 @@ export function sceneView(parts, info) {
   add("Reset", "Back to the first view", start);
   add("From above", "Look straight down, north up", () => from(0, -0.001, 1.1));
   if (info.photos) add("Cameras", "Show where the photos were taken", togglePhotos);
+  const mesh = info.meshes && info.meshes.some(m => m.tiles.some(t => t.url))
+    ? meshLayer(scene, camera, info.meshes, look.center[2]) : null;
+  if (mesh) {
+    const shows = document.createElement("select");
+    shows.title = "What to show: the splats, the mesh or both";
+    shows.setAttribute("aria-label", shows.title);
+    for (const [what, text] of [["both", "Splats and mesh"], ["mesh", "Mesh"], ["splats", "Splats"]])
+      shows.append(new Option(text, what));
+    shows.addEventListener("change", () => {
+      splats.visible = shows.value !== "mesh";
+      mesh.show(shows.value !== "splats");
+    });
+    tools.append(shows);
+    add("Wireframe", "Show the mesh's triangles", b => {
+      const on = b.getAttribute("aria-pressed") !== "true";
+      b.setAttribute("aria-pressed", String(on));
+      mesh.wireframe(on);
+    });
+    if (mesh.surface) {
+      const label = document.createElement("label");
+      label.title = "Vertical exaggeration of the surface mesh";
+      const slider = document.createElement("input");
+      Object.assign(slider, { type: "range", min: "1", max: "5", step: "0.5", value: "1" });
+      const value = document.createElement("span");
+      value.textContent = "Height ×1";
+      slider.addEventListener("input", () => {
+        mesh.exaggerate(Number(slider.value));
+        value.textContent = "Height ×" + slider.value;
+      });
+      label.append(value, slider);
+      tools.append(label);
+    }
+  }
   hint.textContent = "Drag to move, right drag to turn, scroll to zoom";
-  foot.textContent = info.splats ? info.splats.toLocaleString() + " splats" : "";
+  foot.textContent = [info.splats ? info.splats.toLocaleString() + " splats" : "",
+    mesh ? mesh.triangles.toLocaleString() + " triangles" : ""].filter(Boolean).join(" · ");
 
   const size = new ResizeObserver(() => {
     const w = layer.clientWidth || 1, h = layer.clientHeight || 1;
@@ -76,17 +112,19 @@ export function sceneView(parts, info) {
     camera.updateProjectionMatrix();
   });
   size.observe(layer);
-  renderer.setAnimationLoop(() => {
+  renderer.setAnimationLoop(now => {
     controls.update();
+    if (mesh) mesh.update(now);
     renderer.render(scene, camera);
   });
   return {
-    camera, controls, renderer, spark, splats,
+    camera, controls, renderer, spark, splats, mesh,
     close() {
       closed = true;
       size.disconnect();
       renderer.setAnimationLoop(null);
       controls.dispose();
+      if (mesh) mesh.close();
       splats.dispose();
       renderer.dispose();
       renderer.forceContextLoss();

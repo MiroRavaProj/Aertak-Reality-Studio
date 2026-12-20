@@ -181,7 +181,9 @@ function stepForm(runOne) {
   const select = el("select", { "aria-label": "Preset" }, presets.presets.map(p => el("option", { value: p.name }, p.title)));
   const about = el("p", { class: "dim" });
   let changed = false;
-  const mark = () => { changed = true; about.textContent = "Changed from the preset."; };
+  const mark = () => { changed = true; about.textContent = "Changed from the preset."; warn(); };
+  // A volume mesh of photos that all look straight down is the surface mesh, made slower.
+  const warn = () => { if (rows.mesh && last) rows.mesh.warn.hidden = !(last[3] && state.mesh.settings.method === "volume"); };
   function fill() {
     const chosen = presets.presets.find(p => p.name === select.value);
     changed = false;
@@ -194,7 +196,8 @@ function stepForm(runOne) {
       const tool = options.find(t => given && t.name === given.tool) || options.find(t => t.name === "gps") || options[0];
       state[step] = { on: !!given, tool: tool.name, settings: given ? { ...given.settings } : {} };
       const detail = el("div", { class: "settings", hidden: true });
-      rows[step] = { title: el("span", {}, STEP[step]),
+      rows[step] = { title: el("span", {}, STEP[step]), warn: el("div", { class: "dim small", hidden: true },
+        "Nearly all these photos look straight down: a volume mesh of them looks like the surface mesh and takes longer. It needs photos from the side."),
         run: el("button", { class: "small", type: "button", onclick: () => runOne(step, { tool: state[step].tool, settings: state[step].settings }) }, "Run") };
       const inputs = t => detail.replaceChildren(
         options.length > 1 ? el("div", {}, el("label", {}, "Tool"), el("select", {
@@ -214,12 +217,13 @@ function stepForm(runOne) {
       box.append(el("div", { class: "step" },
         el("input", { type: "checkbox", checked: state[step].on, "aria-label": tool.title, onchange: e => { state[step].on = e.target.checked; mark(); } }),
         rows[step].title, el("button", { class: "quiet small", type: "button", onclick: () => { detail.hidden = !detail.hidden; } }, "Settings"),
-        rows[step].run), detail);
+        rows[step].run), rows[step].warn, detail);
     }
     if (last) update(...last);
   }
-  function update(steps, made, target) {
-    last = [steps, made, target];
+  function update(steps, made, target, looksDown) {
+    last = [steps, made, target, looksDown];
+    warn();
     for (const [step, row] of Object.entries(rows)) {
       const may = steps[step] || { why: "", busy: "" };
       row.title.textContent = STEP[step] + (made[step] ? "  \u2713" : "");
@@ -392,6 +396,7 @@ async function shareDialog(id, model, has) {
     copyLine("3D model for other programs (.rad)", base + "/scene.rad"),
     has.placed && has.ortho ? copyLine("Orthophoto tiles (QGIS, Leaflet, Cesium)", base + "/orthophoto/tiles/{z}/{x}/{y}.png") : null,
     has.placed && has.surface ? copyLine("Surface model tiles", base + "/surface/tiles/{z}/{x}/{y}.png") : null,
+    has.mesh ? el("p", { class: "dim" }, "The page shows the mesh too.") : null,
     el("button", { class: "stop", type: "button", onclick: () => act(async () => {
       await api("DELETE", "/shares/" + token);
       box.close();
@@ -538,7 +543,7 @@ function showProject(id) {
     }
     now = p.chunks.find(c => c.id === chunkBox.value) || p.chunks[0];
     const t = target(), has = t ? t.made || [] : [];
-    form.update(now.steps, { align: !!now.base.alignment, train: !!t, refine: !!(t && t.refined_from), ortho: has.includes("ortho"), dsm: has.includes("dsm"), mesh: has.includes("mesh") }, t && t.name);
+    form.update(now.steps, { align: !!now.base.alignment, train: !!t, refine: !!(t && t.refined_from), ortho: has.includes("ortho"), dsm: has.includes("dsm"), mesh: has.includes("mesh") }, t && t.name, now.looks_down);
     const align = now.items.find(i => i.id === (t && t.alignment || now.base.alignment));
     basis.textContent = (t && now.items.filter(i => i.kind === "model").length > 1
       ? `Refine, orthophoto and surface model start from ${t.name}. Click another model in Objects to change it. ` : "")
@@ -594,7 +599,7 @@ function showProject(id) {
       el("dl", {}, [...facts, ...times].filter(f => f[1]).map(f => [el("dt", {}, f[0]), el("dd", { class: "num" }, String(f[1]))])),
       el("div", { class: "row" },
         model && item.state === "done" && can("share") ? el("button", { onclick: () => act(() => shareDialog(id, item, {
-          placed, ortho: files.some(f => f.name.endsWith(".tif") && !f.name.endsWith("dsm.tif")), surface: files.some(f => f.name.endsWith("dsm.tif")) })) }, "Share") : null,
+          placed, ortho: files.some(f => f.name.endsWith(".tif") && !f.name.endsWith("dsm.tif")), surface: files.some(f => f.name.endsWith("dsm.tif")), mesh: (item.made || []).includes("mesh") })) }, "Share") : null,
         model && can("edit") ? el("button", { class: "quiet", onclick: () => act(() => api("PATCH", place, { star: !item.star }), refresh) }, item.star ? "Unstar" : "Star") : null,
         !can("edit") ? null : el("button", { class: "quiet", onclick: () => {
           const name = prompt("New name", item.name);
