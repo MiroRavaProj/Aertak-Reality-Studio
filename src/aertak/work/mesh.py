@@ -463,11 +463,12 @@ def _textures(job: Job, scene: _Scene, viewer, baker, mesh, seeing, origin, diag
         usual = footprint / scale
         corner = np.where(np.isfinite(mesh.footprint), mesh.footprint, np.nan) / scale \
             if mesh.footprint is not None else np.full(mesh.vertex_count, usual)
-        texel = np.nanmean(corner[mesh.faces], axis=1)
-        texel = np.clip(np.where(np.isfinite(texel), texel, usual), 0.5 * usual, 4.0 * usual)
+        seen = np.isfinite(corner[mesh.faces])                    # faces no view saw take the usual texel
+        texel = np.where(seen, corner[mesh.faces], 0.0).sum(axis=1) / np.maximum(seen.sum(axis=1), 1)
+        texel = np.clip(np.where(seen.any(axis=1), texel, usual), 0.5 * usual, 4.0 * usual)
         page = PAGE_PX.get(detail, 4096)
         groups = _volume_tiles(mesh, texel, MAX_TILE_FACES, page)
-        out = []
+        out, pages = [], []
         started = time.perf_counter()
         for k, (row, col, faces) in enumerate(groups):
             job.check()
@@ -475,6 +476,8 @@ def _textures(job: Job, scene: _Scene, viewer, baker, mesh, seeing, origin, diag
             used = np.unique(mesh.faces[faces])
             part: Mesh = mesh.take_vertices(used, faces=mesh.faces[faces])
             atlas = build_atlas(part, texel[faces], page)
+            pages.append(f"{atlas.width}x{atlas.height} ({atlas.charts:,} charts"
+                         + (f", texels {atlas.scale:.2f}x coarser)" if atlas.scale > 1 else ")"))
             ids, points, normals = [], [], []
             for i, p, n in texels(atlas):
                 ids.append(i)
@@ -494,7 +497,7 @@ def _textures(job: Job, scene: _Scene, viewer, baker, mesh, seeing, origin, diag
             out.append((row, col, atlas.mesh))
         job.log(f"textures: {len(out)} tiles, the model rendered from {len(views):,} cameras at {longest} px in "
                 f"{render_s:.0f} s, baked in {time.perf_counter() - started:.0f} s (card memory "
-                f"{baker.peak_bytes / 2**20:.0f} MiB)")
+                f"{baker.peak_bytes / 2**20:.0f} MiB); pages {', '.join(pages)}")
         return out
     finally:
         del views

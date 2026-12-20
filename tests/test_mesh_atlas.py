@@ -9,7 +9,7 @@ import numpy as np
 
 from _mesh_testkit import cube, grid, sphere
 from engine.mesh import Mesh
-from engine.mesh.atlas import build_atlas, dilate, texels
+from engine.mesh.atlas import _pack, build_atlas, dilate, texels
 
 
 def _uv_areas(mesh: Mesh, w: int, h: int) -> np.ndarray:
@@ -88,3 +88,26 @@ def test_the_gutter_is_filled_from_its_chart() -> None:
     out = dilate(image, covered, rounds=2)
     assert (out[2:10, 2:10] == 200).all()
     assert (out[0, 0] == 200).all()                    # the rest: the mean colour, never black
+
+
+def test_small_boxes_fill_the_room_beside_a_tall_one() -> None:
+    rng = np.random.default_rng(4)
+    boxes = np.r_[[[100, 400]], rng.integers(4, 20, (300, 2))]
+    offsets, width, height = _pack(boxes, 512)
+    assert height <= 400 and width <= 512                       # shelves would stack the small ones below
+    page = np.zeros((height, width), np.int64)
+    for (x, y), (w, h) in zip(offsets, boxes):
+        page[y:y + h, x:x + w] += 1
+    assert page.max() == 1 and page.sum() == (boxes[:, 0] * boxes[:, 1]).sum()
+
+
+def test_folding_spikes_join_their_neighbours_not_charts_of_their_own() -> None:
+    # Ground with sharp spikes, as noise in trees gives: the steep faces of a spike fold against the ground's
+    # direction but not against a neighbouring side's.
+    rng = np.random.default_rng(5)
+    mesh = grid(40, size=10.0)
+    mesh.vertices[rng.choice(mesh.vertex_count, 60, replace=False), 2] += 1.5
+    atlas = build_atlas(mesh, 0.02, page_px=4096)
+    sizes = np.bincount(atlas.chart)
+    assert (_uv_areas(atlas.mesh, atlas.width, atlas.height) > 0).all()
+    assert (sizes == 1).sum() <= 10, f"{(sizes == 1).sum()} faces alone, {atlas.charts} charts"

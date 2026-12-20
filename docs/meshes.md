@@ -68,6 +68,8 @@ model's own units, with no coordinate system and a note saying so, whatever the 
 
 Surface meshes are double-sided in GLB, so they show from below too. GLB materials are unlit (the colours already
 hold the light), with a plain matte material for viewers that ignore that.
+Colours per vertex are stored linear in GLB, as glTF asks (16 bits, so dark tones do not band), and as the
+photos' sRGB bytes in PLY.
 
 ## Settings
 
@@ -91,3 +93,11 @@ Sizes in cm need GPS; without it the detail sets them.
 Every mesh is checked before it is written (`src/engine/mesh/check.py`): indices in range, no repeated or
 degenerate or duplicate faces, every edge on at most two faces, no vertex where two fans touch, consistent
 winding, no NaN. The result is in `mesh.json`.
+
+**How close it is** (#65). `scripts/mesh_accuracy.py MESH_FOLDER ALIGNMENT REFERENCE` measures a mesh against
+another program's model of the same photos: the two frames are fitted from the cameras, as in
+`scripts/baseline.py`, and each of the reference's points is measured to the nearest triangle (median, 90th
+percentile, and the share within 5 and 10 cm). On Charlie the reference is the Metashape alignment of the
+baseline, whose tie points are sparse but independent of the training. With `--dense CLOUD.ply`, a dense cloud
+from an independent program, it also gives the precision (points sampled on the mesh within the threshold of the
+cloud) and the F-score.

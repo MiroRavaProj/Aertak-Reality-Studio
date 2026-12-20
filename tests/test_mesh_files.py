@@ -103,3 +103,15 @@ def test_glb_north_is_minus_z_and_a_surface_is_double_sided(tmp_path) -> None:
     assert pos[north, 2] == -mesh.vertices[north, 1] and pos[north, 1] == np.float32(mesh.vertices[north, 2])
     assert gltf["materials"][0]["doubleSided"] is True
     assert "KHR_materials_unlit" in gltf["extensionsUsed"] and "extensionsRequired" not in gltf
+
+
+def test_glb_vertex_colours_are_linear(tmp_path) -> None:
+    # glTF reads COLOR_0 as linear; the photos' bytes are sRGB, so mid grey 128 is stored as about 0.216.
+    mesh = grid(2)
+    mesh.colors = np.tile([[128, 0, 255]], (mesh.vertex_count, 1)).astype(np.uint8)
+    gltf, binary = read_glb(write_glb(tmp_path / "c.glb", mesh))
+    acc = gltf["accessors"][gltf["meshes"][0]["primitives"][0]["attributes"]["COLOR_0"]]
+    assert acc["componentType"] == 5123 and acc["normalized"] and acc["type"] == "VEC4"
+    view = gltf["bufferViews"][acc["bufferView"]]
+    rgba = np.frombuffer(binary, np.uint16, acc["count"] * 4, view["byteOffset"]).reshape(-1, 4) / 65535.0
+    np.testing.assert_allclose(rgba[0], [0.2158605, 0.0, 1.0, 1.0], atol=1e-4)

@@ -6,9 +6,10 @@ each face covers, for the bake.
 Charts: faces grouped by the nearest of the six axis directions of their smoothed normal (noise at the scale of
 a triangle would otherwise shatter them), joined by shared edges; parts of a few faces join their neighbour.
 Each chart is projected onto the plane across its mean normal. A face that would fold there (facing more than
-about 75 degrees away from that normal) leaves for a chart of its own direction, where it cannot fold, and the
-charts are formed again; so no face is ever flipped in the atlas. A chart wider than the page is cut by a grid.
-Each chart turns to its main axes (a tight box), and the boxes are packed on shelves, tallest first, with a gutter
+about 75 degrees away from that normal) joins the neighbouring chart it faces best if it does not fold there,
+or else leaves for a chart of its own direction, where it cannot fold, and the charts are formed again; so no
+face is ever flipped in the atlas. Small charts join a neighbour only where none of their faces would fold. A
+chart wider than the page is cut by a grid. Each chart turns to its main axes (a tight box), and the boxes are packed on shelves, tallest first, with a gutter
 between them. Texel size follows the views: a face's texel is the footprint of the sharpest view that saw it.
 
 Plain numpy and scipy: per tile of a mesh, in a worker process if need be. A library (xatlas) flattens better,
@@ -61,8 +62,10 @@ def _smoothed(normal: np.ndarray, area: np.ndarray, f: np.ndarray, g: np.ndarray
     return s
 
 
-def _merge_small(chart: np.ndarray, f: np.ndarray, g: np.ndarray, rounds: int = 3) -> np.ndarray:
-    """Charts of fewer than SMALL_CHART faces take the chart they share most edges with."""
+def _merge_small(chart: np.ndarray, f: np.ndarray, g: np.ndarray, normal: np.ndarray, area: np.ndarray,
+                 rounds: int = 3) -> np.ndarray:
+    """Charts of fewer than SMALL_CHART faces take, of the neighbouring charts where none of their faces would
+    fold, the one they share most edges with."""
     for _ in range(rounds):
         sizes = np.bincount(chart)
         cross = chart[f] != chart[g]
@@ -71,7 +74,21 @@ def _merge_small(chart: np.ndarray, f: np.ndarray, g: np.ndarray, rounds: int = 
         a, b = a[small], b[small]
         if not len(a):
             break
-        pairs, counts = np.unique(np.c_[a, b], axis=0, return_counts=True)
+        pairs, counts = np.unique(np.c_[a, b], axis=0, return_counts=True)     # sorted by the small chart
+        direction = np.zeros((len(sizes), 3))
+        np.add.at(direction, chart, normal * area[:, None])
+        direction /= np.maximum(np.linalg.norm(direction, axis=1, keepdims=True), 1e-300)
+        # Each face of a small chart against every chart its own could join: the worst decides the pair.
+        faces = np.flatnonzero(sizes[chart] < SMALL_CHART)
+        start = np.searchsorted(pairs[:, 0], chart[faces], "left")
+        n = np.searchsorted(pairs[:, 0], chart[faces], "right") - start
+        pair = np.repeat(start, n) + np.arange(n.sum()) - np.repeat(np.cumsum(n) - n, n)
+        worst = np.full(len(pairs), np.inf)
+        np.minimum.at(worst, pair, np.einsum("ij,ij->i", normal[np.repeat(faces, n)], direction[pairs[pair, 1]]))
+        ok = worst >= FOLD_COS
+        pairs, counts = pairs[ok], counts[ok]
+        if not len(pairs):
+            break
         order = np.lexsort((-sizes[pairs[:, 1]], -counts, pairs[:, 0]))
         pairs = pairs[order]
         first = np.r_[True, pairs[1:, 0] != pairs[:-1, 0]]
@@ -100,7 +117,7 @@ def charts(mesh: Mesh) -> tuple[np.ndarray, np.ndarray]:
     area = mesh.face_areas()
     f, g = Edges(mesh.faces, mesh.vertex_count).face_pairs()
     label = np.argmax(_smoothed(normal, area, f, g) @ AXES.T, axis=1)
-    chart = _merge_small(_components(m, f, g, label), f, g)
+    chart = _merge_small(_components(m, f, g, label), f, g, normal, area)
     own = np.argmax(normal @ AXES.T, axis=1)         # the direction no face can fold in: its own
     for attempt in range(4):
         direction = np.zeros((chart.max() + 1, 3))
@@ -120,9 +137,30 @@ def charts(mesh: Mesh) -> tuple[np.ndarray, np.ndarray]:
             direction = np.r_[direction, np.where(np.linalg.norm(normal[singles], axis=1, keepdims=True) > 0,
                                                   normal[singles], AXES[4])]
             break
+        # A folding face first joins the neighbouring chart it faces best, if it does not fold there; the rest
+        # group by their own direction. Most folds are a face or two of noise, which would otherwise each be
+        # a chart, a box and a gutter of their own.
+        chart = _to_neighbour(chart, bad, normal, direction, f, g)
+        bad = np.einsum("ij,ij->i", normal, direction[chart]) < FOLD_COS
         key = np.where(bad, chart.max() + 1 + own, chart)
-        chart = _components(m, f, g, key)
+        chart = _merge_small(_components(m, f, g, key), f, g, normal, area)
     return chart, direction
+
+
+def _to_neighbour(chart: np.ndarray, bad: np.ndarray, normal: np.ndarray, direction: np.ndarray,
+                  f: np.ndarray, g: np.ndarray) -> np.ndarray:
+    """Each folding face takes the chart of the neighbour across an edge whose direction it faces best, when it
+    does not fold there."""
+    a, b = np.r_[f, g], np.r_[g, f]
+    keep = bad[a]
+    a, b = a[keep], chart[b[keep]]
+    score = np.einsum("ij,ij->i", normal[a], direction[b])
+    order = np.lexsort((-score, a))
+    a, b, score = a[order], b[order], score[order]
+    first = np.r_[True, a[1:] != a[:-1]] & (score >= FOLD_COS)
+    chart = chart.copy()
+    chart[a[first]] = b[first]
+    return chart
 
 
 def _corners(mesh: Mesh, chart: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -178,12 +216,15 @@ def build_atlas(mesh: Mesh, texel: float | np.ndarray, page_px: int = 4096, gutt
             direction = np.zeros((chart.max() + 1, 3))
             direction[chart] = chart_dir
             continue
-        placed = _pack(np.ceil(extent).astype(np.int64) + 1 + 2 * gutter, page_px)
+        # A chart's gutter grows with it, up to ``gutter``: one texel is all bilinear filtering needs, and the
+        # coarse mip levels that read further blur a small chart whole anyway.
+        margin = np.clip(np.ceil(extent.max(axis=1) / 16), 1, gutter).astype(np.int64)
+        placed = _pack(np.ceil(extent).astype(np.int64) + 1 + 2 * margin[:, None], page_px)
         if placed is None:
             scale *= 1.15
             continue
         offsets, width, height = placed
-        xy = uv - lo[vchart] + offsets[vchart] + gutter + 0.5
+        xy = uv - lo[vchart] + offsets[vchart] + margin[vchart, None] + 0.5
         out = mesh.take_vertices(source, faces=np.zeros((0, 3), np.int64))
         out.faces = faces
         out.uv = np.c_[xy[:, 0] / width, 1.0 - xy[:, 1] / height]
@@ -204,22 +245,25 @@ def _turn_to_main_axes(uv: np.ndarray, chart: np.ndarray, count: int) -> np.ndar
 
 
 def _pack(boxes: np.ndarray, page_px: int) -> tuple[np.ndarray, int, int] | None:
-    """Boxes (w, h) on shelves across a page ``page_px`` wide, tallest first: (offsets, width, height), or None
-    when they need a taller page than ``page_px``."""
+    """Boxes (w, h) across a page ``page_px`` wide, tallest first, each where the skyline of those before it is
+    lowest (then leftmost), so small boxes fill the room beside tall ones: (offsets, width, height), or None when
+    they need a taller page than ``page_px``."""
+    from numpy.lib.stride_tricks import sliding_window_view
     order = np.lexsort((-boxes[:, 0], -boxes[:, 1]))
     offsets = np.zeros_like(boxes)
-    x = y = shelf = width = 0
+    sky = np.zeros(page_px, np.int64)
     for i in order:
         w, h = int(boxes[i, 0]), int(boxes[i, 1])
-        if x + w > page_px:
-            y, x, shelf = y + shelf, 0, 0
+        if w > page_px:
+            return None
+        rest = sliding_window_view(sky, w).max(axis=1)        # the height a box at each x would sit on
+        x = int(np.argmin(rest))
+        y = int(rest[x])
+        if y + h > page_px:
+            return None
         offsets[i] = (x, y)
-        x += w
-        shelf = max(shelf, h)
-        width = max(width, x)
-    height = y + shelf
-    if height > page_px:
-        return None
+        sky[x:x + w] = y + h
+    width, height = int(np.flatnonzero(sky).max(initial=-1)) + 1, int(sky.max())
     # Pages a multiple of 4 texels: what texture compressors and some viewers want.
     return offsets, -(-max(width, 1) // 4) * 4, -(-max(height, 1) // 4) * 4
 

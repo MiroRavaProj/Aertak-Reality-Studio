@@ -104,6 +104,12 @@ def write_obj(path: Path, mesh: Mesh, offset=None, comment: str = "") -> list[Pa
     return written
 
 
+def srgb_to_linear(colors: np.ndarray) -> np.ndarray:
+    """sRGB bytes to linear values in [0, 1]."""
+    c = np.asarray(colors, np.float64) / 255.0
+    return np.where(c <= 0.04045, c / 12.92, ((c + 0.055) / 1.055) ** 2.4)
+
+
 def to_gltf_axes(p: np.ndarray) -> np.ndarray:
     """(east, north, up) to glTF's (x, y up, z towards the viewer): (east, up, -north)."""
     p = np.asarray(p)
@@ -137,7 +143,7 @@ def write_glb(path: Path, mesh: Mesh, extras: dict | None = None, double_sided: 
         accessors.append(acc)
         return len(accessors) - 1
 
-    FLOAT, UBYTE, UINT = 5126, 5121, 5125
+    FLOAT, USHORT, UINT = 5126, 5123, 5125
     ARRAY, ELEMENTS = 34962, 34963
     attributes = {"POSITION": add(to_gltf_axes(mesh.vertices).astype(np.float32), FLOAT, "VEC3", ARRAY, True)}
     if mesh.normals is not None:
@@ -161,9 +167,10 @@ def write_glb(path: Path, mesh: Mesh, extras: dict | None = None, double_sided: 
         textures.append({"source": 0, "sampler": 0})
         material["pbrMetallicRoughness"]["baseColorTexture"] = {"index": 0}
     elif mesh.colors is not None:
-        attributes["COLOR_0"] = add(np.c_[np.asarray(mesh.colors, np.uint8), np.full(mesh.vertex_count, 255,
-                                                                                    np.uint8)],
-                                    UBYTE, "VEC4", ARRAY, normalized=True)
+        # glTF's vertex colours are linear, the photos' bytes sRGB; 16 bits keep the dark tones from banding.
+        linear = np.round(srgb_to_linear(np.asarray(mesh.colors, np.uint8)) * 65535).astype(np.uint16)
+        attributes["COLOR_0"] = add(np.c_[linear, np.full(mesh.vertex_count, 65535, np.uint16)], USHORT, "VEC4",
+                                    ARRAY, normalized=True)
     indices = add(mesh.faces.astype(np.uint32).ravel(), UINT, "SCALAR", ELEMENTS)
     gltf = {
         "asset": {"version": "2.0", "generator": "Aertak Reality Studio", **({"extras": extras} if extras else {})},
