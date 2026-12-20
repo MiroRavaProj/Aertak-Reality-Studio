@@ -492,13 +492,14 @@ void ppispBackwardGrid(
         z_low = min(z_low, z);
         z_high = max(z_high, z + 1u);
     }
-    // Each thread owns one (value, level) pair and sums the pixels on that level into the cell columns and rows
-    // the group touches, 2 x 2 at a time: one block for most groups, more where it spans a cell's edge.
+    // Each thread owns one (value, level) pair of those levels and sums the pixels on that level into the cell
+    // columns and rows the group touches, 2 x 2 at a time: one block for most groups, more where it spans a
+    // cell's edge. The pairs fill the first threads, so a group on few levels leaves its other waves idle.
     uint2 positions = span + 2u;
-    for (uint q = index; q < GRID_SUMS * GRID_LEVELS; q += GRID_GROUP)
+    uint pairs = z_low <= z_high ? GRID_SUMS * (min(z_high, GRID_LEVELS - 1u) - z_low + 1u) : 0u;
+    for (uint q = index; q < pairs; q += GRID_GROUP)
     {
-        uint c = q % GRID_SUMS, l = q / GRID_SUMS;
-        if (l < z_low || l > z_high) continue;
+        uint c = q % GRID_SUMS, l = z_low + q / GRID_SUMS;
         for (uint block_y = 0u; block_y < positions.y; block_y += 2u)
             for (uint block_x = 0u; block_x < positions.x; block_x += 2u)
             {
