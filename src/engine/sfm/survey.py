@@ -72,6 +72,8 @@ class Survey:
         self.names = [str(n) for n in start["names"]]
         self.rot, self.pos = start["rotations"].astype(float), start["centres"].astype(float)
         self.xy = start["looks"].astype(float)
+        # Each photo's GPS (NaN without), held softly where the job asks for it (``gps_sigma``, metres).
+        self.gps = start["gps"].astype(float) if "gps" in start.files else np.full((len(self.names), 3), np.nan)
         n = len(self.names)
         db = sqlite3.connect(f"file:{Path(job['database']).as_posix()}?mode=ro", uri=True)
         rows = {name: (i, c) for i, name, c in db.execute("select image_id, name, camera_id from images")}
@@ -337,10 +339,11 @@ class Adjuster(Protocol):
         """How many photos one adjustment can hold at full accuracy."""
 
     def adjust(self, sv: Survey, photos, rot, pos, params, stages, share: float, lens: bool = True,
-               priors: dict[int, tuple[float, float]] | None = None):
+               priors: dict[int, tuple[float, float]] | None = None, gps=None):
         """(rotations, centres, params, used cameras, observations per photo, error px) after the
         refinement ``stages`` (options, refine the lens centre); ``priors``: camera -> (f0, sigma),
-        soft priors on focal lengths."""
+        soft priors on focal lengths; ``gps``: (every photo's GPS, NaN without; sigma in metres), soft priors on
+        the centres."""
 
     def dense_points(self, sv: Survey, photos, rot, pos, params, cams):
         """(points, one keypoint of each, mean error, observations) of every track."""
@@ -366,19 +369,22 @@ def run_group(sv: Survey, photos: np.ndarray, gpu: Adjuster, job: dict,
     if priors:
         say(f"focal lengths held softly to their EXIF values, as the photos have no GPS "
             f"({len(priors)} camera{'s' if len(priors) > 1 else ''})")
+    held = (sv.gps, float(job["gps_sigma"])) if job.get("gps_sigma") else None
+    if held:
+        say(f"each photo held softly to its GPS ({held[1]:.1f} m)")
 
     def adjusted(priors):
         nonlocal centre
         try:
             return gpu.adjust(sv, photos, rot, pos, sv.params, [(ROUGH, False), (WHOLE, centre)], share,
-                              priors=priors)
+                              priors=priors, gps=held)
         except RuntimeError as error:
             if not centre or isinstance(error, (NotImplementedError, Stopped)):
                 raise
             say(f"adjusting again with a simpler lens model ({error})")
             centre = False
             return gpu.adjust(sv, photos, rot, pos, sv.params, [(ROUGH, False), (WHOLE, False)], share,
-                              priors=priors)
+                              priors=priors, gps=held)
 
     r, p, k, used, seen, err = adjusted(priors)
     far = [c for c, change in focal_changes(sv, k, used).items() if abs(change) > FOCAL_CHECK]
@@ -413,7 +419,7 @@ def run_group(sv: Survey, photos: np.ndarray, gpu: Adjuster, job: dict,
         for n, (own, near) in enumerate(chunks):
             t = time.time()
             cr, cp, _, _, cseen, cerr = gpu.adjust(sv, near, base_rot, base_pos, full, [(FINE, False)], share,
-                                                   lens=False)
+                                                   lens=False, gps=held)
             s, sr, st, off = similarity(cp, base_pos[near])
             mine = np.isin(near, own) & (cseen >= 10)
             pos[near[mine]] = s * cp[mine] @ sr.T + st

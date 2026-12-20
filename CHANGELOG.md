@@ -7,6 +7,18 @@ Each release's section here is the top of its release page on GitHub.
 **New**
 - **Meshes.** A new step, **Mesh**, makes a triangle mesh of a trained model, as GLB, OBJ and PLY, placed like the orthophoto when the photos have GPS. *Surface* (the default) is the surface model as an adaptive mesh with the orthophoto as its texture, for surveys seen from above (#59). *Volume* fuses the model's depth from every training camera into a 3D mesh, with walls and overhangs, in bricks of bounded memory that join without seams, then cleans and simplifies it (#60, #61). See [Meshes](docs/meshes.md).
 
+## 0.5.17
+
+This version is for Windows. The Mac app stays at 0.5.2 for now.
+
+**New**
+- Videos from an Insta360 or Antigravity 360° camera carry their GPS: the fixes the camera writes at the end of its .insv are read, so the model is placed and scaled in metres.
+
+**Changed**
+- A video with a GPS track also keeps a photo every 20 m the camera went, however little the picture moved: flying high and fast, the gaps between photos stay short enough to join (#125).
+- When photos end up far from their GPS after the alignment, as a loosely joined piece of a flight can, they are aligned again with each photo held softly to its GPS, and those still far off are left out instead of kept in the wrong place (#125).
+- No change to alignment, training or the held-out scores on photos without GPS: the benchmark against 0.5.16 is within noise on Charlie, Papi, Paestum and Frana.
+
 ## 0.5.16
 
 This version is for Windows. The Mac app stays at 0.5.2 for now.

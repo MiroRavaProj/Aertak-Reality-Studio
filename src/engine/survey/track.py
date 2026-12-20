@@ -4,7 +4,9 @@ Three places hold one. A DJI drone writes a subtitle file beside the video (``DJ
 with almost every body: each cue is read as a list of ``key: value``, ``key value``, ``key(a, b, c)`` and
 ``F/value`` items, and every quantity is looked up by all the names it has been given (:func:`read_srt`). A GoPro
 writes a ``gpmd`` data track (GPMF: ``GPS5`` or ``GPS9``, :func:`read_gpmf`), and Insta360 cameras, some dashcams
-and Street View apps a ``camm`` one (types 5 and 6, :func:`read_camm`).
+and Street View apps a ``camm`` one (types 5 and 6, :func:`read_camm`). Insta360 and Antigravity ``.insv`` files keep
+theirs at the end of the file, after the video (:func:`read_insv`): its fixes carry the time of day only, which the
+file's creation time (whole seconds, UTC) puts on the video's clock.
 
 Times are seconds on the video's own clock, its first frame at 0. Every track is checked the same way
 (:func:`checked`): fixes without a fix, imprecise, at ``0, 0``, repeated by a receiver that lost the signal or
@@ -90,6 +92,16 @@ class Track:
         return replace(near, time=t, lat=a.lat + w * (b.lat - a.lat), lon=lon, alt=_mix(a.alt, b.alt, w, near.alt),
                        rel_alt=_mix(a.rel_alt, b.rel_alt, w, near.rel_alt))
 
+    def apart(self, a: float, b: float) -> float:
+        """Metres in a straight line from where the camera was at ``a`` seconds to where it was at ``b``, heights
+        counted where both have one; 0 where the track does not say. Not along the path: a receiver's jitter
+        while standing still does not add up."""
+        p, q = self.at(a), self.at(b)
+        if p is None or q is None:
+            return 0.0
+        up = next((y - x for x, y in ((p.rel_alt, q.rel_alt), (p.alt, q.alt)) if x is not None and y is not None), 0.0)
+        return math.hypot(_metres(p, q), up)
+
 
 def _mix(a: float | None, b: float | None, w: float, near: float | None) -> float | None:
     return a + w * (b - a) if a is not None and b is not None else near
@@ -116,6 +128,8 @@ def read_track(video: Path, srt: Path | None = None) -> tuple[Track | None, str]
     video = Path(video)
     why = ""
     sources = [("the video's GPMF track", lambda: _gpmf(video)), ("the video's CAMM track", lambda: _camm(video))]
+    if video.suffix.lower() == ".insv":
+        sources.append(("the .insv's own GPS", lambda: _insv(video)))
     if (srt := Path(srt) if srt else srt_beside(video)) is not None:
         sources.append((srt.name, lambda: _srt(srt)))
     for source, read in sources:
@@ -538,3 +552,34 @@ def _camm(video: Path) -> tuple[list[Sample], str]:
             continue
         kinds.add(f"type {kind}")
     return out, " and ".join(sorted(kinds))
+
+
+INSV_FIX = struct.Struct("<QHcdcdcddd")  # Seconds, milliseconds, A or V, latitude, N or S, longitude, E or W,
+# speed, course, altitude.
+
+
+def read_insv(video: Path) -> list[Sample]:
+    """The fixes at the end of an ``.insv`` file, as written (not checked), on the video's clock."""
+    return _insv(Path(video))[0]
+
+
+def _insv(video: Path) -> tuple[list[Sample], str]:
+    from engine.survey.frame_tags import container
+    from engine.survey.insta360 import record
+    try:
+        data = record(video, 7)
+    except (OSError, struct.error):
+        return [], ""
+    fixes = []
+    for k in range(len(data) // INSV_FIX.size):
+        seconds, ms, flag, lat, ns, lon, ew, _, _, alt = INSV_FIX.unpack_from(data, k * INSV_FIX.size)
+        if seconds and flag in b"AV":  # Unused rows are zeros.
+            lat, lon = abs(lat) * (-1 if ns == b"S" else 1), abs(lon) * (-1 if ew == b"W" else 1)
+            fixes.append((seconds + ms / 1000, lat, lon, alt, flag == b"A"))
+    if not fixes:
+        return [], ""
+    created = container(video).created
+    if created is None or created.tzinfo is None:
+        return [], ""
+    start = created.timestamp()
+    return [Sample(t - start, lat, lon, alt=alt, fix=fix) for t, lat, lon, alt, fix in fixes], "Insta360 trailer"
