@@ -6,6 +6,7 @@
 #include "../../common/types.slang"
 #include "../../common/math.slang"
 #include "../../core/interfaces.slang"
+#include "lens.slang"
 
 // Mean world -> view -> clip -> ndc -> pixel; single source of truth shared with mip/compute_3d_filter.slang.
 [Differentiable]
@@ -52,14 +53,75 @@ float3x3 projectionJacobian(
     );
 }
 
+// The mean through the camera's lens (#54): x = mean_vs.xy / z, pixel = F d(x) + c. The pinhole is
+// projectMeanToPixel itself.
 [Differentiable]
-void projectGaussian3DTo2D(
+void projectMeanThroughLens<L : ILens>(
+    float3 mean,
+    no_diff float4x4 world_to_view,
+    no_diff float4x4 view_to_clip,
+    no_diff float2 frame_dim,
+    no_diff LensCoefficients lens,
+    out float3 mean_vs,
+    out float2 mean_2d,
+    out float clip_w)
+{
+    if (L.kIsIdentity)
+    {
+        projectMeanToPixel(mean, world_to_view, view_to_clip, frame_dim, mean_vs, mean_2d, clip_w);
+        return;
+    }
+    mean_vs = mul(world_to_view, float4(mean, 1.0)).xyz;
+    float4 mean_clip = mul(view_to_clip, float4(mean_vs, 1.0));
+    clip_w = mean_clip.w;
+    float2 d;
+    if (L.kPerspective)
+        d = L.distort(mean_vs.xy / mean_vs.z, lens);
+    else
+        d = L.projectDirection(mean_vs, lens);
+    float2 ndc = float2(view_to_clip[0][0], view_to_clip[1][1]) * d + float2(view_to_clip[0][2], view_to_clip[1][2]);
+    mean_2d = (ndc * 0.5 + 0.5) * frame_dim;
+}
+
+// J = F D(x) P(mean_vs). The 1.3 clamp of x applies before the lens, to the undistorted field of the
+// picture. The pinhole is projectionJacobian itself.
+[Differentiable]
+float3x3 projectionJacobianThroughLens<L : ILens>(
+    float3 mean_vs,
+    no_diff float4x4 view_to_clip,
+    no_diff float2 frame_dim,
+    no_diff LensCoefficients lens)
+{
+    if (L.kIsIdentity)
+        return projectionJacobian(mean_vs, view_to_clip, frame_dim);
+    float fx = view_to_clip[0][0] * frame_dim.x * 0.5;
+    float fy = view_to_clip[1][1] * frame_dim.y * 0.5;
+    if (!L.kPerspective)
+    {
+        // A fisheye: no clamp, splats past theta_max are culled before they get here (#55).
+        float2x3 M = fisheyeJacobian(mean_vs, lens);
+        return float3x3(fx * M[0], fy * M[1], float3(0.0, 0.0, 0.0));
+    }
+    float2 lim = 1.3 * lens.half_extent;
+    float inv_z = 1.0 / mean_vs.z;
+    float2 x = clamp(mean_vs.xy * inv_z, -lim, lim);
+    float2x2 D = lensJacobian<L>(x, lens);
+    float3 p0 = float3(inv_z, 0.0, -x.x * inv_z);
+    float3 p1 = float3(0.0, inv_z, -x.y * inv_z);
+    float3 row0 = fx * (D[0][0] * p0 + D[0][1] * p1);
+    float3 row1 = fy * (D[1][0] * p0 + D[1][1] * p1);
+    return float3x3(row0, row1, float3(0.0, 0.0, 0.0));
+}
+
+[Differentiable]
+void projectGaussian3DTo2D<L : ILens>(
     float3 mean,
     float3 log_scale,
     float4 rot_quat,
     no_diff float4x4 world_to_view,
     no_diff float4x4 view_to_clip,
     no_diff float2 frame_dim,
+    no_diff LensCoefficients lens,
     no_diff float filter_3D,     // Mip-Splatting 3D smoothing size (0 = off)
     no_diff float kernel_size,   // 2D low-pass dilation (0.3 vanilla / 0.1 mip)
     no_diff uint mip_enabled,    // gate the (differentiable) compensation
@@ -71,8 +133,8 @@ void projectGaussian3DTo2D(
 {
     float3 mean_vs;
     float clip_w;
-    projectMeanToPixel(mean, world_to_view, view_to_clip, frame_dim, mean_vs, mean_2d, clip_w);
-    depth_vs = mean_vs.z;
+    projectMeanThroughLens<L>(mean, world_to_view, view_to_clip, frame_dim, lens, mean_vs, mean_2d, clip_w);
+    depth_vs = lensDepth<L>(mean_vs);
 
     // Mip-Splatting 3D smoothing filter: isotropic add of the world-space low-pass size in squared-scale space.
     float3 scale0 = exp(log_scale);
@@ -81,7 +143,7 @@ void projectGaussian3DTo2D(
     float3x3 W = float3x3(world_to_view);
     float3x3 Sigma_view = mul(W, mul(Sigma3D, transpose(W)));
 
-    float3x3 J = projectionJacobian(mean_vs, view_to_clip, frame_dim);
+    float3x3 J = projectionJacobianThroughLens<L>(mean_vs, view_to_clip, frame_dim, lens);
 
     float3x3 cov2d_full = mul(J, mul(Sigma_view, transpose(J)));
 
@@ -140,8 +202,8 @@ struct GaussianModel : IProjectableModel
                      out float2 mean2d, out float3 cov2d, out float depth_vs,
                      out float cov2d_det, out float opacity_compensation)
     {
-        projectGaussian3DTo2D(mean, log_scale, rot_quat,
-            cam.view_matrix, cam.proj_matrix, cam.image_size,
+        projectGaussian3DTo2D<CameraLens>(mean, log_scale, rot_quat,
+            cam.view_matrix, cam.proj_matrix, cam.image_size, lensOf(cam),
             filter_3D, kernel_size, mip_enabled,
             mean2d, cov2d, depth_vs, cov2d_det, opacity_compensation);
     }

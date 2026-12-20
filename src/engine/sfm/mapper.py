@@ -28,6 +28,7 @@ from scipy.sparse.linalg import eigsh, spsolve
 from engine.sfm import cube
 from engine.sfm import reference as ref
 from engine.sfm.rays import PairPoses, poses_on_the_processor
+from engine.sfm.survey import is_fisheye
 
 MIN_INLIERS = 30
 MAX_ROTATION_ERROR = 5.0  # degrees, pairs disagreeing more with the averaged rotations are dropped
@@ -74,7 +75,8 @@ def _poses_from_rays(sv, pairs: list, gpu, say: Callable[[str], None]) -> list[E
     """The poses of pairs from the directions of their matches (:mod:`engine.sfm.rays`), all at once on
     the GPU; on the processor's cores without one, or when it cannot."""
     scale = sv.params[sv.cameras, 0]
-    whole = np.array([f is not None for f in sv.faces], bool)
+    panorama = [f is not None and not is_fisheye(sv, k)  # Fisheyes have faces too, but a parallax like a photo's.
+                for k, f in enumerate(sv.faces)]
     rays = {}
     for k in {k for i, j, _ in pairs for k in (i, j)}:
         d = sv.bearings(int(k))
@@ -92,7 +94,7 @@ def _poses_from_rays(sv, pairs: list, gpu, say: Callable[[str], None]) -> list[E
     for (i, j, m), (R, t, fit) in zip(pairs, found):
         if fit.sum() < MIN_INLIERS:
             continue
-        only = (not (whole[i] or whole[j])
+        only = (not (panorama[i] or panorama[j])
                 and _ray_parallax(rays[i][m[fit, 0]], rays[j][m[fit, 1]], R) < ROTATION_ONLY)
         edges.append(Edge(i, j, R, t, int(fit.sum()), m[fit], only))
     return edges

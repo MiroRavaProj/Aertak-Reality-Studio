@@ -27,7 +27,7 @@ class CameraSet:
 @dataclass(frozen=True)
 class SceneContext:
     colmapScene: ColmapDataset
-    width: int
+    width: int    # the largest view's width and height: the size GPU frames are allocated at
     height: int
     camera_count: int
     initial_gaussian_count: int
@@ -45,6 +45,16 @@ class SceneContext:
 
     def camera_sets(self) -> tuple[CameraSet, CameraSet]:
         return split_camera_sets(self.colmapScene.images, self.test_indices, self.train_indices)
+
+    def pixels(self, indices: Sequence[int]) -> int:
+        """The pixels of these views together; each view has its own size (#53)."""
+        images = self.colmapScene.images
+        return sum(images[i].camera.image_size[0] * images[i].camera.image_size[1] for i in indices)
+
+    def mean_pixels(self, indices: Sequence[int] | None = None) -> float:
+        """The pixels of one of these views (all the training views by default), on average."""
+        indices = self.train_indices if indices is None else indices
+        return self.pixels(indices) / max(1, len(indices)) if len(indices) else float(self.width * self.height)
 
 
 def split_camera_sets(images: Sequence[ColmapImageEntry], test_indices: Sequence[int],
@@ -67,16 +77,22 @@ def holdout_split(camera_count: int, stride: int, holdout: bool,
             sorted(i for k, g in enumerate(groups) if k % stride != 0 for i in g))
 
 
+def largest_frame(images: Sequence[ColmapImageEntry]) -> tuple[int, int]:
+    """The frame that holds every view: the largest width and the largest height."""
+    return (max(im.camera.image_size[0] for im in images), max(im.camera.image_size[1] for im in images))
+
+
 def load_scene_context(args: argparse.Namespace, prepared: ColmapDataset | None = None) -> SceneContext:
     if prepared is None:
         colmap_scene = load_colmap(args.scene, width=args.width, height=args.height,
-                                  downsample=args.downsample, init_opacity=args.init_opacity)
+                                  downsample=args.downsample, init_opacity=args.init_opacity,
+                                  common_size=getattr(args, "common_size", False))
     else:
         # Stereo appends by replacing arrays in this dictionary. Each run starts from the imported cloud.
         colmap_scene = replace(prepared, initial_points=prepared.initial_points.copy())
     camera_count = len(colmap_scene.images)
     initial_count = colmap_scene.initial_points["means"].shape[0]
-    width, height = colmap_scene.images[0].camera.image_size
+    width, height = largest_frame(colmap_scene.images)
     print(f"loaded {camera_count} cameras, {initial_count} init points, "
           f"scene_extent={colmap_scene.scene_extent:.3f}")
 

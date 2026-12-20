@@ -19,9 +19,8 @@ from engine.backend.memory.buffers import (
 )
 from engine.common.lens import COS4_SRGB_EXPONENT
 from engine.config.config import IterationContextualVariables, RasterConfig
+from engine.backend.render.camera_data import CAMERA_BYTES, lens_kind, pack_camera
 from engine.data.dataset import Camera
-
-_CAMERA_BYTES = 144   # CameraData: two 4x4 matrices + image size, padded to 16 bytes
 
 
 class Rasterizer(ComputePass):
@@ -46,6 +45,7 @@ class Rasterizer(ComputePass):
     SH_KERNELS = {"sh_forward": ("rasterize/tile_binned/sh_forward.slang", "shForward")}
     SIZE_KERNELS = {"sample_splat_sizes": ("rasterize/splat_sizes.slang", "sampleSplatSizes")}
     DEPTH_KERNELS = {"forward_depth": ("rasterize/tile_binned/forward_depth.slang", "forwardRasterizeDepth")}
+    LENS_KERNELS = frozenset({"bin_count", "cull_clusters_frustum"})
     CULL_KERNELS = {
         "build_cluster_aabb": ("rasterize/cluster_cull.slang", "buildClusterAABB"),
         "cull_clusters_frustum": ("rasterize/cluster_cull.slang", "cullClustersFrustum"),
@@ -63,7 +63,6 @@ class Rasterizer(ComputePass):
         if config.cluster_cull:
             extra.append(self.CULL_KERNELS)
         super().__init__(commands, kernels, extra_kernels=extra)
-        self._kernels = kernels
         # #50: with depth set, the next frames also render depth (forward_depth.slang) into depth_image:
         # (sum of w_i (d_i - depth_origin), median depth - depth_origin or NO_SURFACE). Off, the colour-only
         # kernel runs as before and nothing is allocated.
@@ -81,6 +80,7 @@ class Rasterizer(ComputePass):
         self._sort = sort
         self._depth_sort = RadixSort(commands, kernels, raster.depth_sort)
         self.config = config
+        self.lens = 0   # the uploaded camera's lens kind (camera_data.lens_kind; 0 the pinhole)
         self.natural_vignetting: float = 0.0  # Existing False/True map to flat/full strength.
         self.clip_box: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None
         self.max_log_scale: float | None = None  # The viewer hides splats larger than this.
@@ -92,7 +92,7 @@ class Rasterizer(ComputePass):
         self.alloc_height = height
         self._capacity = capacity
         self.camera_buffer = device.create_buffer(
-            size=_CAMERA_BYTES,
+            size=CAMERA_BYTES,
             usage=spy.BufferUsage.shader_resource | spy.BufferUsage.unordered_access,
             label="camera_data",
         )
@@ -160,16 +160,14 @@ class Rasterizer(ComputePass):
             raise ValueError(
                 f"camera resolution {camera.image_size} does not match pipeline "
                 f"resolution {(self.width, self.height)}")
-        data = np.empty(36, dtype=np.float32)
-        data[0:16] = camera.view_matrix.flatten()
-        data[16:32] = camera.proj_matrix.flatten()
-        data[32:34] = np.array([self.width, self.height], dtype=np.float32)
-        data[34:36] = COS4_SRGB_EXPONENT * self.natural_vignetting, 0.0
+        data = pack_camera(camera, COS4_SRGB_EXPONENT * self.natural_vignetting)
         self.camera_buffer.copy_from_numpy(np.ascontiguousarray(data.view(np.uint8)))
+        # A camera that keeps its lens runs the lens kernels (#54).
+        self.lens = lens_kind(camera)
 
     def record(self, camera: Camera, contextual: IterationContextualVariables) -> None:
         self.upload_camera(camera)
-        k, r = self._k, self.raster
+        k, r = self._kernels(self.lens), self.raster
         primitive, config = self._primitive, self.config
         num_tiles, capacity = self.num_tiles, self._capacity
 
@@ -319,7 +317,7 @@ class Rasterizer(ComputePass):
     def _record_depth(self, contextual: IterationContextualVariables) -> None:
         """The forward with depth: forward_depth.slang in place of forward.slang (#50)."""
         if self._depth_kernels is None:
-            self._depth_kernels = self._kernels.load(self.DEPTH_KERNELS)
+            self._depth_kernels = self._library.load(self.DEPTH_KERNELS)
         if self.depth_image is None:
             self.depth_image = self.camera_buffer.device.create_texture(
                 format=spy.Format.rg32_float, width=self.alloc_width, height=self.alloc_height,
