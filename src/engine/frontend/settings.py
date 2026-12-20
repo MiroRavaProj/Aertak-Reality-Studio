@@ -365,7 +365,7 @@ SETTINGS: tuple[Setting, ...] = (
             about="How faint splats are removed. reg (default): the opacity regularizer and the dead-splat "
                   "test, no resets. reset: periodic opacity resets. both: one reset, then the regularizer.",
             help="reg (default): no resets, the opacity regularizer (--opacity-reg) and the dead-splat test "
-                 "(--dead-weight); reset: the periodic opacity resets of --reset-every, as before 0.5.16 "
+                 "(--dead-weight); reset: the periodic opacity resets of --reset-every, the old default "
                  "(alone: --opacity-reg and --dead-weight then default to 0); both: one reset at "
                  "--reset-every and the regularizer after it."),
     Setting("opacity_reg", "opacity regularizer", "densify", float, default=LARGE_SCENE_OPACITY["opacity_reg"],
@@ -395,10 +395,10 @@ SETTINGS: tuple[Setting, ...] = (
             about="After growth, keep the splats whose removal changes the training images most. "
                   "1 keeps them all.",
             minimum=0.01, maximum=1.0, speed=0.01, fmt="%.2f"),
-    Setting("lambda_ssim", "SSIM weight", "loss", float, default=0.3,
+    Setting("lambda_ssim", "SSIM weight", "loss", float, default=0.2,
             about="Weight of the structural-similarity (SSIM) term in the loss; the "
                   "rest is per-pixel error.",
-            help="SSIM loss weight (3DGS default 0.2); 0 = pure L2",
+            help="SSIM loss weight (default 0.2, with 0.8 L1); 0 = pure L1/L2",
             minimum=0.0, maximum=1.0, speed=0.005, fmt="%.3f",
             note="0 = pure L1/L2"),
     Setting("log_every", "log every N iters", "loss", int, default=0,
@@ -467,11 +467,11 @@ SETTINGS: tuple[Setting, ...] = (
                  "the photos keep asking for holds; one that follows single photos fades. 0 = off.",
             minimum=0.0, maximum=10.0, speed=0.05, fmt="%.2f", note="0 = off"),
     Setting("colour_range", "keep base colour in range", "appearance", bool,
-            default=RegularizationConfig.colour_range,
+            default=True,
             about="Pulls splat base colours back into what a display can show, so dark "
                   "'negative' splats cannot cancel bright ones.",
             help="squared hinge on the base colour 0.5 + SH_C0 * sh0 outside [0, 1], per channel, "
-                 "four times stronger below 0; its weight is --colour-range-weight."),
+                 "26 times stronger below 0; its weight is --colour-range-weight. On by default."),
     Setting("mip_splatting", "Mip-Splatting", "appearance", bool, default=True,
             about="Anti-aliasing: avoids artifacts when the model is viewed closer or "
                   "farther away than the training photos.",
@@ -588,13 +588,13 @@ SETTINGS: tuple[Setting, ...] = (
                   "pulls it back.",
             help="axis ratio (longest / shortest scale) allowed before --anisotropy-reg applies.",
             minimum=1.5, maximum=100.0, speed=0.1, fmt="%.1f"),
-    Setting("max_view_size", "max view size", "densify", float, default=ViewSizeConfig.limit,
+    Setting("max_view_size", "max view size", "densify", float, default=0.3,
             about="Keeps splats from looking huge to the cameras that see them: no more blobs hanging "
                   "in front of low or oblique photos. 0.3 = a third of a typical frame; 0 = off.",
             help="largest tan(theta/2) a splat's 1/255 sphere may span from the nearest camera that "
                  "renders it (0.3 ~ 33 degrees, 0.1 ~ 11 degrees). Over it, a soft hinge shrinks the "
                  "log-scales every step (--view-size-penalty) and a densify tick clips them "
-                 "(--view-size-clip). No image size or field of view in it. 0 = off.",
+                 "(--view-size-clip). No image size or field of view in it. Default 0.3; 0 = off.",
             minimum=0.0, maximum=1.0, speed=0.005, fmt="%.3f", note="0 = off"),
     Setting("view_size_penalty", "view size penalty", "densify", float,
             default=ViewSizeConfig.penalty,

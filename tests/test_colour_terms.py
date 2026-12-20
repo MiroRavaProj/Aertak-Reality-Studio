@@ -85,14 +85,15 @@ def test_colour_terms_are_off_by_default() -> None:
     assert RegularizationConfig(colour_range=True, colour_range_weight=0.0).colour_range_weights == (0.0, 0.0)
 
 
-def test_colour_settings_are_listed_and_old_setups_read_as_before() -> None:
+def test_colour_settings_are_listed_and_old_setups_read() -> None:
     smooth, colour = SETTINGS_MAP["sh_smoothness"], SETTINGS_MAP["colour_range"]
     assert (smooth.group, smooth.default, smooth.flag) == ("appearance", 0.0, "--sh-smoothness")
-    assert (colour.group, colour.default, colour.flag) == ("appearance", False, "--colour-range")
+    assert (colour.group, colour.default, colour.flag) == ("appearance", True, "--colour-range")
     assert smooth.about and colour.about
-    # A saved setup from before these settings: the new ones take their (off) defaults.
+    # A saved setup from before these settings: the new ones take their defaults (the colour range on).
     setup = TrainingSetup({"sh_degree": 3})
-    assert setup.get("sh_smoothness") == 0.0 and setup.get("colour_range") is False
+    assert setup.get("sh_smoothness") == 0.0 and setup.get("colour_range") is True
+    assert TrainingSetup({"colour_range": False}).get("colour_range") is False
     # A saved value is kept, and clamped like any other.
     assert TrainingSetup({"sh_smoothness": 2.0}).get("sh_smoothness") == 2.0
     assert TrainingSetup({"sh_smoothness": -1.0}).get("sh_smoothness") == 0.0

@@ -29,5 +29,5 @@ TOOL = Tool(
                 advanced=True,
                 about="How splats that are not needed fade and get removed. Automatic: the "
                       "opacity regularizer and the dead-splat test, cleaner with fewer floaters. Opacity resets: "
-                      "the method before 0.5.16, sometimes a little sharper on videos."),
+                      "the older method, sometimes a little sharper on videos."),
     ))

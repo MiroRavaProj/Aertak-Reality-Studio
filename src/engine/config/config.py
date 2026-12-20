@@ -25,7 +25,9 @@ KNN_FLOOR_PER_EXTENT_SQ = 1e-11    # smallest squared k-NN distance of an initia
 # Shader defaults a run can change: Adam's epsilon in every splat Adam step (--adam-eps), and the largest alpha
 # one splat has at a pixel, the same in the forward and every backward (--alpha-cap).
 ADAM_EPS = 1e-8
-ALPHA_CAP = 0.99
+# The training default of --adam-eps: Adam's denominator barely damps splats with tiny gradients.
+TRAIN_ADAM_EPS = 1e-15
+ALPHA_CAP = 0.999
 
 
 @dataclass(frozen=True)
@@ -125,7 +127,7 @@ class LossConfig:
 
 
 # The base-colour range pulls a colour below 0 back this many times harder than one above 1.
-COLOUR_RANGE_LOW_FACTOR = 4.0
+COLOUR_RANGE_LOW_FACTOR = 26.0
 
 
 @dataclass(frozen=True)
@@ -144,8 +146,9 @@ class RegularizationConfig:
     # Squared hinge that pulls the base colour 0.5 + SH_C0 * sh0 into [0, 1], per channel.
     colour_range: bool = False
     # The hinge's weight above 1; below 0 it is COLOUR_RANGE_LOW_FACTOR times this (a negative colour
-    # is never a real surface). Provisional: to be set from the colour-gradient statistics.
-    colour_range_weight: float = 4e-3
+    # is never a real surface). 6.3e-3 and 26 give the gradient 0.001 (dc - 0.5 / SH_C0) above and 0.026 below
+    # on sh0, the base-colour pull of the reference recipe.
+    colour_range_weight: float = 6.3e-3
     # The power p of the opacity regularizer's decay; 0 = a constant weight.
     opacity_decay: float = 1.0
 

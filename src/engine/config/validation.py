@@ -81,10 +81,6 @@ def validate_training_config(args: argparse.Namespace, *, n_cams: int, n_train: 
     dead_fraction = float(getattr(args, "max_dead_fraction", 0.02))
     if not 0.0 < dead_fraction <= 1.0:
         raise ConfigError(f"--max-dead-fraction must be in (0, 1], got {dead_fraction}.")
-    growth = getattr(args, "densify_growth", "threshold")
-    if growth != "threshold" and mode == DensificationMode.NONE:
-        raise ConfigError(f"--densify-growth {growth} recycles dead splats on densify ticks; "
-                          f"--densify-mode none has none.")
     churn = float(getattr(args, "recycle_churn", 0.0))
     if not 0.0 <= churn <= 1.0:
         raise ConfigError(f"--recycle-churn must be in [0, 1] (0 = automatic), got {churn}.")

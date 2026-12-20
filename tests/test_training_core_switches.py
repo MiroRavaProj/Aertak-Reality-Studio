@@ -34,10 +34,11 @@ def _defines(*flags: str) -> dict[str, str]:
 
 # --- --scale-lr-final-ratio ---------------------------------------------------------------------------------------
 
-def test_scale_lr_final_ratio_defaults_to_off() -> None:
+def test_scale_lr_final_ratio_defaults_to_a_quarter() -> None:
     args = _parse()
-    assert args.scale_lr_final_ratio == 1.0
-    assert RunConfig.from_args(args, 1.0).scale_lr_final_ratio == 1.0
+    assert args.scale_lr_final_ratio == 0.25
+    assert RunConfig.from_args(args, 1.0).scale_lr_final_ratio == 0.25
+    assert RunConfig.from_args(_parse("--scale-lr-final-ratio", "1"), 1.0).scale_lr_final_ratio == 1.0
     assert RunConfig.from_args(_parse("--scale-lr-final-ratio", "0.25"), 1.0).scale_lr_final_ratio == 0.25
 
 
@@ -74,10 +75,10 @@ def test_the_scale_lr_decays_exponentially_to_its_ratio_on_top_of_the_recipe() -
 # --- existing flags: the loss and SH parts of the recipe -------------------------------------------------------------
 
 def test_l1_ssim_without_l2_keeps_the_learning_rates() -> None:
-    """0.8 L1 + 0.2 SSIM and no L2 with the structure-aware learning rates: --lambda-ssim 0.2 --sad-lambda-l2 0.
-    The short recipe's L2 ramp multiplies zero."""
-    default = RunConfig.from_args(_parse(), 1.0)
-    recipe = RunConfig.from_args(_parse("--lambda-ssim", "0.2", "--sad-lambda-l2", "0"), 1.0)
+    """The default loss is 0.8 L1 + 0.2 SSIM and no L2, with the structure-aware learning rates; the SADGS loss is
+    --lambda-ssim 0.3 --sad-lambda-l2 6. The short recipe's L2 ramp multiplies zero."""
+    recipe = RunConfig.from_args(_parse(), 1.0)
+    default = RunConfig.from_args(_parse("--lambda-ssim", "0.3", "--sad-lambda-l2", "6"), 1.0)
     assert (recipe.loss.ssim_weight, recipe.loss.l2_weight) == (0.2, 0.0)
     assert (default.loss.ssim_weight, default.loss.l2_weight) == (0.3, 6.0)
     assert recipe.base_lrs == default.base_lrs
@@ -98,11 +99,12 @@ def test_band_interval_one_turns_every_sh_band_on_by_step_degree(degree: int) ->
 
 # --- --adam-eps ---------------------------------------------------------------------------------------------------
 
-def test_adam_eps_defaults_to_today_and_adds_no_define() -> None:
+def test_adam_eps_defaults_to_1e_15_and_the_shaders_keep_1e_8() -> None:
     args = _parse()
-    assert args.adam_eps == ADAM_EPS == 1e-8
-    assert shader_specialization(args).adam_eps == 1e-8
-    assert "ADAM_EPS" not in _defines()
+    assert args.adam_eps == 1e-15 and ADAM_EPS == 1e-8
+    assert shader_specialization(args).adam_eps == 1e-15
+    assert _defines()["ADAM_EPS"] == "1e-15"
+    assert "ADAM_EPS" not in _defines("--adam-eps", "1e-8")
     assert shader_defines(ShaderSpecialization()) is None
 
 
@@ -145,14 +147,14 @@ ALPHA_READERS = ("rasterize/tile_binned/blend_forward.slang", "rasterize/tile_bi
                  "rasterize/tile_binned/backward_bucket_portable.slang")
 
 
-def test_alpha_cap_defaults_to_today_and_adds_no_define() -> None:
+def test_alpha_cap_defaults_to_0_999_and_adds_no_define() -> None:
     args = _parse()
-    assert args.alpha_cap == ALPHA_CAP == 0.99
+    assert args.alpha_cap == ALPHA_CAP == 0.999
     assert "RASTER_ALPHA_MAX" not in _defines()
 
 
 def test_alpha_cap_reaches_the_shader_define() -> None:
-    assert _defines("--alpha-cap", "0.999")["RASTER_ALPHA_MAX"] == "0.999"
+    assert _defines("--alpha-cap", "0.99")["RASTER_ALPHA_MAX"] == "0.99"
 
 
 @pytest.mark.parametrize("value", ["0", "1", "1.5"])
@@ -172,7 +174,7 @@ def test_every_rasterizer_copy_reads_the_one_alpha_cap() -> None:
     take the cap from the compositor's one define: no copy keeps a number of its own."""
     defined = [p for p in SHADERS.rglob("*.slang") if "#define RASTER_ALPHA_MAX" in p.read_text(encoding="utf-8")]
     assert [p.relative_to(SHADERS).as_posix() for p in defined] == ["core/compositor.slang"]
-    assert "#define RASTER_ALPHA_MAX 0.99\n" in (SHADERS / "core" / "compositor.slang").read_text(encoding="utf-8")
+    assert "#define RASTER_ALPHA_MAX 0.999\n" in (SHADERS / "core" / "compositor.slang").read_text(encoding="utf-8")
     for name in ALPHA_READERS:
         text = (SHADERS / name).read_text(encoding="utf-8")
         assert "ALPHA_MAX = RASTER_ALPHA_MAX;" in text, name

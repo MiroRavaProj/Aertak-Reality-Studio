@@ -11,7 +11,7 @@ from collections.abc import Sequence
 from engine.backend.compute.device import default_backend
 from engine.common.lens import parse_strength
 from engine.config.config import (
-    ADAM_EPS,
+    TRAIN_ADAM_EPS,
     ALPHA_CAP,
     DENSIFY_GROWTHS,
     MEAN_NOISE_GATES,
@@ -98,9 +98,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--position-lr-max-steps", type=int, default=0,
                     help="horizon for exponential position LR decay. 0 follows the preset schedule "
                          "(--iters, or 100 camera passes with a 3,500-step minimum for Quality+).")
-    parser.add_argument("--scale-lr-final-ratio", type=float, default=1.0,
+    parser.add_argument("--scale-lr-final-ratio", type=float, default=0.25,
                     help="decay the scale learning rate exponentially over the run to this times its start, "
-                         "on top of the --lr-recipe (e.g. 0.25). 1 (default) = off.")
+                         "on top of the --lr-recipe (default 0.25, as 0.02 to 0.005). 1 = off.")
     parser.add_argument("--downsample", type=int, default=None,
                     help="downsample factor (1=full res, 2=half, 4=quarter). "
                          "Defaults to 2 for indoor Mip-NeRF 360 scenes and 4 otherwise. "
@@ -172,9 +172,9 @@ def build_parser() -> argparse.ArgumentParser:
     dead = parser.add_argument_group(
         "dead-splat test (#68): prune the splats that are never the main contribution to any pixel")
     SETTINGS_MAP["dead_weight"].add_to(dead)
-    dead.add_argument("--dead-after-epochs", type=float, default=DeadSplatConfig.after_epochs,
+    dead.add_argument("--dead-after-epochs", type=float, default=2.0,
                       help="on densify ticks, prune splats no view rendered for this many epochs "
-                           "(2 to start). 0 = off (default).")
+                           "(default 2). 0 = off.")
     dead.add_argument("--max-dead-fraction", type=float, default=DeadSplatConfig.max_dead_fraction,
                       help="share of splats dead by --dead-weight on one tick above which the floor "
                            "backs off for the next tick (default 0.02).")
@@ -184,14 +184,14 @@ def build_parser() -> argparse.ArgumentParser:
                            "Reads the splats back on every tick.")
     recycle = parser.add_argument_group(
         "splits and dead-splat recycling (#69): how densify ticks split, and where the dead splats go")
-    recycle.add_argument("--split-rule", choices=SPLIT_RULES, default=RecycleConfig.split_rule,
-                         help="3dgs (default): both children drawn inside the parent, scales / 1.6, each "
-                              "keeping the parent's opacity. long-axis: the two halves of the longest axis, "
+    recycle.add_argument("--split-rule", choices=SPLIT_RULES, default="long-axis",
+                         help="3dgs: both children drawn inside the parent, scales / 1.6, each "
+                              "keeping the parent's opacity. long-axis (default): the two halves of the longest axis, "
                               "that axis halved and the others times 0.85, each with k times the parent's "
                               "opacity (k from 0.5 to 0.55 over the run); the first half keeps the Adam moments.")
-    recycle.add_argument("--densify-growth", choices=DENSIFY_GROWTHS, default=RecycleConfig.growth,
-                         help="threshold (default): grow every splat over the gradient threshold and prune "
-                              "the dead on every tick. recycle: as many splits, of live splats drawn by their "
+    recycle.add_argument("--densify-growth", choices=DENSIFY_GROWTHS, default="recycle",
+                         help="threshold: grow every splat over the gradient threshold and prune "
+                              "the dead on every tick. recycle (default): as many splits, of live splats drawn by their "
                               "gradient, but their second halves fill dead slots first, so the count stays "
                               "the threshold's; the dead left over are pruned on every tick. budget: recycle, "
                               "but keep the dead left over until the last tick of the window, and grow the "
@@ -237,14 +237,14 @@ def build_parser() -> argparse.ArgumentParser:
     _shared(parser, "max_view_size")
     _shared(parser, "view_size_penalty")
     _shared(parser, "view_size_clip")
-    parser.add_argument("--view-size-hinge", default=ViewSizeConfig.hinge, choices=list(VIEW_SIZE_HINGES),
-                        help="how the --max-view-size hinge acts: 'decoupled' on the log-scales after the "
-                             "Adam update (the moments keep the photo loss alone), 'coupled' added to the "
-                             "gradient, scaled by Adam's denominator.")
-    parser.add_argument("--view-size-clip-opacity", default=ViewSizeConfig.clip_opacity,
+    parser.add_argument("--view-size-hinge", default="coupled", choices=list(VIEW_SIZE_HINGES),
+                        help="how the --max-view-size hinge acts: 'coupled' (default) added to the "
+                             "gradient, scaled by Adam's denominator; 'decoupled' on the log-scales after the "
+                             "Adam update (the moments keep the photo loss alone).")
+    parser.add_argument("--view-size-clip-opacity", default=True,
                         action=argparse.BooleanOptionalAction,
                         help="a splat the view-size clip shrinks by f also gets 3 ln f more logit opacity, "
-                             "up to max(logit, 5), so it can still be split.")
+                             "up to max(logit, 5), so it can still be split (default on).")
     parser.add_argument("--view-size-stats", default=ViewSizeConfig.stats,
                         action=argparse.BooleanOptionalAction,
                         help="debug: on every densify tick print the share of splats whose view size is over "
@@ -354,8 +354,9 @@ def build_parser() -> argparse.ArgumentParser:
                     help="when --densify-mode structure_aware: 1 (default) = use SADGS's loss (lambda_l2) "
                          "and per-parameter LRs so we train exactly as they do; 0 = keep our "
                          "own loss/LR defaults and only swap the densification strategy.")
-    parser.add_argument("--sad-lambda-l2", type=float, default=6.0,
-                    help="SADGS additive L2 loss weight (their opt.lambda_l2). Applied when "
+    parser.add_argument("--sad-lambda-l2", type=float, default=0.0,
+                    help="additive L2 loss weight with SADGS's LRs (their opt.lambda_l2 is 6; default 0: "
+                         "0.8 L1 + 0.2 SSIM). Applied when "
                          "--densify-mode structure_aware and --sad-match-loss-lrs (else --lambda-l2 is used).")
     parser.add_argument("--lambda-l2", type=float, default=LossConfig.l2_weight,
                     help="additive L2 loss weight for non-SAD runs (0 = pure L1(+SSIM))")
@@ -430,18 +431,19 @@ def build_parser() -> argparse.ArgumentParser:
     _shared(parser, "colour_range")
     parser.add_argument("--colour-range-weight", type=float,
                         default=RegularizationConfig.colour_range_weight,
-                        help="weight of --colour-range above 1 (below 0 it is four times this): the "
+                        help="weight of --colour-range above 1 (below 0 it is 26 times this): the "
                              "gradient on sh0 is 2 * SH_C0 * w * (how far the colour is out of range).")
     parser.add_argument("--fused-step", choices=("on", "off"), default="on",
                         help="on (default): the projection and SH backward, the regularizers and Adam "
                              "run as one kernel per splat, without the 3D gradient buffers (80 B per splat less, "
                              "#94). off: the separate kernels, as before.")
-    parser.add_argument("--adam-eps", type=float, default=ADAM_EPS,
+    parser.add_argument("--adam-eps", type=float, default=TRAIN_ADAM_EPS,
                         help="Adam's epsilon in every splat Adam step: the split and fused steps and the SH "
-                             "colours (default 1e-8). A shader constant: another value compiles its own shaders.")
+                             "colours (default 1e-15; the shaders' own default is 1e-8). A shader constant: "
+                             "a value other than 1e-8 compiles its own shaders.")
     parser.add_argument("--alpha-cap", type=float, default=ALPHA_CAP,
                         help="the largest alpha one splat has at a pixel, in the forward, every backward and "
-                             "the removal cost (default 0.99). A shader constant, as --adam-eps.")
+                             "the removal cost (default 0.999). A shader constant, as --adam-eps.")
     parser.add_argument("--colour-grad-stats", default="", metavar="STEPS",
                         help="debug: at these comma-separated steps (e.g. 500,1500,3000) print the "
                              "50th/90th/99th percentile of the colour gradients Adam sees, per SH band, "
