@@ -2,7 +2,7 @@
 // does on the CPU: `reduce` averages it down to the sharpness of the faces, `cutFaces` samples it
 // with OpenCV's bicubic weights. Its left and right edges are the same place, so columns wrap.
 
-#include "sfm/camera.slang"  // arctan
+#include "sfm/camera.slang"
 
 static const float PI = 3.14159265358979;
 
