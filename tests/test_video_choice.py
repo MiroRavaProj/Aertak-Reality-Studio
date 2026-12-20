@@ -233,7 +233,37 @@ def test_a_video_that_cannot_jump_is_read_up_to_the_part_with_pyav(tmp_path):
     assert times[0] == pytest.approx(2.0, abs=0.01) and len(times) == 2 * FPS
 
 
-def test_hardware_decoding_gives_what_the_processor_gives(tmp_path):
+def test_the_processor_decodes_unless_the_graphics_card_is_asked_for(monkeypatch):
+    import av.codec.hwaccel
+    monkeypatch.setattr(av.codec.hwaccel, "hwdevices_available", lambda: ["d3d11va", "cuda", "vaapi", "videotoolbox"])
+    monkeypatch.delenv("AERTAK_VIDEO_HARDWARE", raising=False)
+    assert frames.devices() == ()  # Its pictures can be wrong while the card is busy.
+    monkeypatch.setenv("AERTAK_VIDEO_HARDWARE", "0")
+    assert frames.devices() == ()
+    monkeypatch.setenv("AERTAK_VIDEO_HARDWARE", "1")
+    assert frames.devices() == frames.HARDWARE.get(frames.sys.platform, ())
+
+
+def test_the_setting_asks_for_the_graphics_card_unless_the_variable_was_set(tmp_path, monkeypatch):
+    from aertak import config
+    monkeypatch.setattr(config, "HOME", tmp_path)
+    monkeypatch.setattr(config, "_VIDEO_HARDWARE", None)
+    monkeypatch.delenv("AERTAK_VIDEO_HARDWARE", raising=False)
+    config.video_decoder()
+    assert frames.os.environ["AERTAK_VIDEO_HARDWARE"] == "0"  # Off by default.
+    config.change(video_card=True)
+    config.video_decoder()
+    assert frames.os.environ["AERTAK_VIDEO_HARDWARE"] == "1"
+    monkeypatch.setattr(config, "_VIDEO_HARDWARE", "1")  # Set before Aertak started: kept.
+    config.change(video_card=False)
+    config.video_decoder()
+    assert frames.os.environ["AERTAK_VIDEO_HARDWARE"] == "1"
+
+
+def test_hardware_decoding_gives_what_the_processor_gives(tmp_path, monkeypatch):
+    """Exact on an idle graphics card; while other work keeps it busy an RTX 4090 gave frames whose lower part was
+    wrong, which is why the processor decodes unless the card is asked for."""
+    monkeypatch.setenv("AERTAK_VIDEO_HARDWARE", "1")
     if not frames.devices():
         pytest.skip("no video decoder on this graphics card")
     import av
