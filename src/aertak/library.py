@@ -414,6 +414,8 @@ class Library:
                     made = project.rasters(item)
                     item["made"] = list(made)
                     item["files"] = [p.name for paths in made.values() for p in paths]
+                    if project.mesh_files(item):
+                        item["made"].append("mesh")
                     item["products"] = str(place)
                 else:
                     item["place"] = str(project.alignment_folder(item))

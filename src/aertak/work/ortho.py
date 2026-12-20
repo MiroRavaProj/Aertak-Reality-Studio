@@ -151,6 +151,20 @@ class _Scene:
         return f"{length:.4g} units" if self.local else f"{length * 100:.1f} cm"
 
 
+def outside_scene(z: np.ndarray, scene: _Scene, extent, log) -> np.ndarray:
+    """The cells of ``z`` (heights in the model's frame, NaN for none) far outside what the alignment saw:
+    floaters, or a rendered median far behind the surface (0.5.16 wrote cells hundreds of metres under Charlie's
+    ground). No surface there, in the surface model and the surface mesh alike. The margin is the one the site's
+    box has."""
+    reach = max(2.0, 0.3 * float(scene.result.get("height", 0.0)))
+    outside = (z < extent[4] - reach) | (z > extent[5] + reach)
+    if outside.any():
+        oz = scene.frame.origin[2]
+        log(f"{int(outside.sum()):,} cells with heights outside the scene ({extent[4] + oz:.1f} to "
+            f"{extent[5] + oz:.1f}, give or take {reach:.1f}) left without a surface.")
+    return outside
+
+
 def _open_map(job: Job, rasters: list[dict]) -> None:
     from aertak import maptiles
     job.progress(0.93, "preparing the map")
@@ -231,14 +245,7 @@ def surface(job: Job) -> None:
             job.check()
         else:
             dem = X.elevation_model(scene.means[here], scene.plan, extent, size)
-        # Heights far outside what the alignment saw are floaters, or a rendered median far behind the surface
-        # (0.5.16 wrote cells hundreds of metres under Charlie's ground): no surface there. The margin is the
-        # one the site's box has.
-        reach = max(2.0, 0.3 * float(scene.result["height"]))
-        outside = (dem != X.NODATA) & ((dem < extent[4] - reach) | (dem > extent[5] + reach))
-        if outside.any():
-            job.log(f"{int(outside.sum()):,} cells with heights outside the scene ({extent[4] + oz:.1f} to "
-                    f"{extent[5] + oz:.1f}, give or take {reach:.1f}) left without a surface.")
+        outside = outside_scene(np.where(dem == X.NODATA, np.nan, dem), scene, extent, job.log)
         dem = np.where((dem == X.NODATA) | outside, X.NODATA, dem + oz).astype(np.float32)
         height, width = dem.shape
         path = folder / f"{name}_dsm.tif"
