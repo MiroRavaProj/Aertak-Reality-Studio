@@ -2,6 +2,74 @@
 
 Each release's section here is the top of its release page on GitHub.
 
+## 0.5.21
+
+This version is for Windows. The Mac app stays at 0.5.2 for now.
+
+**New**
+- **Meshes.** A new step, **Mesh**, makes a triangle mesh of a trained model, as GLB, OBJ and PLY, placed like the orthophoto when the photos have GPS (a `.prj` beside it), in the model's own units when they have none. See [Meshes](docs/meshes.md).
+  - *Surface* (the default) is the surface model as an adaptive mesh, with the orthophoto as its texture, for surveys seen from above. No point of it is further from the heights than its tolerance, and tiles join without cracks (#59). **Heights from** takes the splat centres, as the surface model does, or the rendered model, which covers more ground with fewer holes.
+  - *Volume* fuses the model's depth from every training camera into a 3D mesh with walls and overhangs, in bricks of bounded memory that join without seams, then cleans and simplifies it: small pieces, holes, non-manifold edges and vertices, and a simplification that keeps the joins (#60, #61).
+  - On Charlie (88 photos): a surface mesh in 18 to 27 s (556,000 triangles from the splat centres, 385,000 from the rendered model), a volume mesh of 1.29 million triangles in 13 minutes on an RTX 4090. Every mesh passes its own check: no non-manifold edges, no flipped faces, no triangles of no area.
+- Alignment, training and their results are unchanged from 0.5.20.
+
+## 0.5.20
+
+This version is for Windows. The Mac app stays at 0.5.2 for now.
+
+**Changed**
+- Videos are decoded on the processor again. While other work kept the graphics card busy, a training for example, its video decoder gave frames whose lower part was wrong, and the frames after them too, which also changed which photos were kept. On an idle card it is exact.
+- The processor is as fast: two 4K drone videos took 11.0 s and 13.6 s on the processor against 11.6 s and 14.7 s on an RTX 4090, with the same photos.
+- **Video on the graphics card** in Settings still decodes videos larger than 1080p on the card, which leaves a slow processor free. Leave it off while a model trains or a game runs.
+
+## 0.5.19
+
+This version is for Windows. The Mac app stays at 0.5.2 for now.
+
+**Changed**
+- Training is faster and needs less graphics memory: each splat's backward pass, its regularizers and its optimizer step now run as one step, without the intermediate gradient buffers. That is 80 bytes per splat less (#94). Against 0.5.17, with the same quality and the same number of splats:
+
+  | Dataset | PSNR | Training time | Peak VRAM |
+  |---|---|---|---|
+  | Charlie | +0.019 dB | −6.1% | −199 MB |
+  | Papi | +0.033 dB | −5.4% | −198 MB |
+  | Paestum | +0.012 dB | −8.4% | −205 MB |
+  | Frana | +0.013 dB | −7.6% | −200 MB |
+
+- `--fused-step off` keeps the separate steps of before.
+
+## 0.5.18
+
+This version is for Windows. The Mac app stays at 0.5.2 for now.
+
+**Fixed**
+- The surface model (DSM) no longer has cells far under the ground. Floaters below the surface, or a rendered height taken far behind it, gave some cells heights hundreds of metres too low: on Charlie up to 2.7 km under the ground with *Heights from: The rendered model*, and a few hundred cells with the splat centres too. A cell whose height lies far outside the heights the alignment saw is now left empty, for both height sources, and the job's log says how many there were (#51).
+
+## 0.5.17
+
+This version is for Windows. The Mac app stays at 0.5.2 for now.
+
+**New**
+- Videos from an Insta360 or Antigravity 360° camera carry their GPS: the fixes the camera writes at the end of its .insv are read, so the model is placed and scaled in metres.
+
+**Changed**
+- A video with a GPS track also keeps a photo every 20 m the camera went, however little the picture moved: flying high and fast, the gaps between photos stay short enough to join (#125).
+- When photos end up far from their GPS after the alignment, as a loosely joined piece of a flight can, they are aligned again with each photo held softly to its GPS, and those still far off are left out instead of kept in the wrong place (#125).
+- No change to alignment, training or the held-out scores on photos without GPS: the benchmark against 0.5.16 is within noise on Charlie, Papi, Paestum and Frana.
+
+## 0.5.16
+
+This version is for Windows. The Mac app stays at 0.5.2 for now.
+
+**New**
+- The viewer can show the model's depth: tick **Depth** in the viewport settings. Near and far are coloured on a scale around the point you orbit, and shaded by the surface's slope, so you can see shapes, gaps and floaters that the colours hide (#50).
+- The surface model has a new advanced setting, **Heights from**: *Splat centres*, as before and still the default, or *The rendered model*. Rendered heights come from the model as the orthophoto sees it, the highest of 3 × 3 pixels per cell; where the model hides less than half of the ground (water, glass, gaps) the cell has no height. On Charlie they fill more cells than the centres (48% against 46%; 74% against 55% inside Campogalliano's region) and are as close to Metashape's tie points (median 0.39 m both), at about five times the job time (#51).
+- `scripts/dsm_check.py` checks a surface model against reference points, such as an alignment's 3D points: how many cells have a height, the shift between the two, and the height error that remains (#51).
+
+**Changed**
+- The surface model from splat centres no longer reserves the graphics card in the queue; only rendered heights do, as much as the orthophoto.
+- No change to alignment, training or the held-out scores: the benchmark against 0.5.15 is within noise on Charlie, Papi and Paestum.
+
 ## 0.5.15
 
 This version is for Windows. The Mac app stays at 0.5.2 for now.

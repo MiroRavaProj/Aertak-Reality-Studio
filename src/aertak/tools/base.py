@@ -9,11 +9,11 @@ from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
-ALIGN, TRAIN, REFINE, ORTHO, DSM = "align", "train", "refine", "ortho", "dsm"
-STEPS = (ALIGN, TRAIN, REFINE, ORTHO, DSM)
-PRODUCTS = (ORTHO, DSM)
+ALIGN, TRAIN, REFINE, ORTHO, DSM, MESH = "align", "train", "refine", "ortho", "dsm", "mesh"
+STEPS = (ALIGN, TRAIN, REFINE, ORTHO, DSM, MESH)
+PRODUCTS = (ORTHO, DSM, MESH)
 STEP_TITLES = {ALIGN: "Align photos", TRAIN: "Train model", REFINE: "Refine details",
-               ORTHO: "Orthophoto", DSM: "Surface model"}
+               ORTHO: "Orthophoto", DSM: "Surface model", MESH: "Mesh"}
 
 
 @dataclass(frozen=True)

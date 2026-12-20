@@ -76,17 +76,23 @@ stretches, and the sharpest frame of each becomes a photo.
   along a plain wall still gives its photos. It is off because on a slow walk round a building the steady stretches
   it left out cost the model a seventh of its photos and a decibel of quality; tick it for a video that stands still
   for long.
-- Only the photos kept are written. A video larger than 1080p is decoded by the graphics card where it can.
+- Only the photos kept are written. The processor decodes the video. **Video on the graphics card** (Settings) decodes
+  a video larger than 1080p with the graphics card's decoder instead, which leaves the processor free; with a 16-core
+  processor it is no faster. Its pictures are exact only while nothing else uses the graphics card, so leave it off
+  while a model trains.
 - If parts of a walk are left out of the alignment, film it again more slowly, or take more photos.
 - The photos are saved in the project, also with **Leave the photos where they are**. The video is only read.
 - A folder of videos adds them all, each with a lens of its own. In a folder that also holds photos the videos are
   left out, unless you tick **Also use the videos**.
 - MP4, MOV, M4V, MKV, WebM, AVI, MTS, M2TS, 3GP, WMV and INSV are taken, if the video inside is of a common kind.
 - **GPS**: a DJI drone's subtitle file (`DJI_0001.SRT`, beside `DJI_0001.MP4`, any DJI version), a GoPro's GPS
-  (GPMF) and a CAMM track are read, and each photo gets the position of its own frame, so the model has scale and
+  (GPMF), a CAMM track and the GPS an Insta360 or Antigravity camera writes at the end of its `.insv` (the A1 does,
+  once a second) are read, and each photo gets the position of its own frame, so the model has scale and
   place as from drone photos. A track is not used when it has fewer than 10 good fixes or all of them within 2 m of
   each other (a hover, a tripod): the log says why. Without one the model has no scale or place until you measure a
   known distance. A phone's single starting point is not used. Gimbal angles are not used yet.
+  Following the camera along a GPS track, a photo is also kept every 20 m the camera went, however little the
+  picture moved: high up at speed it hardly does, and the gaps would grow too wide to join.
 - Each photo also carries the camera's make and model and the time, when the file states them.
 - **Colour**: an HDR video (HLG or PQ, as phones film) says so, and its photos are turned into normal ones without
   asking. A video in a log profile (DJI D-Log M or D-Log, Apple Log, GoPro GP-Log, Sony S-Log3, Panasonic V-Log, and
@@ -244,6 +250,8 @@ quality apart from how well it guesses that.
 .\aertak add "Golf" "E:\videos" --video-photos 400 --video-spacing view
 .\aertak run "Golf" --preset balanced --wait
 .\aertak run "Golf" --step perfgs:quality=quality --step ortho --step dsm
+.\aertak run "Golf" --step mesh                       # 2.5D, textured by the orthophoto
+.\aertak run "Golf" --step mesh:method=volume         # 3D, see docs/meshes.md
 .\aertak queue | list | show "Golf" | logs "Golf" -f | stop "Golf" | resume "Golf"
 .\aertak export "Golf" D:\out
 .\aertak presets | tools
