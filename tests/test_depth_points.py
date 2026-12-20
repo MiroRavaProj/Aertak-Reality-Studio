@@ -182,7 +182,7 @@ def _depth_pipeline(gpu_device, **kwargs):
 
 
 def _gradients(pipeline, camera, view: int | None) -> dict[str, np.ndarray]:
-    pipeline.depth_points.select(view)
+    pipeline.depth_loss.select(view)
     pipeline.set_primitive_from_numpy(**_scene())
     pipeline.optimizer.zero_grad()
     pipeline.forward_and_loss(camera)
@@ -206,7 +206,7 @@ def test_the_median_depth_gradient_goes_to_the_median_splat(gpu_device, per_buck
     point = np.array([0.05, -0.03, 2.0]) + 1.5 * (np.array([0.05, -0.03, 2.0]) - np.array(eye)) \
         / np.linalg.norm(np.array([0.05, -0.03, 2.0]) - np.array(eye))
     pixel = (W // 2, H // 2)
-    assert pipeline.depth_points.upload([np.array([[pixel[0] + 0.5, pixel[1] + 0.5, *point]])]) == 1
+    assert pipeline.depth_loss.upload([np.array([[pixel[0] + 0.5, pixel[1] + 0.5, *point]])]) == 1
 
     off = _gradients(pipeline, camera, None)
     on = _gradients(pipeline, camera, 0)
@@ -234,7 +234,7 @@ def test_without_a_surface_or_a_point_the_gradient_is_unchanged(gpu_device) -> N
                            up=(0.0, 1.0, 0.0), fovy_degrees=60.0)
     pipeline.targets.set_image(np.ones((H, W, 3), dtype=np.float32))
     # The corner pixel: nothing hides half of it, so no median and no gradient.
-    pipeline.depth_points.upload([np.array([[0.5, 0.5, 5.0, 5.0, 9.0]])])
+    pipeline.depth_loss.upload([np.array([[0.5, 0.5, 5.0, 5.0, 9.0]])])
     off = _gradients(pipeline, camera, None)
     on = _gradients(pipeline, camera, 0)
     _, median = pipeline.read_depth_image()
@@ -249,14 +249,14 @@ def _front_mean_after_steps(gpu_device, *, fused: bool, weight: float) -> np.nda
     camera = simple_camera(width=W, height=H, eye=(0.0, 0.0, 0.0), target=(0.0, 0.0, 1.0),
                            up=(0.0, 1.0, 0.0), fovy_degrees=60.0)
     pipeline = _depth_pipeline(gpu_device, fused_step=fused)
-    pipeline.loss.config = pipeline.loss_config = pipeline.depth_points.config = LossConfig(
+    pipeline.loss.config = pipeline.loss_config = pipeline.depth_loss.config = LossConfig(
         ssim_weight=0.0, alpha_weight=0.0, solid_weight=0.0, depth_points_weight=weight)
     pipeline.targets.set_image(np.ones((H, W, 3), dtype=np.float32))
     pipeline.set_primitive_from_numpy(**_scene())
     # The camera looks along +z from the origin, so a point's view depth is its z: 6, behind both splats.
     points = np.array([[x + 0.5, y + 0.5, 0.0, 0.0, 6.0] for x in range(4, 12) for y in range(4, 12)])
-    pipeline.depth_points.upload([points])
-    pipeline.depth_points.select(0)
+    pipeline.depth_loss.upload([points])
+    pipeline.depth_loss.select(0)
     for _ in range(5):
         pipeline.train_step(camera, lrs=AdamLRs())
     pipeline.runtime.wait_for_idle()

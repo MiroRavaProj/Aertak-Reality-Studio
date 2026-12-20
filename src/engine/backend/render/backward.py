@@ -180,7 +180,13 @@ class RasterBackward(ComputePass):
     def _depth_kwargs(self) -> dict:
         if self._depth is None:
             return {}
-        return {"dL_dM_texture": self._depth.gradient, "median_slot": self._depth.median_slot}
+        d = self._depth
+        kwargs = {"dL_dM_texture": d.gradient, "median_slot": d.median_slot}
+        if d.distortion_gradient is not None:
+            kwargs.update(dL_dDist_texture=d.distortion_gradient, distortion_image=d.distortion_image,
+                          distortion_checkpoints=d.distortion_checkpoints.storage,
+                          distortion_splats=self._raster.projected_2d.storage)
+        return kwargs
 
     def _record_blend(self, stbn_kwargs: dict, backward_stbn: dict, tracking: dict,
                       hardness: float) -> None:

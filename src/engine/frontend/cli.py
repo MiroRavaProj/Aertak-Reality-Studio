@@ -237,6 +237,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--depth-points", type=float, default=LossConfig.depth_points_weight,
                         help="weight that pulls the rendered surface to the alignment's 3D points seen in each "
                              "photo (needs a COLMAP alignment with its observations); 0 = off")
+    parser.add_argument("--depth-distortion", type=float, default=LossConfig.depth_distortion_weight,
+                        help="weight that keeps what each pixel sees at one depth: the spread of ln(depth) along "
+                             "the ray, against floaters and haze in front of surfaces; 0 = off")
     parser.add_argument("--sky-model", default="", metavar="FILE",
                         help="SkyWater-Seg ONNX file: keep the photos' sky empty instead of learning it")
     _shared(parser, "lambda_ssim")

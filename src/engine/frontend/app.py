@@ -592,7 +592,8 @@ class TrainingApplication:
         self._pipeline.rasterizer.natural_vignetting = self.args.natural_vignetting if strength is None else strength
         self._pipeline.mip_filter.set_cameras(
             [scene.colmapScene.images[i].camera for i in scene.train_indices])
-        if getattr(self._pipeline, "depth_points", None) is not None:
+        if (getattr(self._pipeline, "depth_loss", None) is not None
+                and self._pipeline.loss_config.depth_points_weight > 0.0):
             self._load_depth_points(scene)
         self._pipeline.colour_grad_stats_at = parse_step_list(getattr(self.args, "colour_grad_stats", ""))
         self._start_appearance(scene)
@@ -603,7 +604,7 @@ class TrainingApplication:
         views = load_observations(Path(self.args.scene), scene.colmapScene, scene.width, scene.height)
         train = set(scene.train_indices)
         views = [obs if i in train else None for i, obs in enumerate(views)]
-        kept = self._pipeline.depth_points.upload(views)
+        kept = self._pipeline.depth_loss.upload(views)
         seen = sum(obs is not None for obs in views)
         print(f"[depth] {kept} alignment points in {seen} of {len(train)} training photos "
               f"(weight {self._pipeline.loss_config.depth_points_weight:g})", flush=True)
@@ -643,12 +644,13 @@ class TrainingApplication:
         ppisp_view_count = len(scene.train_indices) if self._config.ppisp else 0
         # The optional per-splat buffers (#68, #70, #71), counted only when the run uses them.
         regularization = getattr(self._config, "regularization", None)
+        loss = getattr(self._config, "loss", None)
         tracking = tracking_buffers(getattr(self._config, "dead_splats", None),
                                     regularization.opacity_weight if regularization is not None else 0.0,
                                     getattr(self._config, "view_size", None),
                                     getattr(self._config, "mean_noise", None),
-                                    depth_loss=getattr(getattr(self._config, "loss", None),
-                                                       "depth_points_weight", 0.0) > 0.0)
+                                    depth_loss=getattr(loss, "depth_points_weight", 0.0) > 0.0,
+                                    depth_distortion=getattr(loss, "depth_distortion_weight", 0.0) > 0.0)
         # The split chain keeps the 3D gradients in buffers; the fused step (#94) does not.
         tracking["geometry_gradients"] = not getattr(self._config, "fused_step", False)
         # The bilateral grid (#76): 147 KiB per training photo.
@@ -1324,8 +1326,8 @@ class TrainingLoop:
 
     def _prepare_iteration(self, context: IterationContext) -> None:
         self.runtime.pipeline.targets.select(self.target_textures[context.camera_index])
-        if getattr(self.runtime.pipeline, "depth_points", None) is not None:
-            self.runtime.pipeline.depth_points.select(context.camera_index)
+        if getattr(self.runtime.pipeline, "depth_loss", None) is not None:
+            self.runtime.pipeline.depth_loss.select(context.camera_index)
 
         if context.step_number == 1:
             print(f"[determinism] iter 1 cam_idx={context.camera_index} (should match across same-seed runs)")

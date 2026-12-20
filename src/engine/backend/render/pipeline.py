@@ -30,7 +30,7 @@ from engine.backend.optimize.colour_stats import colour_gradient_statistics
 from engine.backend.optimize.regularization import Regularizer
 from engine.backend.render.backward import RasterBackward
 from engine.backend.render.calibration_warp import CalibrationWarp
-from engine.backend.render.losses import DepthPointLoss, ImageLoss
+from engine.backend.render.losses import DepthLoss, ImageLoss
 from engine.backend.render.mip_filter import MipFilter
 from engine.backend.render.ppisp import Ppisp
 from engine.backend.render.rasterizer import Rasterizer
@@ -193,7 +193,8 @@ class TrainingPipeline:
         # The optional per-splat buffers (#68, #70, #71, #72), at full size only when the run uses them.
         self._tracking = tracking_buffers(self.dead_splats, self.regularization_config.opacity_weight,
                                           self.view_size_config, self.mean_noise,
-                                          depth_loss=self.loss_config.depth_points_weight > 0.0)
+                                          depth_loss=self.loss_config.depth_points_weight > 0.0,
+                                          depth_distortion=self.loss_config.depth_distortion_weight > 0.0)
         self._peak_half_life = peak_half_life
 
         self._loss_target: spy.Texture | None = None
@@ -256,7 +257,7 @@ class TrainingPipeline:
         self.removal_pruner = None
         self.ppisp = None
         self.warp = None
-        self.depth_points = None
+        self.depth_loss = None
         self.peak = None
         if self.viewer_only:
             return
@@ -266,12 +267,14 @@ class TrainingPipeline:
                                     self.width, self.height)
         self.loss = ImageLoss(commands, kernels, resources=b.loss, width=self.width,
                               height=self.height, config=self.loss_config)
-        # The alignment-points depth loss (#52): the forward then renders depth into b.depth.
+        # The depth losses (#52): the forward then renders depth into b.depth.
         if b.depth is not None:
             self.rasterizer.depth_image = b.depth.image
             self.rasterizer.median_slot = b.depth.median_slot
-            self.depth_points = DepthPointLoss(commands, kernels, resources=b.depth, width=self.width,
-                                               height=self.height, config=self.loss_config)
+            self.rasterizer.distortion_image = b.depth.distortion_image
+            self.rasterizer.distortion_checkpoints = b.depth.distortion_checkpoints
+            self.depth_loss = DepthLoss(commands, kernels, resources=b.depth, width=self.width,
+                                        height=self.height, config=self.loss_config)
         if b.ppisp is not None:
             self.ppisp = Ppisp(commands, kernels, resources=b.ppisp, width=self.width,
                               height=self.height, views=self._ppisp_views, config=self._ppisp_config)
@@ -431,7 +434,7 @@ class TrainingPipeline:
         self.shared_data_module = _module_for_reflection(self.device, self.slang_session)
 
     def record_forward(self, camera: Camera, contextual: IterationContextualVariables) -> None:
-        if self.depth_points is None:
+        if self.depth_loss is None:
             self.rasterizer.record(camera, contextual)
             return
         # With a depth loss the forward also writes the depth and the median's splat (#52).
@@ -447,13 +450,13 @@ class TrainingPipeline:
         """``target``: what the loss compares with instead of the active photo (the photo through the
         calibration warp, #77)."""
         self.targets.flush()
+        target = self.targets.active if target is None else target
         self.loss.record(rendered=self.buffers.raster.output_image if rendered is None else rendered,
-                         target=self.targets.active if target is None else target,
-                         stbn_kwargs=self._stbn_kwargs(contextual))
-        if self.depth_points is not None:
-            self.depth_points.record(camera=self.rasterizer.camera_buffer,
-                                     depth_origin=self.rasterizer.depth_origin,
-                                     stbn_kwargs=self._stbn_kwargs(contextual))
+                         target=target, stbn_kwargs=self._stbn_kwargs(contextual))
+        if self.depth_loss is not None:
+            self.depth_loss.record(camera=self.rasterizer.camera_buffer,
+                                   depth_origin=self.rasterizer.depth_origin, target=target,
+                                   stbn_kwargs=self._stbn_kwargs(contextual))
 
     def record_backward(self, contextual: IterationContextualVariables, step: int | None = None) -> None:
         """``step`` is the training step being taken (the Adam step that follows); the dead-splat tracking

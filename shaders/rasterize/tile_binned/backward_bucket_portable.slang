@@ -151,6 +151,10 @@ void backwardRasterizePerBucket(
     GaussianPrimitive prim = splat_valid ? GaussianPrimitive.make(blend_only_data)
                                          : GaussianPrimitive.none();
     float3 c_i = prim.color();
+#if RASTER_DEPTH && DEPTH_DISTORTION
+    float splat_d = splat_valid ? distortion_splats[g_idx].depth_vs : 1.0;
+    float splat_c = distortionValue(splat_d);
+#endif
     Compositor comp;
     comp.hardness = extinction_hardness;
 
@@ -208,7 +212,12 @@ void backwardRasterizePerBucket(
                     }
                     dLdC4[j] = dL_dC_texture[pixel[j]];
                     dLdC4[j].rgb *= camera[0].lensGain(pixel[j]);
-                    step = float2(comp.transmittance(alpha[j]), dot(dLdC4[j].rgb, c_i) * comp.weight(alpha[j]));
+                    float dLdw = dot(dLdC4[j].rgb, c_i);
+#if RASTER_DEPTH && DEPTH_DISTORTION
+                    dLdw += distortionPixel(dL_dDist_texture, distortion_image, pixel[j],
+                                            output_image[pixel[j]].a).weightGrad(splat_c);
+#endif
+                    step = float2(comp.transmittance(alpha[j]), dLdw * comp.weight(alpha[j]));
                 }
             }
             gs_scan[bucket][j][lane] = step;
@@ -243,10 +252,18 @@ void backwardRasterizePerBucket(
             C_total.rgb /= camera[0].lensGain(pixel[j]);  // Checkpoints and splat colors are in scene space.
 
             float dLdC_c = dot(dLdC4[j].rgb, c_i);
+            float dLdC_C_in_front = dot(dLdC4[j].rgb, C_checkpoint);
+            float dLdC_total = dot(dLdC4[j].rgb, C_total.rgb);
+#if RASTER_DEPTH && DEPTH_DISTORTION
+            DistortionPixel dist = distortionPixel(dL_dDist_texture, distortion_image, pixel[j], C_total.a);
+            dLdC_c += dist.weightGrad(splat_c);
+            dLdC_C_in_front += dist.front(T_checkpoint, distortion_checkpoints[cp_base + tile_pixel[j]]);
+            dLdC_total += dist.total();
+#endif
             float T_i = T_checkpoint * prefix.x;
             float alpha_T = comp.weight(alpha[j]) * T_i;
-            float dLdC_C_in_front = dot(dLdC4[j].rgb, C_checkpoint) + T_checkpoint * prefix.y;
-            float dLdC_Cbehind = dot(dLdC4[j].rgb, C_total.rgb) - dLdC_C_in_front - dLdC_c * alpha_T;
+            dLdC_C_in_front += T_checkpoint * prefix.y;
+            float dLdC_Cbehind = dLdC_total - dLdC_C_in_front - dLdC_c * alpha_T;
             float dL_dalpha = comp.coverageGrad(alpha[j], dLdC_c, T_i, dLdC_Cbehind, dLdC4[j].a,
                                                 1.0 - C_total.a);
             acc_color += dLdC4[j].rgb * alpha_T;
@@ -254,6 +271,9 @@ void backwardRasterizePerBucket(
             acc_peak = max(acc_peak, alpha_T);
 #if RASTER_DEPTH
             acc_depth += medianDepthGrad(median_slot, dL_dM_texture, pixel[j], local_splat);
+#endif
+#if RASTER_DEPTH && DEPTH_DISTORTION
+            acc_depth += dist.depthGrad(alpha_T, splat_c, splat_d);
 #endif
 
             var dp_prim = diffPair(prim);

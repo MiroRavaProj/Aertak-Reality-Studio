@@ -117,6 +117,8 @@ class LossConfig:
     solid_weight: float = 0.0
     # Pulls the rendered surface (the median depth) to the alignment's points seen in each photo (#52); 0 = off.
     depth_points_weight: float = 0.0
+    # Keeps the weight along each ray together: the weighted variance of ln(depth) per pixel (#52); 0 = off.
+    depth_distortion_weight: float = 0.0
 
 
 # The base-colour range pulls a colour below 0 back this many times harder than one above 1.
@@ -343,20 +345,23 @@ class MeanNoiseConfig:
 def tracking_buffers(dead: DeadSplatConfig | None, opacity_reg: float = 0.0,
                      view_size: ViewSizeConfig | None = None,
                      mean_noise: MeanNoiseConfig | None = None,
-                     depth_loss: bool = False) -> dict[str, bool]:
+                     depth_loss: bool = False, depth_distortion: bool = False) -> dict[str, bool]:
     """Which optional per-splat buffers a run allocates at full size, keyed as ``buffers.allocate`` takes them.
 
     ``peak_weight`` and ``last_rendered`` (#68) are 4 B per splat each; the opacity regularizer (#70) and the
     exploration noise (#72) act only on the splats rendered this step, so they need the rendered step too, and
     the noise's peak gate the peak. ``view_size`` (#71) is the two view distances, 8 B per splat.
-    ``depth_gradients`` (#52), only with a depth loss: its seed, 4 or 8 B per splat, and 16 B per pixel."""
+    ``depth_gradients`` (#52), only with a depth loss: its seed, 4 or 8 B per splat, and 16 B per pixel;
+    ``depth_distortion`` adds 12 B per pixel and 8 B per checkpoint."""
     dead = dead or DeadSplatConfig()
     noise = mean_noise or MeanNoiseConfig()
     sizes = {"view_size": view_size is not None and view_size.tracked,
              "peak_weight": dead.tracks_peak or noise.peak_gate,
              "last_rendered": dead.enabled or opacity_reg > 0.0 or noise.enabled}
-    if depth_loss:
+    if depth_loss or depth_distortion:
         sizes["depth_gradients"] = True
+    if depth_distortion:
+        sizes["depth_distortion"] = True
     return sizes
 
 
@@ -457,6 +462,8 @@ class ShaderSpecialization:
     splat_profile_onset: float = 0.0
     # The backward's depth gradient (#50), only with a depth loss: RASTER_DEPTH.
     raster_depth: bool = False
+    # The depth distortion's sums in the depth forward and its terms in the backward (#52): DEPTH_DISTORTION.
+    depth_distortion: bool = False
 
 
 @dataclass(frozen=True)

@@ -195,6 +195,11 @@ class DepthResources:
     image: spy.Texture                # rg32_float (sum w_i d_i, median depth), forward_depth.slang
     median_slot: spy.Texture          # r32_uint, the median's splat: its place in the tile's list + 1
     gradient: spy.Texture             # r32_float, dL/d(median depth), written by the depth loss
+    # The depth distortion (#52), when it is on: (sum w c, sum w c^2) with c = ln(depth), forward_depth.slang;
+    # the same at each bucket's start, beside raster_checkpoints; dL/dD per pixel, written by the depth loss.
+    distortion_image: spy.Texture | None = None         # rg32_float
+    distortion_checkpoints: spy.Tensor | None = None    # float2, max_buckets * TILE_AREA
+    distortion_gradient: spy.Texture | None = None      # r32_float
 
 
 @dataclass
@@ -526,6 +531,7 @@ def allocate(
     last_rendered: bool = False,
     geometry_gradients: bool = True,
     depth_gradients: bool = False,
+    depth_distortion: bool = False,
 ) -> GaussianBuffers:
     """Allocate everything forward, backward, Adam and densification use.
 
@@ -536,6 +542,7 @@ def allocate(
     ``view_size``: keep each splat's nearest camera distance for the view-relative size limit (8 B per splat).
 
     ``depth_gradients``: a depth loss is on (#52): the depth seed per splat and three images.
+    ``depth_distortion``: also the distortion's two images and checkpoints (#52).
     """
     types = _reflect_types(shared_data_module)
     fixed_dtype = fixed_point_format(shared_data_module or device).buffer_dtype
@@ -606,6 +613,11 @@ def allocate(
             image=allocator.tex(spy.Format.rg32_float, "depth_image"),
             median_slot=allocator.tex(spy.Format.r32_uint, "median_slot"),
             gradient=allocator.tex(spy.Format.r32_float, "dL_dM"))
+        if depth_distortion:
+            depth.distortion_image = allocator.tex(spy.Format.rg32_float, "distortion_image")
+            depth.distortion_checkpoints = allocator.typed_buffer(
+                "distortion_checkpoints", "float2", max_buckets * TILE_AREA)
+            depth.distortion_gradient = allocator.tex(spy.Format.r32_float, "dL_dDist")
     adam_state = allocator.typed_buffer("adam.state", types.adam, max_splats)
 
     grad_mean_2d_mag = allocator.fixed_buffer("densification.grad_mean_2d_mag", max_splats)

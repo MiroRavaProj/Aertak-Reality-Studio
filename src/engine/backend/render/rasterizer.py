@@ -73,6 +73,9 @@ class Rasterizer(ComputePass):
         self.depth_image: spy.Texture | None = None
         # The median's splat per pixel (its place in the tile's list + 1), for the depth losses' backward.
         self.median_slot: spy.Texture | None = None
+        # The depth distortion's sums (#52), set by the training pipeline when the loss is on.
+        self.distortion_image: spy.Texture | None = None
+        self.distortion_checkpoints = None
         self._depth_kernels = None
         self._primitive = primitive
         self.raster = raster
@@ -345,6 +348,9 @@ class Rasterizer(ComputePass):
                 gaussian_count_per_pixel=r.gaussian_count_per_pixel,
                 depth_image=self.depth_image,
                 median_slot=self.median_slot,
+                **({} if self.distortion_image is None else dict(
+                    distortion_image=self.distortion_image,
+                    distortion_checkpoints=self.distortion_checkpoints.storage)),
                 extinction_hardness=contextual.hardness_value,
                 depth_origin=float(self.depth_origin), depth_level=float(self.depth_level))
 
