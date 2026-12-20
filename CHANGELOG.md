@@ -2,6 +2,27 @@
 
 Each release's section here is the top of its release page on GitHub.
 
+## 0.5.22
+
+This version is for Windows. The Mac app stays at 0.5.2 for now.
+
+**New**, both off by default:
+- **Local photo corrections** (`--ppisp-grid`, in Settings). Each photo gets a small grid of corrections over its own area and brightness, on top of its exposure and colour: a sky exposed differently from the ground, a cloud shadow on one photo and not the next, a camera that treats shadows and highlights differently from photo to photo. The model no longer has to explain those with floaters or view-dependent colour (#76).
+- **Calibration warp** (`--calibration-warp`). Each photo may move onto the render by a small smooth warp, at most 3 pixels: rolling shutter, gimbal motion, a camera that the alignment left half a pixel off. Edges stay sharp instead of splitting the difference between photos. A larger shift is a pose error and stays visible in the run's report (#77).
+- **Held-out scores with each photo aligned** (`--eval-align`): each test photo is first warped onto its render, so a run with the calibration warp is not judged on misalignment that the training photos no longer have. On by itself when the warp trained.
+
+**When to turn them on.** On the balanced preset, 3000 steps, against both off (mean of two seeds):
+
+| Dataset | Local corrections | Calibration warp | Both |
+|---|---|---|---|
+| Charlie | −0.01 dB | +0.07 dB | +0.05 dB |
+| Papi | +0.20 dB | +0.29 dB | +0.47 dB |
+| Paestum | −0.07 dB | −0.15 dB | −0.23 dB |
+
+The warp helps where photos disagree with the calibration by a fraction of a pixel, drone flights like Charlie and Papi; with each test photo aligned it gains on all three (+0.30, +0.41, +0.16 dB). The local corrections helped on Papi only; try them where the light changes across a photo, and check the held-out scores. Neither helps everywhere yet, so both stay off.
+
+**Cost.** On an RTX 4090, Charlie trains at 4.8 ms per step; the local corrections add 25% to that, the warp 8%, and a few tens of MB of graphics memory. With both off, training and its results are the same as 0.5.21.
+
 ## 0.5.21
 
 This version is for Windows. The Mac app stays at 0.5.2 for now.
