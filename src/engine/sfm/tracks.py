@@ -24,7 +24,7 @@ from engine.backend.compute.kernels import KernelLibrary
 from engine.backend.compute.passes import ComputePass
 from engine.sfm.cube import ROTATIONS
 from engine.sfm.precision import real64_defines, scalar64
-from engine.sfm.reference import bogus_cameras
+from engine.sfm.reference import bogus_cameras, is_fisheye
 from engine.sfm.state import PARAM_STRIDE, SceneState, _Buffer
 
 _TRACKS = "sfm/tracks.slang"
@@ -38,6 +38,7 @@ COMPLETE_MAX_TRANSITIVITY = 5
 MIN_RECURSIVE_TRACK_LENGTH = 3
 MAX_WAVES = 10000
 MAX_ANGLE = 0.24  # The angular error is exact up to here (series of atan).
+FACE_SHIFT = 28  # A fisheye view's face, in the top bits of its camera (tracks.slang).
 _USAGE = spy.BufferUsage.shader_resource | spy.BufferUsage.unordered_access
 
 
@@ -131,8 +132,10 @@ class Tracks:
         self.face_of = np.concatenate([np.zeros(n, np.int64) if f is None else np.asarray(f, np.int64)
                                        for f, n in zip(faces, np.diff(self.image_offset))])
         self.view_of = first[self.image_of] + self.face_of
-        self.view_camera = self._static("view_camera", "uint",
-                                        self.state.image_camera[self.view_image].astype(np.uint32))
+        camera = self.state.image_camera[self.view_image].astype(np.uint32)
+        if is_fisheye(self.state.model):  # Its views keep the photo's lens: the kernels turn back by the face.
+            camera |= self.view_face.astype(np.uint32) << FACE_SHIFT
+        self.view_camera = self._static("view_camera", "uint", camera)
 
     def view_poses(self) -> tuple[np.ndarray, np.ndarray]:
         """cam_from_world rotations and translations of every view."""

@@ -93,6 +93,9 @@ def build_parser() -> argparse.ArgumentParser:
                     help="force render width (overrides --downsample)")
     parser.add_argument("--height", type=int, default=None,
                     help="force render height (overrides --downsample)")
+    parser.add_argument("--common-size", action="store_true",
+                    help="train every view at the scene's most common camera size, resampling the others "
+                         "as earlier versions did (default: each view at its own camera's size)")
     parser.add_argument("--preview-every", type=int, default=0,
                     help="sample training-view loss and PSNR every N iterations (default: off). "
                          "With evaluation enabled, previews also render every camera.")
@@ -379,6 +382,12 @@ def build_parser() -> argparse.ArgumentParser:
     survey.add_argument("--survey-panoramas", choices=("auto", "all", "never"), default="auto",
                         help="360 degree panoramas (equirectangular): recognize them (auto), take every "
                              "2:1 photo as one (all), or none (never)")
+    survey.add_argument("--survey-lens", choices=("remove", "keep"), default="remove",
+                        help="remove: undistort the photos to pinhole cameras (default); keep: each camera "
+                             "keeps its lens and training draws through it, on every pixel of the photo")
+    survey.add_argument("--survey-pictures", choices=("copies", "originals"), default="copies",
+                        help="the training pictures from the reduced working copies (default) or from the "
+                             "original photos at full resolution: sharper, the alignment slower")
     survey.add_argument("--survey-hide-below", type=float, default=0.0, metavar="DEGREES",
                         help="leave out this much around straight down in panoramas: who or what "
                              "carries the camera (default 0: nothing)")

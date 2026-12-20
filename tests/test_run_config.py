@@ -108,7 +108,8 @@ def test_ppisp_is_on_by_default_and_does_not_change_shader_specialization() -> N
 @pytest.mark.parametrize("cap", [0, 700, 3300])
 def test_quality_plus_replays_quality_then_holds_its_last_update(cap):
     scene = SimpleNamespace(train_indices=[1, 2, 3], test_indices=[0], initial_gaussian_count=1,
-                            width=16, height=16, colmapScene=SimpleNamespace(images=list(range(4))))
+                            width=16, height=16, colmapScene=SimpleNamespace(images=[
+                                SimpleNamespace(camera=SimpleNamespace(image_size=(16, 16))) for _ in range(4)]))
 
     def loop_for(*flags):
         args = _args("--preview-every", "0", "--log-every", "0", "--seed", "42", *flags)

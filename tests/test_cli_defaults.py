@@ -39,6 +39,7 @@ EXPECTED_DEFAULTS = {
     "downsample": None,
     "width": None,
     "height": None,
+    "common_size": False,
     "preview_every": 0,
     # Loss/PSNR sampling for the viewer's LOSS graph and log lines; each tick re-renders. 0 = off.
     "log_every": 0,
@@ -126,7 +127,7 @@ EXPECTED_DEFAULTS = {
     "stream_every": 10,
     "vram_budget_gib": 0.0,
     "image_residency": "auto",
-    "adam_moments": "bf16",
+    "adam_moments": "sh8",
     "splat_kernel": "gaussian",
     "splat_profile_power": 1.0,
     "splat_profile_onset": 0.0,
@@ -206,6 +207,8 @@ EXPECTED_DEFAULTS = {
     "survey_aligner": "gps",
     "survey_panoramas": "auto",
     "survey_hide_below": 0.0,
+    "survey_lens": "remove",
+    "survey_pictures": "copies",
     # Evaluation and profiling are opt-in.
     "run_report": False,
     "save_test_renders": False,

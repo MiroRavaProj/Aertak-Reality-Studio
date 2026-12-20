@@ -40,6 +40,7 @@ class RasterBackward(ComputePass):
                                 "projectionBackward"),
         "sh_backward": ("rasterize/tile_binned/sh_backward.slang", "shBackward"),
     }
+    LENS_KERNELS = frozenset({"projection_backward", "backward"})
     PER_PIXEL_KERNELS = {"backward": ("rasterize/tile_binned/backward.slang", "backwardRasterize")}
     PER_SPLAT_KERNELS = {"backward_persplat": (_PER_SPLAT, "backwardRasterizePerSplat")}
     PER_BUCKET_KERNELS = {
@@ -87,7 +88,7 @@ class RasterBackward(ComputePass):
         self._sh = sh
         self._scan = scan
         self._capacity = capacity
-        self._max_sort_pairs = max_sort_pairs
+        self.max_sort_pairs = max_sort_pairs
         self.per_splat = per_splat
         self.per_bucket = per_bucket
         self._stbn_compacted = stbn_compacted
@@ -221,7 +222,7 @@ class RasterBackward(ComputePass):
                     thread_count=[1, 1, 1],
                     live_bucket_total=live.live_bucket_total.storage,
                     dispatch_args=live.dispatch_args.storage,
-                    max_buckets=max_raster_buckets(self._max_sort_pairs, num_tiles))
+                    max_buckets=max_raster_buckets(self.max_sort_pairs, num_tiles))
             self._dispatch_indirect(k.backward_persbucket, "backward_persbucket",
                 args_buf=live.dispatch_args,
                 live_buckets=live.live_buckets.storage,
@@ -244,7 +245,7 @@ class RasterBackward(ComputePass):
     def _record_projection(self) -> None:
         grads = self._gradients.params
         config = self._rasterizer.config
-        self._dispatch(self._k.projection_backward, "projection_backward",
+        self._dispatch(self._kernels(self._rasterizer.lens).projection_backward, "projection_backward",
             thread_count=[self._capacity, 1, 1],
             gaussians=self._primitive.values.storage,
             num_gaussians_counter=self._primitive.active_count.storage,
@@ -273,7 +274,7 @@ class RasterBackward(ComputePass):
 
     def _record_per_pixel(self) -> None:
         r = self._raster
-        self._dispatch(self._k.backward, "backward",
+        self._dispatch(self._kernels(self._rasterizer.lens).backward, "backward",
             thread_count=[self._rasterizer.num_tiles_x * TILE_WIDTH,
                           self._rasterizer.num_tiles_y * TILE_HEIGHT, 1],
             gaussians=self._primitive.values.storage,

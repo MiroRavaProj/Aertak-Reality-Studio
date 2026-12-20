@@ -1,8 +1,9 @@
 // COLMAP camera models after Keystone (MIT, keystone_sfm.gpu.camera_models): projection of
 // camera-frame points, undistortion of pixels, and the Jacobians of the reprojection residual.
 //
-// Every supported model is a special case of FULL_OPENCV: focal, principal point, then the
-// first n of (k1, k2, p1, p2, k3, k4, k5, k6). Parameters are stored in the model's own order,
+// Every supported model but one is a special case of FULL_OPENCV: focal, principal point, then the
+// first n of (k1, k2, p1, p2, k3, k4, k5, k6). OPENCV_FISHEYE (Kannala-Brandt) has its own projection,
+// valid past 90 degrees, with k1..k4 of the angle from the axis. Parameters are stored in the model's own order,
 // PARAM_STRIDE floats per camera. Poses are cam_from_world rotations with centres, points and
 // centres as float pairs (hi + lo) relative to the state origin, so that X - C keeps float32
 // precision whatever the size of the scene. The pose Jacobian is Keystone's parametrisation:
@@ -21,9 +22,11 @@ static const uint PINHOLE = 1;
 static const uint SIMPLE_RADIAL = 2;
 static const uint RADIAL = 3;
 static const uint OPENCV = 4;
+static const uint OPENCV_FISHEYE = 5;  // Kannala-Brandt: f, c, then k1..k4 of the angle from the axis.
 static const uint FULL_OPENCV = 6;
 
 static const float MIN_DEPTH = 1.1920929e-7;
+static const float THETA_LIMIT = 3.0473448;  // 0.97 pi: no fisheye sees further from its axis.
 
 uint numFocal(uint model)
 {
@@ -37,6 +40,7 @@ uint numExtra(uint model)
     case SIMPLE_RADIAL: return 1u;
     case RADIAL: return 2u;
     case OPENCV: return 4u;
+    case OPENCV_FISHEYE: return 4u;
     case FULL_OPENCV: return 8u;
     default: return 0u;
     }
@@ -116,8 +120,109 @@ struct Projection
     float2 dparams[MAX_PARAMS];   // d pixel / d parameter, in the model's order
 };
 
+// The drivers' atan2 may be off by a pixel of a large panorama (Vulkan allows 4096 ulp).
+float arctan(float y, float x)
+{
+    float a = abs(y), b = abs(x);
+    float r = min(a, b) / max(max(a, b), 1e-30);
+    float base = 0.0;
+    if (r > 0.4142135623730950) { r = (r - 1.0) / (r + 1.0); base = 0.78539816339744831; }
+    float z = r * r;
+    r = base + r + r * z * (((8.05374449538e-2 * z - 1.38776856032e-1) * z + 1.99777106478e-1) * z - 3.33329491539e-1);
+    if (a > b) r = 1.5707963267948966 - r;
+    if (x < 0.0) r = 3.1415926535897932 - r;
+    return y < 0.0 ? -r : r;
+}
+
+// Kannala-Brandt's distorted angle theta (1 + k1 theta^2 + .. + k4 theta^8), and its derivative.
+float thetaD(Lens lens, float theta, out float slope)
+{
+    float t2 = theta * theta;
+    slope = 1.0 + t2 * (3.0 * lens.k[0] + t2 * (5.0 * lens.k[1] + t2 * (7.0 * lens.k[2] + t2 * 9.0 * lens.k[3])));
+    return theta * (1.0 + t2 * (lens.k[0] + t2 * (lens.k[1] + t2 * (lens.k[2] + t2 * lens.k[3]))));
+}
+
+// OPENCV_FISHEYE: valid past 90 degrees, wherever the point is off the centre and the lens still
+// widens outwards there (engine.sfm.reference._project_fisheye).
+Projection projectFisheye(Lens lens, float3 p)
+{
+    Projection out;
+    float rho = length(p.xy);
+    float r2 = dot(p, p);
+    float theta = arctan(rho, p.z);
+    float slope;
+    float td = thetaD(lens, theta, slope);
+    out.valid = r2 > MIN_DEPTH * MIN_DEPTH && slope > 0.0 && theta < THETA_LIMIT;
+    bool axis = !(rho > 1e-12 * sqrt(r2));
+    float iz = p.z > 0.0 ? 1.0 / p.z : 1.0;
+    float s = axis ? iz : td / rho;
+    float2 m = s * p.xy;
+    out.fm = lens.f * m;
+    // d s / d point = a (x, y, 0) - (slope / r2) (0, 0, 1); on the axis s = 1 / z as a pinhole's.
+    float a = axis ? 0.0 : slope * p.z / (rho * rho * r2) - td / (rho * rho * rho);
+    float3 ds = axis ? float3(0.0, 0.0, -iz * iz) : float3(a * p.x, a * p.y, -slope / r2);
+    out.dp = float2x3(lens.f.x * (s + p.x * ds.x), lens.f.x * p.x * ds.y, lens.f.x * p.x * ds.z,
+                      lens.f.y * p.y * ds.x, lens.f.y * (s + p.y * ds.y), lens.f.y * p.y * ds.z);
+    [ForceUnroll]
+    for (uint i = 0; i < MAX_PARAMS; i++)
+        out.dparams[i] = float2(0.0);
+    out.dparams[0] = float2(m.x, 0.0);
+    out.dparams[1] = float2(0.0, m.y);
+    out.dparams[2] = float2(1.0, 0.0);
+    out.dparams[3] = float2(0.0, 1.0);
+    float2 unit = axis ? float2(0.0) : p.xy / rho;
+    float power = theta * theta * theta;
+    [ForceUnroll]
+    for (uint i = 0; i < 4; i++)
+    {
+        out.dparams[4u + i] = lens.f * unit * power;
+        power *= theta * theta;
+    }
+    if (!out.valid)
+    {
+        out.dp = float2x3(0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+        [ForceUnroll]
+        for (uint i = 0; i < MAX_PARAMS; i++)
+            out.dparams[i] = float2(0.0);
+    }
+    return out;
+}
+
+// The angle from the axis whose thetaD is `distorted` (Newton from theta = theta_d), and whether it
+// converged where the lens still widens outwards.
+float fisheyeTheta(Lens lens, float distorted, out bool valid)
+{
+    float theta = distorted;
+    for (uint it = 0; it < 20u; it++)
+    {
+        float slope;
+        float step = (thetaD(lens, theta, slope) - distorted) / max(slope, 1e-12);
+        theta = clamp(theta - clamp(step, -0.5, 0.5), 0.0, 3.14159265);
+    }
+    float slope;
+    float error = abs(thetaD(lens, theta, slope) - distorted);
+    valid = error <= 1e-5 * max(1.0, distorted) && slope > 0.0 && theta < THETA_LIMIT;
+    return theta;
+}
+
+// Unit camera-frame ray of a pixel of a fisheye; (0, 0, 1) and not valid where it has none.
+float3 fisheyeRay(Lens lens, float2 pixel, out bool valid)
+{
+    float2 m = (pixel - lens.c) / lens.f;
+    float distorted = length(m);
+    if (!(distorted > 1e-12))
+    {
+        valid = true;
+        return float3(0.0, 0.0, 1.0);
+    }
+    float theta = fisheyeTheta(lens, distorted, valid);
+    return valid ? float3(m * (sin(theta) / distorted), cos(theta)) : float3(0.0, 0.0, 1.0);
+}
+
 Projection project(Lens lens, uint model, float3 p)
 {
+    if (model == OPENCV_FISHEYE)
+        return projectFisheye(lens, p);
     Projection out;
     out.valid = p.z > MIN_DEPTH;
     float3 q = out.valid ? p : float3(0.0, 0.0, 1.0);
@@ -242,11 +347,21 @@ Observation observe(StructuredBuffer<float> params, StructuredBuffer<float> pose
     ob.lever = mul(ob.rotation, x_hi);
     Lens lens = loadLens(params, image_camera[image], model);
     uint face = faces != 0u ? obs_face[o] : 0u;
-    if (face != 0u)
+    // A fisheye sees past each face: its face only says which way the point must be in front (below).
+    uint turn = model == OPENCV_FISHEYE ? 0u : face;
+    if (turn != 0u)
         p = mul(FACES[face], p);
     ob.projection = project(lens, model, p);
-    if (face != 0u)  // Back to the photo's frame: every derivative below starts from dp.
+    if (turn != 0u)  // Back to the photo's frame: every derivative below starts from dp.
         ob.projection.dp = mul(ob.projection.dp, FACES[face]);
+    if (model == OPENCV_FISHEYE && !(mul(FACES[face], p).z > MIN_DEPTH))
+    {
+        ob.projection.valid = false;
+        ob.projection.dp = float2x3(0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+        [ForceUnroll]
+        for (uint i = 0; i < MAX_PARAMS; i++)
+            ob.projection.dparams[i] = float2(0.0);
+    }
     ob.valid = ob.projection.valid;
     ob.residual = ob.valid ? ob.projection.fm + (lens.c - obs_xy[o]) : float2(0.0);
     return ob;
@@ -376,8 +491,48 @@ void unprojectPixels(
     Lens lens = loadLens(params, camera[i], model);
     float2 m0 = (pixels[i] - lens.c) / lens.f;
     bool ok = true;
-    float2 x = numExtra(model) == 0u ? m0 : undistort(lens, m0, ok);
+    float2 x;
+    if (model == OPENCV_FISHEYE)  // Only ahead of the camera has normalized coordinates.
+    {
+        float3 ray = fisheyeRay(lens, pixels[i], ok);
+        ok = ok && ray.z > 1e-12;
+        x = ok ? ray.xy / ray.z : float2(0.0);
+    }
+    else
+        x = numExtra(model) == 0u ? m0 : undistort(lens, m0, ok);
     normalized[i] = x;
+    valid[i] = ok ? 1u : 0u;
+}
+
+// Unit camera-frame rays of pixels, any model, and whether they have one; (0, 0, 1) where not.
+[shader("compute")]
+[numthreads(128, 1, 1)]
+void unprojectRays(
+    uint3 tid: SV_DispatchThreadID,
+    StructuredBuffer<float> params,
+    StructuredBuffer<float2> pixels,
+    StructuredBuffer<uint> camera,
+    RWStructuredBuffer<float> rays,
+    RWStructuredBuffer<uint> valid,
+    uniform uint model,
+    uniform uint count)
+{
+    uint i = tid.x;
+    if (i >= count) return;
+    Lens lens = loadLens(params, camera[i], model);
+    bool ok = true;
+    float3 ray;
+    if (model == OPENCV_FISHEYE)
+        ray = fisheyeRay(lens, pixels[i], ok);
+    else
+    {
+        float2 m0 = (pixels[i] - lens.c) / lens.f;
+        float2 x = numExtra(model) == 0u ? m0 : undistort(lens, m0, ok);
+        ray = ok ? normalize(float3(x, 1.0)) : float3(0.0, 0.0, 1.0);
+    }
+    rays[3 * i] = ray.x;
+    rays[3 * i + 1] = ray.y;
+    rays[3 * i + 2] = ray.z;
     valid[i] = ok ? 1u : 0u;
 }
 

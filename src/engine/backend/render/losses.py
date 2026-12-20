@@ -35,6 +35,10 @@ class ImageLoss(ComputePass):
         self._height = height
         self.config = config
 
+    def set_frame(self, width: int, height: int) -> None:
+        """Compare frames of this size from now on (at most the allocated one)."""
+        self._width, self._height = int(width), int(height)
+
     @property
     def image_gradient(self) -> spy.Texture:
         return self._r.image_gradient
@@ -134,14 +138,19 @@ class DepthLoss(ComputePass):
         self._r = resources
         self._width = width
         self._height = height
+        self._size = (width, height)  # the allocated frame: the points' pixels are in it
         self.config = config
         self._points: spy.Buffer | None = None
         self._ranges = np.zeros((0, 2), dtype=np.int64)
         self._view = -1
 
+    def set_frame(self, width: int, height: int) -> None:
+        """The losses cover frames of this size from now on (views of several sizes, #53)."""
+        self._width, self._height = int(width), int(height)
+
     def upload(self, views: list[np.ndarray | None]) -> int:
         """Every training view's points, in training-view order; returns how many are kept."""
-        data, self._ranges = pack_depth_points(views, self._width, self._height)
+        data, self._ranges = pack_depth_points(views, *self._size)
         self._points = None
         if len(data):
             self._points = self._commands.runtime.device.create_buffer(

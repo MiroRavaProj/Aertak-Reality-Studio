@@ -55,7 +55,7 @@ def test_only_training_camera_targets_are_uploaded(tmp_path, monkeypatch):
     args = build_parser().parse_args(["--scene", "unused", "--no-viewer"])
     app = TrainingApplication(args)
     app.scene_context = SimpleNamespace(
-        train_indices=[1, 3], width=8, height=8,
+        train_indices=[1, 3], width=8, height=8, pixels=lambda indices: len(indices) * 8 * 8,
         colmapScene=SimpleNamespace(images=[SimpleNamespace(image_name=f"{k}.jpg") for k in range(4)]))
     app.targets = SimpleNamespace(srgb=[0, 1, 2, 3])
     app.config = SimpleNamespace(densify_mode=DensificationMode.SIMPLE)

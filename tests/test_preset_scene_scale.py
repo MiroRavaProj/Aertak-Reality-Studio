@@ -134,7 +134,8 @@ def _app_stub(**args):
     defaults = dict(downsample=None, width=None, height=None, scene_size="large", preset="quality")
     stub = SimpleNamespace(args=SimpleNamespace(**(defaults | args)),
                            scene_context=SimpleNamespace(colmapScene=SimpleNamespace(downsample=4),
-                                                         width=988, height=733))
+                                                         width=988, height=733,
+                                                         mean_pixels=lambda indices=None: 988 * 733))
     return stub, app_module
 
 
