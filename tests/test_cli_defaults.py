@@ -80,6 +80,8 @@ EXPECTED_DEFAULTS = {
     "mean_noise_opacity": 0.005,
     "mean_noise_gate": "opacity",
     "fused_step": "on",
+    # Training-core switches for recipe sweeps, each at today's value.
+    "adam_eps": 1e-8,
     "scale_reg": 0.0,
     "anisotropy_reg": 0.0,
     "max_anisotropy": 10.0,

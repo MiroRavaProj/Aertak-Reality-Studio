@@ -22,6 +22,9 @@ MIP_MIN_DEPTH_PER_EXTENT = 2e-3    # cameras nearer than this don't set a splat'
 POSITION_UNIT_PER_EXTENT = 1e-2    # the unit the position gradient is stored and optimised in
 KNN_FLOOR_PER_EXTENT_SQ = 1e-11    # smallest squared k-NN distance of an initial splat
 
+# Shader defaults a run can change: Adam's epsilon in every splat Adam step (--adam-eps).
+ADAM_EPS = 1e-8
+
 
 @dataclass(frozen=True)
 class RasterConfig:
@@ -457,6 +460,7 @@ class ShaderSpecialization:
     splat_profile_onset: float = 0.0
     # The backward's depth gradient (#50), only with a depth loss: RASTER_DEPTH.
     raster_depth: bool = False
+    adam_eps: float = ADAM_EPS      # ADAM_EPS
 
 
 @dataclass(frozen=True)

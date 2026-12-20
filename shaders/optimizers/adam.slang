@@ -10,7 +10,11 @@
 
 static const float ADAM_BETA1 = 0.9;
 static const float ADAM_BETA2 = 0.999;
-static const float ADAM_EPSILON = 1e-8;
+// The host defines ADAM_EPS for --adam-eps; it reaches every splat Adam step, split, fused and SH rest.
+#ifndef ADAM_EPS
+#define ADAM_EPS 1e-8
+#endif
+static const float ADAM_EPSILON = ADAM_EPS;
 
 struct AdamConfig
 {

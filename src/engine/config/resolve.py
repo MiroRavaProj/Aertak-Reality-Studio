@@ -8,6 +8,7 @@ from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
 from engine.config.config import (
+    ADAM_EPS,
     NEAR_PER_EXTENT,
     AdamLRs,
     AppearanceConfig,
@@ -53,6 +54,7 @@ def shader_specialization(args: argparse.Namespace) -> ShaderSpecialization:
         splat_kernel=SplatKernel(args.splat_kernel),
         splat_profile_power=float(args.splat_profile_power),
         splat_profile_onset=float(args.splat_profile_onset),
+        adam_eps=float(getattr(args, "adam_eps", ADAM_EPS)),
     )
 
 
