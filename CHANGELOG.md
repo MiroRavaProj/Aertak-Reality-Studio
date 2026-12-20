@@ -2,6 +2,20 @@
 
 Each release's section here is the top of its release page on GitHub.
 
+## 0.5.32
+
+This version is for Windows. The Mac app stays at 0.5.2 for now.
+
+Nothing changes in alignment or training: on Charlie, Papi and Paestum the models come out the same as with 0.5.30. Everything new is in the **Mesh** step, which runs only when you ask for it.
+
+**New**, meshes (#61 to #64):
+- **Mesh presets.** **Fast mesh** (quick alignment and training, then a draft surface mesh), **Survey mesh** (orthophoto, surface model and a surface mesh) and **3D mesh** (quality training, then a volume mesh). Balanced and Maximum are as before: a mesh is a tick away in their steps. Right-click a model > **Make the mesh** adds one to a finished model.
+- **Seeing the mesh.** In the web pages and in shared links, the 3D view shows the mesh over the splats, or alone: **Wireframe**, and **Height** to stretch a surface mesh. Studio lists **Mesh** under a model's products, with **Open folder** and **Open in browser**. Downloads and **Export...** include the mesh files.
+- **Textured 3D meshes.** A volume mesh now has a texture, baked on the graphics card from the model seen from every training photo: each texel takes the views that see it most squarely and closest, never one where something stands in front. A large mesh is cut into tiles of at most a million triangles, each with its own texture. **Colour** chooses texture, per vertex, or none. On Charlie, the whole textured mesh takes about 9 minutes.
+- **Cleaner triangles.** Thin slivers are flipped or collapsed away, and the simplification follows the photos: a part seen only from far away is simplified more than one seen up close.
+- **More files.** STL for 3D printing. **Coordinates: absolute** (advanced) writes UTM coordinates into OBJ (to the millimetre) and PLY (double precision); GLB stays relative to the site origin, which is written beside each file. **Most triangles** (advanced) caps the size. Vertex colours in GLB now look as in the photos in every viewer. Photos without GPS give a mesh in the model's own units, with no coordinate system, as before.
+- `scripts/mesh_accuracy.py` measures a mesh against another program's model of the same photos (#65).
+
 ## 0.5.31
 
 This version is for Windows. The Mac app stays at 0.5.2 for now.
