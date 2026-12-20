@@ -2,7 +2,8 @@
 
 """Mesh finishing (#61): what turns raw marching-tetrahedra triangles into a mesh people can use. In order:
 small parts removed, non-manifold vertices split, small holes filled, decimation by quadric error with locked
-border vertices, smooth normals. Every step keeps the vertices marked ``locked`` (brick and region borders) where
+border vertices (within a tolerance per vertex from the views that saw it), slivers flipped or collapsed, smooth
+normals. Every step keeps the vertices marked ``locked`` (brick and region borders) where
 they are, so bricks finished apart still join by key. All numpy and scipy, for worker processes."""
 
 from __future__ import annotations
@@ -22,9 +23,22 @@ class FinishSettings:
     hole_edges: int = 32            # holes with at most this many edges...
     hole_share: float = 0.05        # ...and a box under this share of their part's diagonal are filled
     tolerance: float = 0.0          # decimation: how far (units) a face's plane may move; 0 skips it
+    footprint: float = 0.0          # the footprint at which ``tolerance`` holds: a vertex seen with a pixel k times
+                                    # that size may move k times as far (k within FOOTPRINT_RANGE); 0: one tolerance
     max_flip_deg: float = 60.0      # a collapse may not turn any face more than this
     max_triangles: int = 0          # when > 0, the tolerance grows until the mesh has no more faces
     normals: bool = True
+    slivers_deg: float = 2.0        # faces with a smaller angle are flipped or collapsed away; 0 leaves them
+
+    def tolerances(self, mesh: Mesh) -> float | np.ndarray:
+        """The decimation tolerance of each vertex: ``tolerance`` scaled by how coarsely the views saw it."""
+        if self.footprint <= 0 or mesh.footprint is None:
+            return self.tolerance
+        k = np.clip(np.asarray(mesh.footprint, np.float64) / self.footprint, *FOOTPRINT_RANGE)
+        return self.tolerance * np.where(np.isfinite(k), k, FOOTPRINT_RANGE[1])
+
+
+FOOTPRINT_RANGE = (0.5, 4.0)
 
 
 @dataclass
@@ -47,8 +61,11 @@ def finish(mesh: Mesh, settings: FinishSettings | None = None, log: FinishLog | 
     mesh, filled = fill_holes(mesh, s.hole_edges, s.hole_share)
     log.add("holes", mesh, holes_filled=filled)
     if s.tolerance > 0 or s.max_triangles > 0:
-        mesh = decimate(mesh, s.tolerance, max_flip_deg=s.max_flip_deg, max_triangles=s.max_triangles)
+        mesh = decimate(mesh, s.tolerances(mesh), max_flip_deg=s.max_flip_deg, max_triangles=s.max_triangles)
         log.add("decimation", mesh)
+    if s.slivers_deg > 0:
+        mesh, flipped, collapsed = remove_slivers(mesh, s.slivers_deg, s.tolerances(mesh), s.max_flip_deg)
+        log.add("slivers", mesh, flipped=flipped, collapsed=collapsed)
     if s.normals:
         mesh.normals = vertex_normals(mesh)
     return mesh
@@ -474,6 +491,146 @@ def _apply(v: np.ndarray, f: np.ndarray, survivor: np.ndarray, gone: np.ndarray,
         before = fans_per_vertex(f[ends[f].any(axis=1)], n)
         bad |= pinched & (before[survivor] <= 1) & (before[gone] <= 1)
     return new_f[keep], new_v, bad
+
+
+# ---- slivers ----
+
+def face_angles(v: np.ndarray, f: np.ndarray) -> np.ndarray:
+    """The angle (radians) at each corner of each face, (m, 3)."""
+    p = v[f]
+    out = np.empty(f.shape)
+    for k in range(3):
+        a, b = p[:, (k + 1) % 3] - p[:, k], p[:, (k + 2) % 3] - p[:, k]
+        la, lb = np.linalg.norm(a, axis=1), np.linalg.norm(b, axis=1)
+        c = np.einsum("ij,ij->i", a, b) / np.maximum(la * lb, 1e-300)
+        out[:, k] = np.arccos(np.clip(c, -1.0, 1.0))
+    return out
+
+
+def remove_slivers(mesh: Mesh, min_deg: float = 2.0, tolerance: float | np.ndarray = 0.0,
+                   max_flip_deg: float = 60.0, max_coplanar_deg: float = 20.0, rounds: int = 8,
+                   ) -> tuple[Mesh, int, int]:
+    """Faces with an angle under ``min_deg``, made better. First edge flips: the diagonal of two faces within
+    ``max_coplanar_deg`` of one plane turns when that raises the smaller of their smallest angles (the surface's
+    own Delaunay flips), which mends the flat caps decimation leaves. Then needles: the short edge of a face
+    with an angle under ``min_deg`` collapses when half its length is within the ``tolerance`` of both ends and
+    the collapse passes decimation's guards. Locked vertices stay put and gain no edge to each other.
+    Returns (mesh, flips, collapses)."""
+    if not mesh.face_count:
+        return mesh, 0, 0
+    f, flipped = _flip(mesh, max_coplanar_deg, rounds)
+    mesh = mesh.with_faces(f)
+    mesh, collapsed = _collapse_needles(mesh, math.radians(min_deg), tolerance, max_flip_deg, rounds)
+    return mesh, flipped, collapsed
+
+
+def _flip(mesh: Mesh, max_coplanar_deg: float, rounds: int) -> tuple[np.ndarray, int]:
+    v, f, n = mesh.vertices, mesh.faces.copy(), mesh.vertex_count
+    locked = np.zeros(n, bool) if mesh.locked is None else mesh.locked
+    cos_plane = math.cos(math.radians(max_coplanar_deg))
+    total = 0
+    for _ in range(rounds):
+        edges = Edges(f, n)
+        e = edges.of_face.ravel()
+        order = np.argsort(e, kind="stable")
+        es = e[order]
+        pair = np.flatnonzero((es[1:] == es[:-1]) & (edges.count[es[1:]] == 2))
+        h1, h2 = order[pair], order[pair + 1]                 # the two half-edges of each inner edge
+        f1, k1, f2, k2 = h1 // 3, h1 % 3, h2 // 3, h2 % 3
+        a, b, c = f[f1, k1], f[f1, (k1 + 1) % 3], f[f1, (k1 + 2) % 3]
+        d = f[f2, (k2 + 2) % 3]
+        ok = (f[f2, k2] == b) & (f[f2, (k2 + 1) % 3] == a) & (c != d) & ~(locked[a] & locked[b]) & \
+            ~(locked[c] & locked[d])
+        # The new edge must not exist already.
+        lo, hi = np.minimum(c, d), np.maximum(c, d)
+        ok &= ~np.isin(lo * n + hi, edges.pairs[:, 0] * n + edges.pairs[:, 1])
+        idx = np.flatnonzero(ok)
+        if not len(idx):
+            break
+        a, b, c, d, f1, f2 = a[idx], b[idx], c[idx], d[idx], f1[idx], f2[idx]
+        n1, n2 = np.cross(v[b] - v[a], v[c] - v[a]), np.cross(v[a] - v[b], v[d] - v[b])
+        m1, m2 = np.cross(v[d] - v[a], v[c] - v[a]), np.cross(v[b] - v[d], v[c] - v[d])
+        l1, l2 = np.linalg.norm(n1, axis=1), np.linalg.norm(n2, axis=1)
+        s = n1 / np.maximum(l1, 1e-300)[:, None] + n2 / np.maximum(l2, 1e-300)[:, None]
+        good = (np.einsum("ij,ij->i", n1, n2) >= cos_plane * l1 * l2) & (l1 > 0) & (l2 > 0)
+        good &= (np.einsum("ij,ij->i", m1, s) > 0) & (np.einsum("ij,ij->i", m2, s) > 0)
+        old = np.minimum(face_angles(v, np.c_[a, b, c]).min(axis=1), face_angles(v, np.c_[b, a, d]).min(axis=1))
+        new = np.minimum(face_angles(v, np.c_[a, d, c]).min(axis=1), face_angles(v, np.c_[d, b, c]).min(axis=1))
+        gain = new - old
+        good &= gain > 1e-6
+        sel = np.flatnonzero(good)
+        if not len(sel):
+            break
+        # Independent flips: each the best of every candidate on its two faces; no new edge made twice.
+        rank = np.empty(len(sel), np.int64)
+        rank[np.lexsort((_hash(np.minimum(a[sel], b[sel]) * n + np.maximum(a[sel], b[sel])), -gain[sel]))] = \
+            np.arange(len(sel))
+        best = np.full(len(f), len(sel), np.int64)
+        np.minimum.at(best, f1[sel], rank)
+        np.minimum.at(best, f2[sel], rank)
+        win = sel[(best[f1[sel]] == rank) & (best[f2[sel]] == rank)]
+        key = np.minimum(c[win], d[win]) * n + np.maximum(c[win], d[win])
+        _, inverse, counts = np.unique(key, return_inverse=True, return_counts=True)
+        win = win[counts[inverse] == 1]
+        if not len(win):
+            break
+        f[f1[win]] = np.c_[a[win], d[win], c[win]]
+        f[f2[win]] = np.c_[d[win], b[win], c[win]]
+        total += len(win)
+    return f, total
+
+
+def _collapse_needles(mesh: Mesh, min_angle: float, tolerance, max_flip_deg: float,
+                      rounds: int) -> tuple[Mesh, int]:
+    v, f, n = mesh.vertices.copy(), mesh.faces.copy(), mesh.vertex_count
+    tol = np.broadcast_to(np.asarray(tolerance, np.float64), (n,))
+    locked = np.zeros(n, bool) if mesh.locked is None else mesh.locked
+    cos_flip = math.cos(math.radians(max_flip_deg))
+    refused = np.zeros(0, np.int64)
+    total = 0
+    for _ in range(rounds):
+        if not len(f):
+            break
+        ang = face_angles(v, f)
+        k = ang.argmin(axis=1)
+        thin = np.flatnonzero(ang[np.arange(len(f)), k] < min_angle)
+        if not len(thin):
+            break
+        # A needle's short edge is the one across its smallest angle, and much shorter than the others.
+        a, b = f[thin, (k[thin] + 1) % 3], f[thin, (k[thin] + 2) % 3]
+        length = np.linalg.norm(v[a] - v[b], axis=1)
+        longest = np.linalg.norm(v[f[thin]] - v[f[thin][:, [1, 2, 0]]], axis=2).max(axis=1)
+        ok = (length < 0.1 * longest) & ~(locked[a] & locked[b]) & (0.5 * length <= np.minimum(tol[a], tol[b]))
+        a, b, length = np.minimum(a, b)[ok], np.maximum(a, b)[ok], length[ok]
+        key = a * n + b
+        key, first = np.unique(key, return_index=True)
+        a, b, length = a[first], b[first], length[first]
+        keep = ~np.isin(key, refused)
+        a, b, key, length = a[keep], b[keep], key[keep], length[keep]
+        if not len(a):
+            break
+        survivor = np.where(locked[b], b, a)
+        gone = np.where(survivor == a, b, a)
+        place = np.where(locked[a][:, None] | locked[b][:, None], v[survivor], 0.5 * (v[a] + v[b]))
+        win = _independent(f, n, a, b, length)
+        bad_keys = []
+        while len(win):
+            new_f, new_v, bad = _apply(v, f, survivor[win], gone[win], place[win], locked, cos_flip)
+            if not bad.any():
+                break
+            bad_keys.append(key[win[bad]])
+            win = win[~bad]
+        if bad_keys:
+            refused = np.union1d(refused, np.concatenate(bad_keys))
+        if not len(win):
+            if not bad_keys:
+                break
+            continue
+        v, f = new_v, new_f
+        total += len(win)
+    out = mesh.with_faces(f)
+    out.vertices = v
+    return out.compact(), total
 
 
 # ---- normals and orientation ----

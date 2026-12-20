@@ -65,3 +65,41 @@ def test_glb_is_valid_and_y_up(tmp_path) -> None:
     assert (n[:, 1] > 0).all()
     assert gltf["images"][0]["mimeType"] == "image/jpeg"
     assert len(binary) % 4 == 0
+
+
+def test_stl_holds_the_triangles_and_their_normals(tmp_path) -> None:
+    from engine.mesh.files import read_stl, write_stl
+    mesh = sphere(2)
+    tris, normals = read_stl(write_stl(tmp_path / "m.stl", mesh))
+    np.testing.assert_allclose(tris, mesh.vertices[mesh.faces], atol=1e-6)
+    np.testing.assert_allclose(normals, mesh.face_normals(), atol=1e-6)
+    assert (tmp_path / "m.stl").stat().st_size == 84 + 50 * mesh.face_count
+
+
+def test_absolute_coordinates_keep_the_millimetre(tmp_path) -> None:
+    mesh = _textured()
+    origin = np.array([712345.678, 4987654.321, 123.456])
+    back = read_ply(write_ply(tmp_path / "a.ply", mesh, offset=origin))
+    assert back.vertices.dtype == np.float64
+    np.testing.assert_allclose(back.vertices, mesh.vertices + origin, rtol=0, atol=1e-9)
+    write_obj(tmp_path / "a.obj", mesh, offset=origin, comment="absolute UTM")
+    lines = (tmp_path / "a.obj").read_text().splitlines()
+    assert "# absolute UTM" in lines
+    v = np.array([[float(t) for t in ln.split()[1:]] for ln in lines if ln.startswith("v ")])
+    np.testing.assert_allclose(v, mesh.vertices + origin, rtol=0, atol=0.0005)
+    # Relative: the same mesh without the offset, finer.
+    rel = read_ply(write_ply(tmp_path / "r.ply", mesh))
+    np.testing.assert_allclose(rel.vertices + origin, mesh.vertices + origin, rtol=0, atol=1e-3)
+
+
+def test_glb_north_is_minus_z_and_a_surface_is_double_sided(tmp_path) -> None:
+    mesh = _textured()
+    mesh.vertices = mesh.vertices - mesh.vertices.min(axis=0)
+    gltf, binary = read_glb(write_glb(tmp_path / "s.glb", mesh, double_sided=True))
+    acc = gltf["accessors"][gltf["meshes"][0]["primitives"][0]["attributes"]["POSITION"]]
+    pos = np.frombuffer(binary, np.float32, acc["count"] * 3, gltf["bufferViews"][acc["bufferView"]]["byteOffset"])
+    pos = pos.reshape(-1, 3)
+    north = np.argmax(mesh.vertices[:, 1])
+    assert pos[north, 2] == -mesh.vertices[north, 1] and pos[north, 1] == np.float32(mesh.vertices[north, 2])
+    assert gltf["materials"][0]["doubleSided"] is True
+    assert "KHR_materials_unlit" in gltf["extensionsUsed"] and "extensionsRequired" not in gltf
