@@ -251,6 +251,17 @@ class Project:
         now = [s["step"] for s in item.get("steps", []) if s["state"] == RUNNING]
         return {kind: paths for kind, paths in out.items() if kind not in now}
 
+    def mesh_files(self, item: dict) -> list[Path]:
+        """The mesh files of a model (#59, #60), from its mesh.json; none while the mesh is being made."""
+        index = self.item_folder(item["chunk"], item["id"]) / "mesh" / "mesh.json"
+        if any(s["step"] == "mesh" and s["state"] == RUNNING for s in item.get("steps", [])):
+            return []
+        try:
+            files = json.loads(index.read_text(encoding="utf-8"))["files"]
+        except (OSError, ValueError, KeyError):
+            return []
+        return [index.parent / name for name in files if (index.parent / name).is_file()]
+
     def alignment_for(self, chunk_id: str) -> dict | None:
         """The newest alignment of the chunk's present photos."""
         now = [str(f) for f in self.photo_folders(chunk_id)], self.photo_count(chunk_id)

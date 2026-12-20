@@ -1,0 +1,204 @@
+# Copyright (c) 2026 Electronic Arts Inc. All rights reserved.
+
+"""Mesh files: binary PLY, OBJ with its MTL and texture, and GLB (#59; the full set and the georeference
+sidecars grow in #63). Positions are written as float32 relative to the site origin, like the splat model; the
+offset and the coordinate system go in a sidecar, never into the vertices.
+
+The site frame is east, north, up. PLY and OBJ keep it (CloudCompare, QGIS and Blender's OBJ import with Z up
+read it as it is); glTF is Y up by definition, so GLB stores (east, up, -north) and opens upright everywhere."""
+
+from __future__ import annotations
+
+import io
+import json
+import struct
+from pathlib import Path
+
+import numpy as np
+
+from engine.mesh.mesh import Mesh
+
+JPEG_QUALITY = 90
+
+
+def _texture_jpeg(texture: np.ndarray) -> bytes:
+    from PIL import Image
+    out = io.BytesIO()
+    Image.fromarray(np.asarray(texture, np.uint8), "RGB").save(out, "JPEG", quality=JPEG_QUALITY)
+    return out.getvalue()
+
+
+def write_ply(path: Path, mesh: Mesh) -> Path:
+    """Binary little-endian PLY: float32 x y z, optional normals, colours (uchar) and texture coordinates."""
+    path = Path(path)
+    n = mesh.vertex_count
+    fields = [("x", "<f4"), ("y", "<f4"), ("z", "<f4")]
+    if mesh.normals is not None:
+        fields += [("nx", "<f4"), ("ny", "<f4"), ("nz", "<f4")]
+    if mesh.colors is not None:
+        fields += [("red", "u1"), ("green", "u1"), ("blue", "u1")]
+    if mesh.uv is not None:
+        fields += [("s", "<f4"), ("t", "<f4")]
+    vert = np.empty(n, dtype=fields)
+    vert["x"], vert["y"], vert["z"] = mesh.vertices.T.astype(np.float32)
+    if mesh.normals is not None:
+        vert["nx"], vert["ny"], vert["nz"] = np.asarray(mesh.normals, np.float32).T
+    if mesh.colors is not None:
+        vert["red"], vert["green"], vert["blue"] = np.asarray(mesh.colors, np.uint8).T
+    if mesh.uv is not None:
+        vert["s"], vert["t"] = np.asarray(mesh.uv, np.float32).T
+    faces = np.empty(mesh.face_count, dtype=[("n", "u1"), ("v", "<i4", (3,))])
+    faces["n"] = 3
+    faces["v"] = mesh.faces.astype(np.int32)
+    kinds = {"<f4": "float", "u1": "uchar"}
+    header = ["ply", "format binary_little_endian 1.0", "comment Aertak Reality Studio mesh",
+              f"element vertex {n}"] + [f"property {kinds[t]} {name}" for name, t in fields] + \
+        [f"element face {mesh.face_count}", "property list uchar int vertex_indices", "end_header"]
+    with open(path, "wb") as out:
+        out.write(("\n".join(header) + "\n").encode("ascii"))
+        out.write(vert.tobytes())
+        out.write(faces.tobytes())
+    return path
+
+
+def write_obj(path: Path, mesh: Mesh) -> list[Path]:
+    """OBJ, with an MTL and a JPEG next to it when the mesh has a texture. Returns the files written."""
+    path = Path(path)
+    written = [path]
+    lines = ["# Aertak Reality Studio mesh"]
+    textured = mesh.texture is not None and mesh.uv is not None
+    if textured:
+        mtl, jpg = path.with_suffix(".mtl"), path.with_suffix(".jpg")
+        jpg.write_bytes(_texture_jpeg(mesh.texture))
+        mtl.write_text(f"newmtl surface\nKa 1 1 1\nKd 1 1 1\nKs 0 0 0\nillum 1\nmap_Kd {jpg.name}\n", encoding="ascii")
+        written += [mtl, jpg]
+        lines += [f"mtllib {mtl.name}", "usemtl surface"]
+    buf = io.StringIO()
+    buf.write("\n".join(lines) + "\n")
+    v = mesh.vertices
+    if mesh.colors is not None:
+        c = np.asarray(mesh.colors, np.float64) / 255.0
+        np.savetxt(buf, np.c_[v, c], fmt="v %.6f %.6f %.6f %.4f %.4f %.4f")
+    else:
+        np.savetxt(buf, v, fmt="v %.6f %.6f %.6f")
+    if textured:
+        np.savetxt(buf, mesh.uv, fmt="vt %.6f %.6f")
+    if mesh.normals is not None:
+        np.savetxt(buf, mesh.normals, fmt="vn %.5f %.5f %.5f")
+    f = mesh.faces + 1
+    if textured and mesh.normals is not None:
+        np.savetxt(buf, np.repeat(f, 3, axis=1), fmt="f %d/%d/%d %d/%d/%d %d/%d/%d")
+    elif textured:
+        np.savetxt(buf, np.repeat(f, 2, axis=1), fmt="f %d/%d %d/%d %d/%d")
+    elif mesh.normals is not None:
+        np.savetxt(buf, np.repeat(f, 2, axis=1), fmt="f %d//%d %d//%d %d//%d")
+    else:
+        np.savetxt(buf, f, fmt="f %d %d %d")
+    path.write_text(buf.getvalue(), encoding="ascii")
+    return written
+
+
+def to_gltf_axes(p: np.ndarray) -> np.ndarray:
+    """(east, north, up) to glTF's (x, y up, z towards the viewer): (east, up, -north)."""
+    p = np.asarray(p)
+    return np.stack([p[..., 0], p[..., 2], -p[..., 1]], axis=-1)
+
+
+def write_glb(path: Path, mesh: Mesh, extras: dict | None = None) -> Path:
+    """A binary glTF 2.0 file: one mesh, float32 positions (Y up), optional normals, vertex colours or a JPEG
+    texture embedded. ``extras`` (the origin and the coordinate system) go into the asset's extras."""
+    path = Path(path)
+    chunks: list[bytes] = []
+    views, accessors = [], []
+
+    def add(data: np.ndarray, component: int, kind: str, target: int | None, minmax: bool = False,
+            normalized: bool = False) -> int:
+        raw = np.ascontiguousarray(data).tobytes()
+        offset = sum(len(c) for c in chunks)
+        chunks.append(raw + b"\0" * (-len(raw) % 4))
+        view = {"buffer": 0, "byteOffset": offset, "byteLength": len(raw)}
+        if target is not None:
+            view["target"] = target
+        views.append(view)
+        acc = {"bufferView": len(views) - 1, "componentType": component, "count": int(len(data)), "type": kind}
+        if normalized:
+            acc["normalized"] = True
+        if minmax:
+            acc["min"] = np.asarray(data).min(axis=0).astype(float).tolist()
+            acc["max"] = np.asarray(data).max(axis=0).astype(float).tolist()
+        accessors.append(acc)
+        return len(accessors) - 1
+
+    FLOAT, UBYTE, UINT = 5126, 5121, 5125
+    ARRAY, ELEMENTS = 34962, 34963
+    attributes = {"POSITION": add(to_gltf_axes(mesh.vertices).astype(np.float32), FLOAT, "VEC3", ARRAY, True)}
+    if mesh.normals is not None:
+        attributes["NORMAL"] = add(to_gltf_axes(np.asarray(mesh.normals, np.float32)).astype(np.float32), FLOAT,
+                                   "VEC3", ARRAY)
+    material: dict = {"pbrMetallicRoughness": {"metallicFactor": 0.0, "roughnessFactor": 1.0},
+                      "extensions": {"KHR_materials_unlit": {}}}
+    images, textures, samplers = [], [], []
+    if mesh.texture is not None and mesh.uv is not None:
+        uv = np.asarray(mesh.uv, np.float32).copy()
+        uv[:, 1] = 1.0 - uv[:, 1]        # glTF's v runs down the image
+        attributes["TEXCOORD_0"] = add(uv, FLOAT, "VEC2", ARRAY)
+        jpeg = _texture_jpeg(mesh.texture)
+        offset = sum(len(c) for c in chunks)
+        chunks.append(jpeg + b"\0" * (-len(jpeg) % 4))
+        views.append({"buffer": 0, "byteOffset": offset, "byteLength": len(jpeg)})
+        images.append({"bufferView": len(views) - 1, "mimeType": "image/jpeg"})
+        samplers.append({"magFilter": 9729, "minFilter": 9987, "wrapS": 33071, "wrapT": 33071})
+        textures.append({"source": 0, "sampler": 0})
+        material["pbrMetallicRoughness"]["baseColorTexture"] = {"index": 0}
+    elif mesh.colors is not None:
+        attributes["COLOR_0"] = add(np.c_[np.asarray(mesh.colors, np.uint8), np.full(mesh.vertex_count, 255,
+                                                                                    np.uint8)],
+                                    UBYTE, "VEC4", ARRAY, normalized=True)
+    indices = add(mesh.faces.astype(np.uint32).ravel(), UINT, "SCALAR", ELEMENTS)
+    gltf = {
+        "asset": {"version": "2.0", "generator": "Aertak Reality Studio", **({"extras": extras} if extras else {})},
+        "scene": 0, "scenes": [{"nodes": [0]}], "nodes": [{"mesh": 0, "name": path.stem}],
+        "meshes": [{"primitives": [{"attributes": attributes, "indices": indices, "material": 0, "mode": 4}]}],
+        "materials": [material], "extensionsUsed": ["KHR_materials_unlit"],
+        "buffers": [{"byteLength": sum(len(c) for c in chunks)}],
+        "bufferViews": views, "accessors": accessors,
+    }
+    if images:
+        gltf.update(images=images, textures=textures, samplers=samplers)
+    text = json.dumps(gltf, separators=(",", ":")).encode("utf-8")
+    text += b" " * (-len(text) % 4)
+    binary = b"".join(chunks)
+    total = 12 + 8 + len(text) + 8 + len(binary)
+    with open(path, "wb") as out:
+        out.write(struct.pack("<4sII", b"glTF", 2, total))
+        out.write(struct.pack("<I4s", len(text), b"JSON") + text)
+        out.write(struct.pack("<I4s", len(binary), b"BIN\0") + binary)
+    return path
+
+
+def read_glb(path: Path) -> tuple[dict, bytes]:
+    """The JSON and binary chunk of a GLB file (for the tests and the checker)."""
+    data = Path(path).read_bytes()
+    magic, version, total = struct.unpack_from("<4sII", data, 0)
+    if magic != b"glTF" or version != 2 or total != len(data):
+        raise ValueError(f"{path} is not a glTF 2.0 binary")
+    n, kind = struct.unpack_from("<I4s", data, 12)
+    gltf = json.loads(data[20:20 + n])
+    m, kind2 = struct.unpack_from("<I4s", data, 20 + n)
+    return gltf, data[28 + n:28 + n + m]
+
+
+def read_ply(path: Path) -> Mesh:
+    """A binary PLY written by :func:`write_ply` (vertices, faces and whatever per-vertex data it has)."""
+    from plyfile import PlyData
+    ply = PlyData.read(str(path))
+    v = ply["vertex"].data
+    mesh = Mesh(np.c_[v["x"], v["y"], v["z"]], np.vstack(ply["face"].data["vertex_indices"]))
+    names = v.dtype.names
+    if "nx" in names:
+        mesh.normals = np.c_[v["nx"], v["ny"], v["nz"]]
+    if "red" in names:
+        mesh.colors = np.c_[v["red"], v["green"], v["blue"]]
+    if "s" in names:
+        mesh.uv = np.c_[v["s"], v["t"]]
+    return mesh

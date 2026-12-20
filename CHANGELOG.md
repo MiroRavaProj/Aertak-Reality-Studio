@@ -2,6 +2,26 @@
 
 Each release's section here is the top of its release page on GitHub.
 
+## 0.5.21
+
+This version is for Windows. The Mac app stays at 0.5.2 for now.
+
+**New**
+- **Meshes.** A new step, **Mesh**, makes a triangle mesh of a trained model, as GLB, OBJ and PLY, placed like the orthophoto when the photos have GPS (a `.prj` beside it), in the model's own units when they have none. See [Meshes](docs/meshes.md).
+  - *Surface* (the default) is the surface model as an adaptive mesh, with the orthophoto as its texture, for surveys seen from above. No point of it is further from the heights than its tolerance, and tiles join without cracks (#59). **Heights from** takes the splat centres, as the surface model does, or the rendered model, which covers more ground with fewer holes.
+  - *Volume* fuses the model's depth from every training camera into a 3D mesh with walls and overhangs, in bricks of bounded memory that join without seams, then cleans and simplifies it: small pieces, holes, non-manifold edges and vertices, and a simplification that keeps the joins (#60, #61).
+  - On Charlie (88 photos): a surface mesh in 18 to 27 s (556,000 triangles from the splat centres, 385,000 from the rendered model), a volume mesh of 1.29 million triangles in 13 minutes on an RTX 4090. Every mesh passes its own check: no non-manifold edges, no flipped faces, no triangles of no area.
+- Alignment, training and their results are unchanged from 0.5.20.
+
+## 0.5.20
+
+This version is for Windows. The Mac app stays at 0.5.2 for now.
+
+**Changed**
+- Videos are decoded on the processor again. While other work kept the graphics card busy, a training for example, its video decoder gave frames whose lower part was wrong, and the frames after them too, which also changed which photos were kept. On an idle card it is exact.
+- The processor is as fast: two 4K drone videos took 11.0 s and 13.6 s on the processor against 11.6 s and 14.7 s on an RTX 4090, with the same photos.
+- **Video on the graphics card** in Settings still decodes videos larger than 1080p on the card, which leaves a slow processor free. Leave it off while a model trains or a game runs.
+
 ## 0.5.19
 
 This version is for Windows. The Mac app stays at 0.5.2 for now.
