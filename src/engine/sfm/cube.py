@@ -36,7 +36,8 @@ MARGIN = 1 / 16  # Of a face, around it.
 MAX_SIDE = 32000  # OpenCV's remap takes no larger picture.
 SUFFIX = ".360"
 BELOW_FILE = "panoramas.json"  # Beside the training pictures: the part below that they leave out.
-_FACE = re.compile(r"^(?P<photo>.+\.360\.[^/.]+)/(?P<face>" + "|".join(FACES) + r")\.jpg$")
+LENSES = ("lens0", "lens1")  # A rig frame's two lens pictures (#56), after the faces in split_name's numbers.
+_FACE = re.compile(r"^(?P<photo>.+\.360\.[^/.]+)/(?P<face>" + "|".join(FACES + LENSES) + r")\.jpg$")
 
 
 def photo_name(name: str) -> str:
@@ -57,10 +58,16 @@ def face_name(name: str, face: int) -> str:
     return f"{name}/{FACES[face]}.jpg"
 
 
+def lens_name(name: str, lens: int) -> str:
+    """The training picture of one lens of the rig frame ``name`` (#56)."""
+    return f"{name}/{LENSES[lens]}.jpg"
+
+
 def split_name(name: str) -> tuple[str, int | None]:
-    """(photo, face) of a training picture; the face is None for an ordinary photo."""
+    """(photo, face) of a training picture; the face is None for an ordinary photo, ``len(FACES) + n`` for lens n of
+    a rig frame."""
     found = _FACE.match(name)
-    return (found["photo"], FACES.index(found["face"])) if found else (name, None)
+    return (found["photo"], (FACES + LENSES).index(found["face"])) if found else (name, None)
 
 
 def photo_groups(names) -> list[list[int]]:

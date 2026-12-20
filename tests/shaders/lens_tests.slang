@@ -72,3 +72,23 @@ float3 fisheyeJacobianRow(float3 p, float4 k, uint row)
     float2x3 J = fisheyeJacobian(p, _fisheye(k));
     return row == 0u ? J[0] : J[1];
 }
+
+// Mei's unified model of #56: k1..k3 and xi in a, k4 k5 p1 p2 in b.
+LensCoefficients _mei(float4 a, float4 b)
+{
+    LensCoefficients c = _coefficients(a.xyz, float3(b.x, b.y, a.w), b.zw);
+    c.r2_max = 3.14;
+    return c;
+}
+
+float2 meiProject(float3 p, float4 a, float4 b)
+{
+    return MeiLens.projectDirection(p, _mei(a, b));
+}
+
+// Row ``row`` of dm/dp.
+float3 meiJacobianRow(float3 p, float4 a, float4 b, uint row)
+{
+    float2x3 J = MeiLens.directionJacobian(p, _mei(a, b));
+    return row == 0u ? J[0] : J[1];
+}

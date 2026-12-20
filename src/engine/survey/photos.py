@@ -84,6 +84,9 @@ def panorama_kind(path: Path, head: bytes, width: int, height: int, focal: bool,
     if which == "never":
         return ""
     double = abs(width - 2 * height) <= 2
+    from engine.survey.insta360 import rig_of
+    if double and rig_of(path) is not None:  # A rig frame (#56): the two lens pictures, a panorama once stitched.
+        return "whole"
     found = {k: m[1].strip().decode("ascii", "replace") for k, rx in _GPANO.items() if (m := rx.search(head))}
     if found.get("ProjectionType", "").lower() == "equirectangular":
         def covers(full: str, cropped: str) -> bool:

@@ -82,7 +82,7 @@ from engine.frontend.schedule import (
 )
 from engine.frontend.viewer.session import ResultInfo, TrainingState
 from engine.frontend.viewer.viewer_control import ViewerSession
-from engine.sfm.cube import hidden_in, split_name
+from engine.sfm.cube import FACES, hidden_in, split_name
 
 # t0 for the run report's process_wall_s; trails the true process start by the import cost.
 PLENTY = 0.6  # "auto" keeps the photos on the GPU when they and the splats take up to this share of its free memory.
@@ -260,7 +260,7 @@ class TrainingApplication:
         if self.args.w_alpha <= 0:
             entry = self._sceneContext.colmapScene.images[index]
             face = split_name(entry.image_name)[1]
-            below = None if face is None else hidden_in(self._sceneContext.colmapScene.image_dir, packed.shape[0])
+            below = None if face is None or face >= len(FACES) else hidden_in(self._sceneContext.colmapScene.image_dir, packed.shape[0])
             if below is not None and below[face].any():
                 packed = packed.copy()
                 packed[below[face], 3] = 0

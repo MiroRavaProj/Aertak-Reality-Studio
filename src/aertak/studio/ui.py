@@ -683,7 +683,7 @@ class StudioPanels:
         shown at ``time``; ``blur`` and ``repeat``: leave out blurred and repeated photos; ``colour``: the videos'
         colour curve, "" for what each file says."""
         return {"found": {}, "videos": False, "how": 0, "every": 10, "budget": 300, "start": 0.0, "end": 0.0, "time": 0.0,
-                "blur": False, "repeat": False, "colour": "", "playing": False, "preview": None, "texture": None}
+                "blur": False, "repeat": False, "colour": "", "lenses": False, "playing": False, "preview": None, "texture": None}
 
     @staticmethod
     def _look_in(found: dict, path: str) -> None:
@@ -719,6 +719,8 @@ class StudioPanels:
             how["video_repeat"] = STUDIO_REPEAT
         if d.get("colour"):
             how["video_colour"] = d["colour"]
+        if d.get("lenses"):
+            how["video_lenses"] = True
         return how
 
     @staticmethod
@@ -932,6 +934,11 @@ class StudioPanels:
         self._tip("A video filmed in a log profile looks flat and grey: choose its curve, and the photos are turned "
                   "into normal ones, from 10 bits where the video has them. HDR videos (HLG, PQ) say so themselves.")
         if around:
+            _, d["lenses"] = imgui.checkbox("Each lens's own picture (.insv)", d["lenses"])
+            self._tip("A camera's own two-lens recording (Insta360, Antigravity) gives the two lens pictures of each "
+                      "moment instead of a panorama stitched from them. Training then sees each lens from where it "
+                      "sits, with no seam: what is near the camera is not cut or doubled. Other 360° videos stay "
+                      "panoramas.")
             st._dim("360°: its photos are panoramas. To leave out who or what carries the camera, set Hide below a 360° "
                     "camera in the alignment step's advanced settings.")
         if d["how"] == 2:

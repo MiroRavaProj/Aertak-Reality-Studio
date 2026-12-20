@@ -10,7 +10,7 @@ import numpy as np
 
 from engine.config.config import KNN_FLOOR_PER_EXTENT_SQ, NEAR_PER_EXTENT
 from engine.data.dataset import Camera
-from engine.data.distortion import FISHEYE_MODELS, LENS_MODELS, lens_of
+from engine.data.distortion import FISHEYE_MODELS, LENS_MODELS, MEI_MODELS, MEI_PARAMS, lens_of
 from engine.sfm import reference as ref
 
 _SH_C0 = 0.28209479177387814
@@ -47,8 +47,9 @@ def _quat_wxyz_to_rotmat(q: np.ndarray) -> np.ndarray:
 # COLMAP's binary model ids and their parameter counts.
 _MODEL_NAMES = {0: "SIMPLE_PINHOLE", 1: "PINHOLE", 2: "SIMPLE_RADIAL", 3: "RADIAL", 4: "OPENCV",
                 5: "OPENCV_FISHEYE", 6: "FULL_OPENCV", 7: "FOV", 8: "SIMPLE_RADIAL_FISHEYE",
-                9: "RADIAL_FISHEYE", 10: "THIN_PRISM_FISHEYE", 11: "RAD_TAN_THIN_PRISM_FISHEYE"}
-_MODEL_PARAMS = {0: 3, 1: 4, 2: 4, 3: 5, 4: 8, 5: 8, 6: 12, 7: 5, 8: 4, 9: 5, 10: 12, 11: 16}
+                9: "RADIAL_FISHEYE", 10: "THIN_PRISM_FISHEYE", 11: "RAD_TAN_THIN_PRISM_FISHEYE",
+                1001: "MEI"}  # Ours: a lens of a two-lens 360 camera (#56, engine.data.distortion.MEI_MODELS).
+_MODEL_PARAMS = {0: 3, 1: 4, 2: 4, 3: 5, 4: 8, 5: 8, 6: 12, 7: 5, 8: 4, 9: 5, 10: 12, 11: 16, 1001: 12}
 
 
 def _camera_record(model: str, width: int, height: int, params) -> dict:
@@ -62,6 +63,10 @@ def _camera_record(model: str, width: int, height: int, params) -> dict:
     elif model in FISHEYE_MODELS:
         if len(params) != 8:
             raise ValueError(f"COLMAP camera model {model} has 8 parameters, not {len(params)}")
+        fx, fy, cx, cy = params[:4]
+    elif model in MEI_MODELS:
+        if len(params) != MEI_PARAMS:
+            raise ValueError(f"camera model {model} has {MEI_PARAMS} parameters, not {len(params)}")
         fx, fy, cx, cy = params[:4]
     elif model in LENS_MODELS:
         info = ref.model_info(model)
@@ -198,7 +203,7 @@ def _parse_cameras_bin(path: Path) -> dict[int, dict]:
                 raise ValueError(f"unknown COLMAP camera model id {model_id}")
             params = struct.unpack(f"<{count}d", f.read(count * 8))
             model = _MODEL_NAMES[model_id]
-            if model in ("SIMPLE_PINHOLE", "PINHOLE") or model in LENS_MODELS or model in FISHEYE_MODELS:
+            if model in ("SIMPLE_PINHOLE", "PINHOLE") or model in LENS_MODELS + FISHEYE_MODELS + MEI_MODELS:
                 cameras[cam_id] = _camera_record(model, int(w), int(h), params)
     return cameras
 

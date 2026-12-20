@@ -634,7 +634,9 @@ class SurveyEngine(threading.Thread):
             out = self.work / f"undist_{k}"
             shutil.rmtree(out, ignore_errors=True)
             undistort_model(d, self.images, out, self.opts.image_size, self._counted, self._cancel.is_set,
-                            originals, gpu, self.log, sources=sources, keep_lens=self.opts.keep_lens)
+                            originals, gpu, self.log, sources=sources, keep_lens=self.opts.keep_lens,
+                            # A rig's lenses are apart by metres: in a model that has none they sit at one place.
+                            metre=0.0 if self.frame.local else 1.0 / fit.scale)
             model = io.read_model(out / "sparse")
             # The fisheyes' widest angles (#55), numbered as io.merge numbers the cameras.
             own = [c for c, *_ in io.read_cameras(model.cameras_bin)]

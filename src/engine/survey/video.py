@@ -295,7 +295,8 @@ def _write(job: _Job, folder: Path, c: Candidate, sampling: int) -> str:
     import cv2
     said = job.said or Said()
     picture = said.picture(c.frame)
-    photo = job.whole.photo(picture) if job.whole else picture
+    photo = getattr(job.whole, "written", job.whole.photo)(picture) if job.whole else picture
+    panorama = job.whole and not isinstance(job.whole, insta360.Lenses)  # A rig frame is no panorama yet.
     how = [cv2.IMWRITE_JPEG_QUALITY, JPEG_QUALITY]
     if sampling != cv2.IMWRITE_JPEG_SAMPLING_FACTOR_420:
         how += [cv2.IMWRITE_JPEG_SAMPLING_FACTOR, sampling]
@@ -303,7 +304,7 @@ def _write(job: _Job, folder: Path, c: Candidate, sampling: int) -> str:
     if not done:
         raise OSError("a frame could not be saved")
     data = data.tobytes()
-    data = frame_tags.tagged(data, said.tags(c.time, (photo.shape[1], photo.shape[0]) if job.whole else None))
+    data = frame_tags.tagged(data, said.tags(c.time, (photo.shape[1], photo.shape[0]) if panorama else None))
     target = folder / _name(c.time, job.fps)
     part = target.with_suffix(".part")
     part.write_bytes(data)
@@ -731,9 +732,20 @@ def _lens(path: Path, times: list[float], whole, hardware: bool) -> list[float]:
     return out
 
 
+def _insv(path: Path, lenses: bool):
+    """What makes the photos of a camera's two-lens recording: rig frames when asked for and its lenses can be drawn
+    as they are (:func:`engine.survey.insta360.natively`), else panoramas."""
+    rig = insta360.fit(path)
+    if lenses and not insta360.natively(rig):
+        print(f"video: {path.name}: its lenses are calibrated in a way training cannot draw yet: panoramas instead "
+              "of each lens's picture", flush=True)
+    return insta360.Lenses(rig) if lenses and insta360.natively(rig) else insta360.Pictures(rig)
+
+
 def extract(path: Path, folder: Path, rate: float = AUTO, every: int = 0, start: float = 0.0,
             end: float = 0.0, blur: float = 0.0, repeat: int = 0, progress: Path | None = None, view: bool = False,
-            photos: int = 0, measured: Path | None = None, chosen: list[int] | None = None, colour: str = "") -> int:
+            photos: int = 0, measured: Path | None = None, chosen: list[int] | None = None, colour: str = "",
+            lenses: bool = False) -> int:
     """Write the photos of the video at ``path`` from ``start`` to ``end`` seconds (0: its end) into ``folder``;
     returns how many. ``blur``: leave out photos blurred by more than so many pixels (0: none); ``repeat``: leave out
     photos that differ from the last one kept by fewer than so many bits of 64 (0: none). ``progress``: a file to count
@@ -744,16 +756,20 @@ def extract(path: Path, folder: Path, rate: float = AUTO, every: int = 0, start:
     the spacing that gives them is found (:func:`plan`), then only those are read again and written. With several
     videos sharing one number, ``measured`` names a file to keep the measures in (:class:`Measured`), and nothing is
     written; and ``chosen`` the stretches to write, from the plan of them all. ``colour``: the video's colour curve,
-    to turn into BT.709 (:data:`engine.survey.colour.CHOICES`); "" for what the file says."""
+    to turn into BT.709 (:data:`engine.survey.colour.CHOICES`); "" for what the file says. ``lenses``: a camera's
+    two-lens recording (``.insv``) gives rig frames, the two lens pictures as recorded with the rig beside them
+    (:data:`engine.survey.insta360.RIG_FILE`), which training takes lens by lens (#56); else panoramas."""
     from engine.survey.blur import lens_width
     started = time.perf_counter()
     path, folder = Path(path), Path(folder)
     video, auto = probe(path), rate == AUTO and not every
     rate = video.fps / every if every else rate or video.most
-    whole = (None if not video.panorama else insta360.Pictures(insta360.fit(path))
+    whole = (None if not video.panorama else _insv(path, lenses)
              if path.suffix.lower() == insta360.SUFFIX else _gopro(path)[1]
              if path.suffix.lower() == gopro360.SUFFIX else video360.Panoramas())
     folder.mkdir(parents=True, exist_ok=True)
+    if isinstance(whole, insta360.Lenses):
+        insta360.save_rig(whole.rig, folder)
     first, last = video.stretches(rate, start, end)
     count = last - first
     hardware = video.width * video.height > HARDWARE_PIXELS and bool(hardware_decoder(path))
@@ -897,7 +913,8 @@ def _dump(folder: Path, video: Video, rules: Rules, parts: list[dict]) -> None:
 def extract_apart(path: Path, folder: Path, rate: float = AUTO,
                   progress: Callable[[int, int], None] | None = None, every: int = 0, start: float = 0.0,
                   end: float = 0.0, blur: float = 0.0, repeat: int = 0, view: bool = False, photos: int = 0,
-                  measure: bool = False, chosen: list[int] | None = None, colour: str = "") -> int | Measured:
+                  measure: bool = False, chosen: list[int] | None = None, colour: str = "",
+                  lenses: bool = False) -> int | Measured:
     """:func:`extract` in a process of its own. ``folder`` must be new or empty: it is removed when this fails. With
     ``measure``, returns the video's :class:`Measured` for a plan of several videos, and writes nothing; ``chosen``:
     the stretches that plan keeps of it."""
@@ -923,7 +940,7 @@ def extract_apart(path: Path, folder: Path, rate: float = AUTO,
                                     str(every), str(start), str(end), str(blur), str(repeat), str(counter),
                                     "view" if view else "", str(photos),
                                     "measure" if measure else "chosen" if chosen is not None else "", str(plans),
-                                    colour],
+                                    colour, "lenses" if lenses else ""],
                                    stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             try:
@@ -976,12 +993,13 @@ def _count(folder: Path) -> int:
 def main() -> None:
     sys.stderr.reconfigure(encoding="utf-8")  # As the log is read, whatever the computer's language.
     try:
-        more = sys.argv[7:] + [""] * 8  # Blur, repeats and the progress counter, after 0.5.2; then the spacing,
+        more = sys.argv[7:] + [""] * 9  # Blur, repeats and the progress counter, after 0.5.2; then the spacing,
         mode, plans = more[5], Path(more[6]) if more[6] else None  # the photos asked for and a plan's file.
         extract(Path(sys.argv[1]), Path(sys.argv[2]), float(sys.argv[3]), int(sys.argv[4]), float(sys.argv[5]),
                 float(sys.argv[6]), float(more[0] or 0.0), int(more[1] or 0), Path(more[2]) if more[2] else None,
                 more[3] == "view", int(more[4] or 0), plans if mode == "measure" else None,
-                [int(k) for k in plans.read_text().split()] if mode == "chosen" and plans else None, more[7])
+                [int(k) for k in plans.read_text().split()] if mode == "chosen" and plans else None, more[7],
+                more[8] == "lenses")
     except ValueError as error:
         sys.exit(str(error))  # Written to be read, without where in the program it was.
 

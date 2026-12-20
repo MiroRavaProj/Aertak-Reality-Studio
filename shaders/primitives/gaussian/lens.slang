@@ -7,8 +7,11 @@
 // A fisheye (#55) projects by the angle from its axis instead, m = theta_d(theta) / rho * p.xy, so that
 // points beside and behind the lens's plane project; its depth is the range |p|.
 //
+// A two-lens 360 camera's lens (#56) is Mei's unified model: m = distort(p.xy / (p.z + xi |p|)), which projects
+// past 90 degrees as the fisheye does.
+//
 // Kernels see the lens as `CameraLens`: PinholeLens, OpenCVLens when the session defines TRAIN_LENS_OPENCV,
-// FisheyeLens when it defines TRAIN_LENS_FISHEYE. The Python side compiles the kernels that project splats
+// FisheyeLens when it defines TRAIN_LENS_FISHEYE, MeiLens when it defines TRAIN_LENS_MEI. The Python side compiles the kernels that project splats
 // again with that define and picks them per camera (engine.backend.compute.kernels.KernelLibrary.lens).
 
 #ifndef TRAINER_LENS_SLANG
@@ -58,6 +61,18 @@ interface ILens
     // Distorted normalised coordinates of the view-space point p.
     [Differentiable]
     static float2 projectDirection(float3 p, no_diff LensCoefficients c);
+    // dm/dp of projectDirection (rows: output, columns: input), in closed form; lenses that are not perspective.
+    [Differentiable]
+    static float2x3 directionJacobian(float3 p, no_diff LensCoefficients c);
+}
+
+// dm/dp of the perspective division (rows: output, columns: input).
+[Differentiable]
+float2x3 perspectiveJacobian(float3 p)
+{
+    float inv_z = 1.0 / p.z;
+    return float2x3(inv_z, 0.0, -p.x * inv_z * inv_z,
+                    0.0, inv_z, -p.y * inv_z * inv_z);
 }
 
 struct PinholeLens : ILens
@@ -68,6 +83,8 @@ struct PinholeLens : ILens
     static float2 distort(float2 x, no_diff LensCoefficients c) { return x; }
     [Differentiable]
     static float2 projectDirection(float3 p, no_diff LensCoefficients c) { return p.xy / p.z; }
+    [Differentiable]
+    static float2x3 directionJacobian(float3 p, no_diff LensCoefficients c) { return perspectiveJacobian(p); }
 }
 
 // The fisheye's projection as a free function. Slang's forward-mode autodiff (lensJacobian, inside the
@@ -103,6 +120,8 @@ struct OpenCVLens : ILens
     // Not used: perspective lenses project through distort(p.xy / p.z) (projectMeanThroughLens).
     [Differentiable]
     static float2 projectDirection(float3 p, no_diff LensCoefficients c) { return p.xy / p.z; }
+    [Differentiable]
+    static float2x3 directionJacobian(float3 p, no_diff LensCoefficients c) { return perspectiveJacobian(p); }
 }
 
 // COLMAP's OPENCV_FISHEYE (Kannala-Brandt): theta_d = theta (1 + k1 theta^2 + k2 theta^4 + k3 theta^6 +
@@ -115,6 +134,58 @@ struct FisheyeLens : ILens
     static float2 distort(float2 x, no_diff LensCoefficients c) { return fisheyeDirection(float3(x, 1.0), c); }
     [Differentiable]
     static float2 projectDirection(float3 p, no_diff LensCoefficients c) { return fisheyeDirection(p, c); }
+    [Differentiable]
+    static float2x3 directionJacobian(float3 p, no_diff LensCoefficients c) { return fisheyeJacobian(p, c); }
+}
+
+// Mei's unified model (#56): x = p.xy / (p.z + xi |p|), then radial distortion 1 + k1 r^2 + ... + k5 r^10 and
+// tangential p1 p2 (OpenCV's). k1..k3 in k_num, k4 k5 xi in k_den, theta_max in r2_max.
+[Differentiable]
+float2 meiDistort(float2 x, no_diff LensCoefficients c)
+{
+    float r2 = dot(x, x);
+    float grow = 1.0 + r2 * (c.k_num.x + r2 * (c.k_num.y + r2 * (c.k_num.z + r2 * (c.k_den.x + r2 * c.k_den.y))));
+    return x * grow + float2(2.0 * c.p.x * x.x * x.y + c.p.y * (r2 + 2.0 * x.x * x.x),
+                             c.p.x * (r2 + 2.0 * x.y * x.y) + 2.0 * c.p.y * x.x * x.y);
+}
+
+[Differentiable]
+float2 meiDirection(float3 p, no_diff LensCoefficients c)
+{
+    return meiDistort(p.xy / (p.z + c.k_den.z * length(p)), c);
+}
+
+// dm/dp of the Mei lens: D(x) dx/dp, with dx/dp = ([I | 0] - x (dw/dp)^T) / w and dw/dp = e_z + xi p / |p|.
+[Differentiable]
+float2x3 meiJacobian(float3 p, no_diff LensCoefficients c)
+{
+    float xi = c.k_den.z;
+    float len = max(length(p), 1e-30);
+    float w = p.z + xi * len;
+    float2 x = p.xy / w;
+    float3 dw = float3(0.0, 0.0, 1.0) + (xi / len) * p;
+    float inv_w = 1.0 / w;
+    float3 dx0 = inv_w * (float3(1.0, 0.0, 0.0) - x.x * dw);
+    float3 dx1 = inv_w * (float3(0.0, 1.0, 0.0) - x.y * dw);
+    float r2 = dot(x, x);
+    float grow = 1.0 + r2 * (c.k_num.x + r2 * (c.k_num.y + r2 * (c.k_num.z + r2 * (c.k_den.x + r2 * c.k_den.y))));
+    float slope = c.k_num.x + r2 * (2.0 * c.k_num.y + r2 * (3.0 * c.k_num.z + r2 * (4.0 * c.k_den.x + r2 * 5.0 * c.k_den.y)));
+    float a = grow + 2.0 * x.x * x.x * slope + 2.0 * c.p.x * x.y + 6.0 * c.p.y * x.x;
+    float b = 2.0 * x.x * x.y * slope + 2.0 * c.p.x * x.x + 2.0 * c.p.y * x.y;
+    float e = grow + 2.0 * x.y * x.y * slope + 6.0 * c.p.x * x.y + 2.0 * c.p.y * x.x;
+    return float2x3(a * dx0 + b * dx1, b * dx0 + e * dx1);
+}
+
+struct MeiLens : ILens
+{
+    static const bool kIsIdentity = false;
+    static const bool kPerspective = false;
+    [Differentiable]
+    static float2 distort(float2 x, no_diff LensCoefficients c) { return meiDirection(float3(x, 1.0), c); }
+    [Differentiable]
+    static float2 projectDirection(float3 p, no_diff LensCoefficients c) { return meiDirection(p, c); }
+    [Differentiable]
+    static float2x3 directionJacobian(float3 p, no_diff LensCoefficients c) { return meiJacobian(p, c); }
 }
 
 // D = dd/dx (rows: output, columns: input) from two forward-mode passes.
@@ -164,7 +235,7 @@ float lensDepth<L : ILens>(float3 p)
 }
 
 // Whether the splat whose view-space mean is mean_vs is inside the radius where the lens is a lens
-// (a fisheye: within theta_max of its axis).
+// (a fisheye or a Mei lens: within theta_max of its axis).
 bool lensTrusts<L : ILens>(float3 mean_vs, LensCoefficients c)
 {
     if (L.kIsIdentity) return true;
@@ -196,7 +267,7 @@ float lensSampleDepth<L : ILens>(float3 p, LensCoefficients c)
 {
     if (L.kIsIdentity) return p.z;
     if (L.kPerspective) return p.z / lensMagnification<L>(p.xy / p.z, c);
-    float2x3 J = fisheyeJacobian(p, c);
+    float2x3 J = L.directionJacobian(p, c);
     return 1.0 / max(largestSingular(dot(J[0], J[0]), dot(J[0], J[1]), dot(J[1], J[1])), 1e-15);
 }
 
@@ -228,6 +299,8 @@ float4x4 lensCullProjection<L : ILens>(CameraData cam)
 typealias CameraLens = OpenCVLens;
 #elif defined(TRAIN_LENS_FISHEYE)
 typealias CameraLens = FisheyeLens;
+#elif defined(TRAIN_LENS_MEI)
+typealias CameraLens = MeiLens;
 #else
 typealias CameraLens = PinholeLens;
 #endif

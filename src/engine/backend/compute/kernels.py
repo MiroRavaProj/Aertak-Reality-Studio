@@ -32,10 +32,10 @@ class KernelLibrary:
         return self._kernels[key]
 
     def lens(self, kind: int = 1) -> KernelLibrary:
-        """The same kernels built for a camera's lens: kind 1 OpenCV (#54), 2 fisheye (#55). Their own
+        """The same kernels built for a camera's lens: kind 1 OpenCV (#54), 2 fisheye (#55), 3 Mei (#56). Their own
         session, made the first time; every pinhole kernel stays as it is."""
         if kind not in self._lens:
-            define = {1: "TRAIN_LENS_OPENCV", 2: "TRAIN_LENS_FISHEYE"}[kind]
+            define = {1: "TRAIN_LENS_OPENCV", 2: "TRAIN_LENS_FISHEYE", 3: "TRAIN_LENS_MEI"}[kind]
             self._lens[kind] = KernelLibrary(self.device, derived_session(self.device, self.session, {define: "1"}))
         return self._lens[kind]
 

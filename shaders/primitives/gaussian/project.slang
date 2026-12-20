@@ -98,8 +98,8 @@ float3x3 projectionJacobianThroughLens<L : ILens>(
     float fy = view_to_clip[1][1] * frame_dim.y * 0.5;
     if (!L.kPerspective)
     {
-        // A fisheye: no clamp, splats past theta_max are culled before they get here (#55).
-        float2x3 M = fisheyeJacobian(mean_vs, lens);
+        // A fisheye or Mei lens: no clamp, splats past theta_max are culled before they get here (#55).
+        float2x3 M = L.directionJacobian(mean_vs, lens);
         return float3x3(fx * M[0], fy * M[1], float3(0.0, 0.0, 0.0));
     }
     float2 lim = 1.3 * lens.half_extent;

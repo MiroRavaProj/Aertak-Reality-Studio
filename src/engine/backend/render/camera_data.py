@@ -13,14 +13,15 @@ CAMERA_BYTES = CAMERA_FLOATS * 4   # 192
 LENS_PINHOLE = 0
 LENS_OPENCV = 1
 LENS_FISHEYE = 2
+LENS_MEI = 3
 
 
 def lens_kind(camera) -> int:
-    """Which kernels draw ``camera``: LENS_PINHOLE, LENS_OPENCV or LENS_FISHEYE."""
+    """Which kernels draw ``camera``: LENS_PINHOLE, LENS_OPENCV, LENS_FISHEYE or LENS_MEI."""
     lens = getattr(camera, "lens", None)
     if lens is None:
         return LENS_PINHOLE
-    return LENS_FISHEYE if lens.model == "fisheye" else LENS_OPENCV
+    return {"fisheye": LENS_FISHEYE, "mei": LENS_MEI}.get(lens.model, LENS_OPENCV)
 
 
 def pack_camera(camera: Camera, lens_exponent: float = 0.0) -> np.ndarray:
@@ -38,6 +39,13 @@ def pack_camera(camera: Camera, lens_exponent: float = 0.0) -> np.ndarray:
         k1, k2, k3, k4 = lens.k[:4]
         data[36:40] = k1, k2, k3, lens.theta_max
         data[40:44] = k4, 0.0, 0.0, 0.0
+    elif lens is not None and lens.model == "mei":
+        # k1..k3 and theta_max in k_radial, k4 k5 xi in k_rational, p1 p2 in k_tangential (#56).
+        data[34] = 0.0
+        data[35:36].view(np.uint32)[0] = LENS_MEI
+        data[36:40] = lens.k[0], lens.k[1], lens.k[2], lens.theta_max
+        data[40:44] = lens.k[3], lens.k[4], lens.xi, 0.0
+        data[44:48] = lens.p[0], lens.p[1], 0.0, 0.0
     elif lens is not None:
         data[35:36].view(np.uint32)[0] = LENS_OPENCV
         k1, k2, k3, k4, k5, k6 = lens.k

@@ -32,6 +32,7 @@ MODEL_NAMES = {0: "SIMPLE_PINHOLE", 1: "PINHOLE", 2: "SIMPLE_RADIAL", 3: "RADIAL
 PINHOLE = 1
 OPENCV_FISHEYE = 5
 FULL_OPENCV = 6
+MEI = 1001  # Ours: a lens of a two-lens 360 camera, fx fy cx cy xi k1..k5 p1 p2 (#56).
 JPEG_QUALITY = 95
 COPY_QUALITY = 98  # The pictures from the reduced copies, as before #53: COLMAP's quantisation tables (4:2:0).
 # Full colour resolution: a 4:2:0 file halves it, and the splats would learn the loss (#53).
@@ -191,12 +192,50 @@ def _into_faces(model: io.Model, cameras: set[int]) -> io.Model:
                     points=model.points, colours=model.colours, cameras_bin=model.cameras_bin)
 
 
+def _into_lenses(model: io.Model, rigs: dict[int, tuple], metre: float) -> io.Model:
+    """``model`` with every rig frame (#56) replaced by its two lenses, cameras ``rigs[camera][1]``, each turned and
+    moved as the rig says; ``metre``: the model's units per metre (0: none, the lenses then sit at the frame's place)."""
+    from engine.survey.insta360 import lens_place
+    rows = [(i, k) for i, c in enumerate(model.camera_ids) for k in ((0, 1) if c in rigs else (None,))]
+    names, cameras, rotations, centres = [], [], [], []
+    for i, k in rows:
+        cid, turn, centre = model.camera_ids[i], np.eye(3), np.zeros(3)
+        if k is not None:
+            rig, ids = rigs[cid]
+            turn, centre = lens_place(rig, k, metre)
+            cid = ids[k]
+        names.append(model.names[i] if k is None else cube.lens_name(model.names[i], k))
+        cameras.append(cid)
+        rotations.append(turn @ model.rotations[i])
+        centres.append(model.centres[i] + model.rotations[i].T @ centre)
+    return io.Model(names=names, image_ids=list(range(1, len(rows) + 1)), camera_ids=cameras,
+                    rotations=np.array(rotations), centres=np.array(centres),
+                    points=model.points, colours=model.colours, cameras_bin=model.cameras_bin)
+
+
+def _rig(originals: dict[str, Path] | None, names: list[str]):
+    """The rig of a panorama camera whose photos are all rig frames that training can draw natively (#56), else None."""
+    from engine.survey.insta360 import natively, rig_of
+    rigs = [rig_of(originals[n]) for n in names] if originals and names and all(n in originals for n in names) else [None]
+    first = rigs[0]
+    return first if first is not None and natively(first) and all(r is first for r in rigs) else None
+
+
+def _lens_job(path: Path, rig, size: int, targets: tuple[Path, Path]) -> None:
+    """The two training pictures of a rig frame: each lens's own, reduced to ``size`` pixels."""
+    from engine.survey.insta360 import lens_picture
+    frame = read_photo(path)
+    for k, target in enumerate(targets):
+        target.parent.mkdir(parents=True, exist_ok=True)
+        write_training_picture(target, training_picture(lens_picture(frame, rig, k), None, (size, size)))
+
+
 def undistort_model(model_dir: Path, images: Path, out: Path, max_size: int,
                     progress: Callable[[int, int], None] = lambda done, total: None,
                     stopped: Callable[[], bool] = lambda: False,
                     originals: dict[str, Path] | None = None, gpu=None,
                     say: Callable[[str], None] = print,
-                    sources: dict[str, Path] | None = None, keep_lens: bool = False) -> io.Model:
+                    sources: dict[str, Path] | None = None, keep_lens: bool = False, metre: float = 0.0) -> io.Model:
     """``out/images`` and ``out/sparse`` from the model in ``model_dir`` and its photos.
     ``originals``: the panoramas' own files, by name, cut on ``gpu`` when there is one
     (:func:`engine.sfm.cutting.cut_all`). ``sources``: the photos' own files, by name; a camera
@@ -206,15 +245,28 @@ def undistort_model(model_dir: Path, images: Path, out: Path, max_size: int,
     through the lens on every pixel the photo has (#54). A fisheye always keeps its lens, past 90
     degrees no pinhole holds it (#55), with the aligner's ``fisheye.json`` beside the model. Panorama
     faces stay pinholes. Without ``sources`` a camera whose lens is removed gets the pictures it got
-    before #53: its reduced copies remapped bilinearly straight to the training size, JPEG quality 98."""
+    before #53: its reduced copies remapped bilinearly straight to the training size, JPEG quality 98.
+    A rig frame (#56, a panorama whose original is the two lens pictures of a 360 camera) becomes two Mei cameras
+    with each lens's own picture, ``metre`` model units per metre apart as the rig's lenses are."""
     model = io.read_model(model_dir)
     copies = sources is None  # The pictures as before #53 (see above).
     sources = sources or {}
-    cameras, faces, plans = [], {}, {}
+    cameras, faces, plans, rigs = [], {}, {}, {}
     names_of: dict[int, list[str]] = {}
     for name, cid in zip(model.names, model.camera_ids):
         names_of.setdefault(cid, []).append(name)
-    for cid, mid, w, h, params in io.read_cameras(model.cameras_bin):
+    records = io.read_cameras(model.cameras_bin)
+    spare = max((c for c, *_ in records), default=0)
+    for cid, mid, w, h, params in records:
+        if mid == cube.CUBE and (rig := _rig(originals, names_of.get(cid, []))):
+            from engine.survey.insta360 import lens_params
+            side = cube.width_of(originals[names_of[cid][0]]) // 2
+            size = min(side, max_size) if max_size > 0 else side
+            rigs[cid] = (rig, (spare + 1, spare + 2), size)
+            for k in range(2):
+                cameras.append((spare + 1 + k, MEI, size, size, lens_params(rig, k, size)))
+            spare += 2
+            continue
         if mid == cube.CUBE:
             width = cube.width_of(originals[model.names[model.camera_ids.index(cid)]])
             faces[cid] = size = cube.face_size(width, max_size if max_size > 0 else width)
@@ -288,6 +340,16 @@ def undistort_model(model_dir: Path, images: Path, out: Path, max_size: int,
                 done += 1
                 progress(done, total)
         del table
+
+    def lenses(name: str, cid: int) -> None:
+        if stopped():
+            raise RuntimeError("stopped")
+        rig, _, size = rigs[cid]
+        _lens_job(originals[name], rig, size, tuple(out / "images" / cube.lens_name(name, k) for k in range(2)))
+    with ThreadPoolExecutor(THREADS) as pool:
+        for _ in pool.map(lambda row: lenses(*row), [(n, c) for n, c in zip(model.names, model.camera_ids) if c in rigs]):
+            done += 1
+            progress(done, total)
     ordinary = done
     jobs = [Cut(originals[name], faces[cid], faces[cid] / 2,
                 tuple(out / "images" / cube.face_name(name, k) for k in range(len(cube.FACES))))
@@ -298,6 +360,8 @@ def undistort_model(model_dir: Path, images: Path, out: Path, max_size: int,
     model.cameras_bin = io.write_cameras(cameras)
     if faces:
         model = _into_faces(model, set(faces))
+    if rigs:
+        model = _into_lenses(model, {c: (r[0], r[1]) for c, r in rigs.items()}, metre)
     io.write_model(model, out / "sparse")
     if (Path(model_dir) / "fisheye.json").is_file():
         # Angles from the axis: the same at any picture size.

@@ -41,7 +41,8 @@ class Lens:
     r2_max: float
     half_extent: tuple[float, float]
     model: str = "opencv"      # "fisheye": Kannala-Brandt, k1..k4 in ``k``, trusted up to ``theta_max`` (#55)
-    theta_max: float = 0.0
+    theta_max: float = 0.0     # "mei": the unified model of a two-lens 360 camera, k1..k5 in ``k`` (#56)
+    xi: float = 0.0
 
     def distort(self, xy: np.ndarray) -> np.ndarray:
         """Distorted normalised coordinates of undistorted ``xy`` (n, 2)."""
@@ -96,6 +97,8 @@ def lens_of(model: str, params, width: int, height: int, theta_max: float | None
     angle its photos show (the aligner's fisheye.json), else that of the picture's furthest corner."""
     if model in FISHEYE_MODELS:
         return fisheye_lens(params, width, height, theta_max)
+    if model in MEI_MODELS:
+        return mei_lens(params, width, height, theta_max)
     k8 = coefficients(model, params)
     if k8 is None or not any(k8):
         return None
@@ -205,11 +208,112 @@ def image_circle(camera, width: int, height: int) -> np.ndarray | None:
     """(height, width) bool of a fisheye camera's picture: the pixels inside its theta_max, the only ones
     it sees (#55); None for any other camera, or when the circle holds the whole picture."""
     lens = getattr(camera, "lens", None)
-    if lens is None or lens.model != "fisheye":
+    if lens is None or lens.model not in ("fisheye", "mei"):
         return None
     proj = np.asarray(camera.proj_matrix, np.float64)
     fx, fy = proj[0, 0] * width / 2, proj[1, 1] * height / 2
     cx, cy = (proj[0, 2] + 1) * width / 2, (proj[1, 2] + 1) * height / 2
+    if lens.model == "mei":
+        mask = _mei_circle(lens, float(fx), float(fy), float(cx), float(cy), int(width), int(height))
+        return None if mask.all() else mask
     mask = _circle(tuple(float(v) for v in lens.k[:4]), float(lens.theta_max), float(fx), float(fy),
                    float(cx), float(cy), int(width), int(height))
     return None if mask.all() else mask
+
+
+# Mei's unified model (#56), as the two lenses of a 360 camera are calibrated (engine.survey.insta360.Lens):
+# a direction p is first projected from a second centre xi behind the sphere's, x = p.xy / (p.z + xi |p|), then
+# distorted as OpenCV does, radially by 1 + k1 r^2 + ... + k5 r^10 and tangentially by p1 p2. Directions far
+# behind the lens's plane project too; the unified projection folds where 1 + xi cos(theta) = 0.
+MEI_MODELS = ("MEI",)
+MEI_PARAMS = 12  # fx fy cx cy xi k1 k2 k3 k4 k5 p1 p2
+
+
+def mei_distort(x: np.ndarray, k, p) -> np.ndarray:
+    """Distorted coordinates of points ``x`` (..., 2) of the unified plane."""
+    k1, k2, k3, k4, k5 = (float(v) for v in tuple(k)[:5])
+    p1, p2 = (float(v) for v in p)
+    u, v = x[..., 0], x[..., 1]
+    r2 = u * u + v * v
+    grow = 1 + r2 * (k1 + r2 * (k2 + r2 * (k3 + r2 * (k4 + r2 * k5))))
+    return np.stack([u * grow + 2 * p1 * u * v + p2 * (r2 + 2 * u * u),
+                     v * grow + p1 * (r2 + 2 * v * v) + 2 * p2 * u * v], -1)
+
+
+def mei_direction(d: np.ndarray, xi: float, k, p) -> np.ndarray:
+    """Distorted normalised coordinates (..., 2) of view-space directions or points ``d`` (..., 3)."""
+    d = np.asarray(d, np.float64)
+    w = d[..., 2] + xi * np.linalg.norm(d, axis=-1)
+    return mei_distort(d[..., :2] / w[..., None], k, p)
+
+
+def mei_ray(m: np.ndarray, xi: float, k, p) -> tuple[np.ndarray, np.ndarray]:
+    """(unit view-space rays (..., 3) of distorted normalised coordinates ``m`` (..., 2), whether each is one):
+    the distortion undone by Newton's method, then the unified projection's closed-form inverse."""
+    m = np.asarray(m, np.float64)
+    x = m.copy()
+    k1, k2, k3, k4, k5 = (float(v) for v in tuple(k)[:5])
+    p1, p2 = (float(v) for v in p)
+    for _ in range(20):
+        u, v = x[..., 0], x[..., 1]
+        r2 = u * u + v * v
+        grow = 1 + r2 * (k1 + r2 * (k2 + r2 * (k3 + r2 * (k4 + r2 * k5))))
+        slope = k1 + r2 * (2 * k2 + r2 * (3 * k3 + r2 * (4 * k4 + r2 * 5 * k5)))  # d grow / d r2
+        a = grow + 2 * u * u * slope + 2 * p1 * v + 6 * p2 * u
+        b = 2 * u * v * slope + 2 * p1 * u + 2 * p2 * v
+        c = 2 * u * v * slope + 2 * p1 * u + 2 * p2 * v
+        e = grow + 2 * v * v * slope + 6 * p1 * v + 2 * p2 * u
+        f = mei_distort(x, k, p) - m
+        det = a * e - b * c
+        det = np.where(np.abs(det) > 1e-12, det, 1e-12)
+        x = x - np.stack([(e * f[..., 0] - b * f[..., 1]) / det, (a * f[..., 1] - c * f[..., 0]) / det], -1)
+    r2 = (x * x).sum(-1)
+    under = 1 + (1 - xi * xi) * r2
+    s = (xi + np.sqrt(np.maximum(under, 0.0))) / (1 + r2)
+    ray = np.concatenate([s[..., None] * x, (s - xi)[..., None]], -1)
+    ok = (under >= 0) & (np.abs(mei_distort(x, k, p) - m).max(-1) < 1e-9) & (1 + xi * ray[..., 2] > 0)
+    return ray / np.linalg.norm(ray, axis=-1, keepdims=True), ok
+
+
+def mei_fold(xi: float, k, p) -> float:
+    """The angle from the axis past which the lens is not trusted: where the unified projection or the radial
+    distortion stops widening outward, at most :data:`LARGEST_ANGLE`."""
+    angles = np.linspace(0.0, LARGEST_ANGLE, 8193)[1:]
+    if xi > 1:
+        angles = angles[1 + xi * np.cos(angles) > 0]
+    radius = np.linalg.norm(mei_direction(np.stack([np.sin(angles), np.zeros_like(angles), np.cos(angles)], -1),
+                                          xi, k, (0.0, 0.0)), axis=-1)
+    bad = np.flatnonzero(np.diff(radius) <= 0)
+    return float(angles[bad[0]] if len(bad) else angles[-1])
+
+
+def mei_lens(params, width: int, height: int, theta_max: float | None = None) -> Lens:
+    """The lens of a MEI camera (fx fy cx cy xi k1..k5 p1 p2), trusted up to ``theta_max`` and its fold; by
+    default up to the circle that fits in the picture (a lens's picture is the square around its circle)."""
+    fx, fy, cx, cy, xi, *rest = (float(v) for v in params)
+    k, p = tuple(rest[:5]), tuple(rest[5:7])
+    fold = mei_fold(xi, k, p)
+    if theta_max is None or not np.isfinite(theta_max):
+        edge = min(cx, cy, width - cx, height - cy)
+        ring = np.linspace(0, 2 * np.pi, 64, endpoint=False)
+        m = np.stack([edge * np.cos(ring) / fx, edge * np.sin(ring) / fy], -1)
+        ray, ok = mei_ray(m, xi, k, p)
+        theta_max = float(np.arccos(np.clip(ray[ok, 2], -1, 1)).min()) if ok.any() else fold
+    return Lens(k=(*k, 0.0), p=p, r2_max=0.0, half_extent=(0.0, 0.0), model="mei",
+                theta_max=float(min(theta_max, fold)), xi=xi)
+
+
+@functools.lru_cache(maxsize=16)
+def _mei_circle(lens: Lens, fx: float, fy: float, cx: float, cy: float, width: int, height: int) -> np.ndarray:
+    mask = mei_mask(lens, fx, fy, cx, cy, width, height)
+    mask.setflags(write=False)
+    return mask
+
+
+def mei_mask(lens: Lens, fx: float, fy: float, cx: float, cy: float, width: int, height: int) -> np.ndarray:
+    """(height, width) bool: the pixels of a Mei camera whose ray is within its ``theta_max``."""
+    u = (np.arange(width) + 0.5 - cx) / fx
+    v = (np.arange(height) + 0.5 - cy) / fy
+    m = np.stack(np.broadcast_arrays(u[None, :], v[:, None]), -1)
+    ray, ok = mei_ray(m, lens.xi, lens.k, lens.p)
+    return ok & (ray[..., 2] >= np.cos(lens.theta_max))

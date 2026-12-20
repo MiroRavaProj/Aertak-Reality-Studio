@@ -253,6 +253,36 @@ def test_two_lenses_become_one_panorama(tmp_path, world, together, swap):
         assert seam.mean() < 8
 
 
+@pytest.mark.parametrize("swap", [False, True])
+def test_two_lenses_become_rig_frames_that_each_lens_sees_through_its_own_model(tmp_path, world, swap):
+    """#56: with ``lenses`` a frame is the two lens pictures as recorded, the rig beside them; each lens's pixel of a
+    direction is where its Mei camera, at the lens's own place, puts it, and the survey stitches the same panorama."""
+    from engine.data.distortion import mei_direction
+    from engine.sfm.cutting import _panorama
+    path = recording(tmp_path, world, swap=swap, distance=2.0)
+    assert video.extract(path, tmp_path / "out", rate=4, lenses=True) == math.ceil(12 / FPS * 4)
+    rig = insta360.rig_of(tmp_path / "out" / insta360.RIG_FILE)
+    assert rig is not None and rig.swapped == swap and rig.apart == pytest.approx(APART)
+    d = sphere(256).reshape(-1, 3)
+    for photo in sorted((tmp_path / "out").glob("*.jpg")):
+        at, frame = np.array([0.04 * int(photo.name[6:12]), 0, 0]), cv2.imread(str(photo))
+        assert frame.shape == (SIDE, 2 * SIDE, 3) and read_photo(photo, need_gps=False).panorama
+        for n in range(2):
+            turn, centre = insta360.lens_place(rig, n, 1 / 2.0)  # The sphere is 2 m away.
+            params = insta360.lens_params(rig, n, SIDE)
+            q = d @ turn.T
+            ahead = q[:, 2] > math.cos(math.radians(80))
+            m = mei_direction(q[ahead], params[4], params[5:10], params[10:12])
+            u, v = (params[0] * m[:, 0] + params[2] - 0.5, params[1] * m[:, 1] + params[3] - 0.5)
+            got = cv2.remap(insta360.lens_picture(frame, rig, n), u.astype(np.float32)[:, None],
+                            v.astype(np.float32)[:, None], cv2.INTER_LINEAR)[:, 0]
+            # The video's own loss; from the middle of the rig, without the lens's offset, twice as much.
+            assert np.abs(got.astype(float) - seen(world, d[ahead], at + centre)).mean() < 9
+            assert np.abs(got.astype(float) - seen(world, d[ahead], at)).mean() > 13
+        error = cv2.absdiff(_panorama(photo), seen(world, sphere(2 * SIDE), at))
+        assert error[5:-5].mean() < 8
+
+
 def test_the_pictures_meet_where_most_things_are(tmp_path, world):
     rig = insta360.fit(recording(tmp_path, world, distance=2.0))
     assert rig.distance == pytest.approx(2.0, rel=0.15)

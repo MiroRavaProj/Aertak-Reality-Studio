@@ -116,6 +116,12 @@ camera goes, not where it looks.
   a dark place or a narrow corridor can be refused.
 - What is within about a metre of the camera can be cut or doubled where the two lenses meet. `.insv` files are not
   steadied, and their GPS and motion sensors are not read.
+- **Each lens's own picture (.insv)** (off by default; `--video-lenses` on the command line) keeps the two lens pictures
+  of each moment as the camera recorded them, with the calibration beside them in `rig.json`, instead of a panorama.
+  The alignment finds its features on a panorama stitched from them in memory; training then sees each lens as a
+  camera of its own, through the lens's own model and from where the lens sits (3 to 7 cm from the other, in metres
+  when the video has GPS), so nothing is cut or doubled where the lenses meet. A calibration whose lenses training
+  cannot draw yet (with thin-prism terms) gives panoramas, and the log says so.
 - **GoPro `.360` files** (MAX, 5.6K and 3K) are read as the camera wrote them: the two tracks of the cube are put
   together into a panorama, after a check that the faces agree where they meet; otherwise Aertak asks for an export
   with GoPro Player. No `.360` file was at hand when this was written, so the layout is checked on a real file only by
