@@ -19,6 +19,7 @@ from dataclasses import dataclass
 import numpy as np
 
 ANCHOR_WEIGHT = 10.0
+OFF = 2.0  # Times a fit's tolerance: a photo further from its GPS is placed wrong (or its GPS is wrong).
 
 
 @dataclass
@@ -145,6 +146,18 @@ VERTICAL = np.array([1.0, 1.0, 1.0 / 3.0])
 def gps_error(placed: np.ndarray, gps: np.ndarray) -> np.ndarray:
     """Distance to the GPS fix with the vertical counted a third (GPS heights drift more)."""
     return np.linalg.norm((placed - gps) * VERTICAL, axis=1)
+
+
+def off(fit: Fit, centres: np.ndarray, gps: np.ndarray) -> np.ndarray:
+    """The photos further than ``OFF`` tolerances from their GPS under ``fit`` (none without GPS)."""
+    err = gps_error(fit.apply(centres), gps)
+    return np.isfinite(err) & (err > OFF * fit.tolerance)
+
+
+def held_sigma(fit: Fit) -> float:
+    """How softly a photo is held to its GPS when the matches leave it loose: twice the fit's residual, as GPS
+    errors go together over time, and no less than 0.6 of its tolerance."""
+    return max(2.0 * fit.gps_rms, 0.6 * fit.tolerance)
 
 
 def consensus(centres: np.ndarray, gps: np.ndarray, tol: float, tries: int = 400,

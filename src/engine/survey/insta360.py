@@ -126,7 +126,14 @@ def _fields(data: bytes) -> Iterator[tuple[int, int | bytes]]:
 
 def _described(path: Path) -> bytes:
     """The message about the camera at the end of a file; empty when there is none."""
-    with path.open("rb") as file:
+    return record(path, 1)
+
+
+def record(path: Path, wanted: int) -> bytes:
+    """The part of kind ``wanted`` of the data at the end of a file (1: about the camera, 7: GPS); empty when there
+    is none. Newer files end with a table of their parts (an Antigravity A1 has nothing else); older ones with a
+    chain of parts, each followed by its kind and length."""
+    with Path(path).open("rb") as file:
         file.seek(0, 2)
         size = file.tell()
         if size < 78:
@@ -136,16 +143,28 @@ def _described(path: Path) -> bytes:
         _, kind, length, whole = struct.unpack("<BBI32xI", end[:42])
         if end[-32:] != _MAGIC or not 78 + length <= whole <= size or length > MOST_SAID:
             return b""
-        file.seek(size - 78 - length)
-        last = file.read(length)
-        if kind:
-            return last if kind == 1 else b""
-        for k in range(0, length - 9, 10):  # Newer files end with a table of their parts.
-            kind, _, length, start = struct.unpack("<BBII", last[k:k + 10])
-            if kind == 1 and start + length <= whole and length <= MOST_SAID:
-                file.seek(size - whole + start)
-                return file.read(length)
-    return b""
+        if not kind:
+            file.seek(size - 78 - length)
+            table = file.read(length)
+            for k in range(0, length - 9, 10):
+                kind, _, part, start = struct.unpack("<BBII", table[k:k + 10])
+                if kind == wanted and part and start + part <= whole and part <= MOST_SAID:
+                    file.seek(size - whole + start)
+                    return file.read(part)
+            return b""
+        back = 78
+        while kind != wanted:
+            back += length + 6
+            if back > whole:
+                return b""
+            file.seek(size - back)
+            _, kind, length = struct.unpack("<BBI", file.read(6))
+            if length > whole - back:
+                return b""
+        if length > MOST_SAID:
+            return b""
+        file.seek(size - back - length)
+        return file.read(length)
 
 
 def _turn(yaw: float, pitch: float, roll: float, first: bool) -> np.ndarray:

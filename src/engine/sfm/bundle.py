@@ -14,7 +14,14 @@ updates poses and intrinsics in float64; the points stay on the GPU.
 ``focal_prior`` adds soft priors on focal lengths, (camera, f0, sigma): the residual
 r = (ln f - ln f0) / sigma of fx and of fy, 0.5 r^2 in the cost like any measurement. Their few
 Gauss-Newton terms go into the reduced system on the GPU (``addPrior``); cost, gradient and the
-predicted change are added on the host."""
+predicted change are added on the host.
+
+``centre_prior`` adds soft priors on camera centres, (images, centres, sigma): each image's centre c is held near
+its own c0, with a Huber loss (k = ``HUBER``) on |c - c0| / sigma. The residual is taken turned into the camera,
+e = R (c - c0) / sigma = -(t + a) / sigma with a = R c0, which keeps its length; under the step (w, dt) it moves by
+(a x w - dt) / sigma, as a rotation about the world's origin swings the centre round it. The gradient is exact;
+of the curvature only the diagonal goes into the system, as the rows hold it: a step still goes downhill, and the
+rotation's share holds a piece the points leave free from turning round the origin."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -42,6 +49,7 @@ PART_GROUP = 64
 PART = 4 * PART_GROUP
 SLOT_GROUP = 256
 SUM, MAX_ABS = 0, 1
+HUBER = 1.345  # Of a centre prior, in sigmas.
 COST, G_Y_MAX, G_X_MAX, CHANGE = range(4)
 
 
@@ -93,7 +101,7 @@ class BundleAdjustment:
     """One bundle adjustment of ``state``, whose observations are sorted by point."""
 
     def __init__(self, state: SceneState, free_params, constant_pose, fixed_translation=(),
-                 constant_camera=None, options: Options | None = None, focal_prior=()) -> None:
+                 constant_camera=None, options: Options | None = None, focal_prior=(), centre_prior=None) -> None:
         self.state = state
         self.options = options or Options()
         device = self.device = state.device
@@ -158,29 +166,54 @@ class BundleAdjustment:
                                    ("scalars", "float", 8), ("candidate", "float", 6 * p)):
             state.scratch_buffer(name, dtype).ensure(count)
         self.pivot = -state.origin.astype(np.float32)
-        self._priors(focal_prior)
+        self._priors(focal_prior, centre_prior)
 
-    def _priors(self, focal_prior) -> None:
-        """The rows of the focal lengths with a prior: (row, camera, parameter, ln f0, sigma)."""
+    def _priors(self, focal_prior, centre_prior) -> None:
+        """The rows of the focal lengths with a prior: (row, camera, parameter, ln f0, sigma); and of the centres:
+        the images, their centres and sigma, on the rows of their poses that the gauge leaves free."""
         focal = {k for k, i in enumerate(self.free) if i < self.state.info.num_focal}
         rows = [(int(self.camera_index[c, k]), int(c), int(self.free[k]), float(np.log(f0)), float(sigma))
                 for c, f0, sigma in focal_prior for k in sorted(focal) if self.camera_index[int(c), k] >= 0]
         self.prior = np.array(rows, np.float64).reshape(-1, 5)
-        if len(self.prior):
-            self._upload_array("prior_rows", "int", self.prior[:, 0].astype(np.int32))
+        images, centres, sigma = centre_prior if centre_prior is not None else ((), np.zeros((0, 3)), 1.0)
+        images = np.asarray(images, np.int64)
+        self.centre = (images, np.asarray(centres, np.float64).reshape(-1, 3), float(sigma))
+        rows = self.pose_index[images].ravel()
+        self.centre_free = rows >= 0  # The rows (w, t) of each image that the gauge leaves free.
+        rows = np.concatenate([self.prior[:, 0], rows[self.centre_free]]).astype(np.int32)
+        self.prior_rows = rows
+        if len(rows):
+            self._upload_array("prior_rows", "int", rows)
 
-    def _prior(self, params: np.ndarray):
-        """(cost, r, J) of the focal priors at ``params``."""
+    def _prior(self, values):
+        """(cost, r, J) of the priors at ``values`` (rotations, translations, intrinsics), r and J per row of
+        ``prior_rows``: J r is the gradient and J J the curvature. A centre's rows give them as the gradient over
+        the root of the curvature and that root, its Huber loss as the reweighted squares."""
+        rotations, translations, params = values
         _, c, i, log_f0, sigma = self.prior.T
         f = params[c.astype(int), i.astype(int)]
         r = (np.log(f) - log_f0) / sigma
-        return 0.5 * float(r @ r), r, 1.0 / (sigma * f)
+        cost, residual, jacobian = 0.5 * float(r @ r), [r], [1.0 / (sigma * f)]
+        images, centres, sigma = self.centre
+        if len(images):
+            a = np.einsum("nij,nj->ni", rotations[images], centres)
+            e = -(translations[images] + a) / sigma
+            length = np.linalg.norm(e, axis=1)
+            far = length > HUBER
+            cost += 0.5 * float(np.sum(length[~far] ** 2)) + float(np.sum(HUBER * length[far] - 0.5 * HUBER ** 2))
+            weight = np.where(far, HUBER / np.maximum(length, 1e-30), 1.0)[:, None] / sigma
+            rows = np.hstack([-weight * np.cross(a, e), -weight * e])
+            bend = np.hstack([weight / sigma * (np.sum(a * a, 1)[:, None] - a * a), np.repeat(weight / sigma, 3, 1)])
+            root = np.sqrt(np.maximum(bend.ravel()[self.centre_free], 1e-30))
+            residual.append(rows.ravel()[self.centre_free] / root)
+            jacobian.append(root)
+        return cost, np.concatenate(residual), np.concatenate(jacobian)
 
     def _add_prior(self, mode: int) -> None:
         b = self.b
-        self._dispatch(self.k.addPrior, "sfm_prior", self._threads(len(self.prior)), prior_rows=b["prior_rows"].storage,
+        self._dispatch(self.k.addPrior, "sfm_prior", self._threads(len(self.prior_rows)), prior_rows=b["prior_rows"].storage,
                        prior_h=b["prior_h"].storage, prior_g=b["prior_g"].storage, damp_y=b["damp"].storage,
-                       rhs=b["rhs"].storage, mode=mode, count=len(self.prior))
+                       rhs=b["rhs"].storage, mode=mode, count=len(self.prior_rows))
 
     def _upload_array(self, name: str, dtype: str, data: np.ndarray) -> None:
         self.state.scratch_buffer(name, dtype).write(np.ascontiguousarray(data))
@@ -324,11 +357,11 @@ class BundleAdjustment:
         scalars = self.b["scalars"].read(np.float32, 8).astype(np.float64)
         return scalars[COST], max(scalars[G_Y_MAX] if self.size else 0.0, scalars[G_X_MAX])
 
-    def _evaluate_all(self, lin: _Linearization, points, params: np.ndarray) -> tuple[float, float]:
-        """_evaluate with the focal priors at ``params``."""
+    def _evaluate_all(self, lin: _Linearization, points, values) -> tuple[float, float]:
+        """_evaluate with the priors at ``values``."""
         cost, gradient = self._evaluate(lin, points)
-        if len(self.prior):
-            prior, r, jacobian = self._prior(params)
+        if len(self.prior_rows):
+            prior, r, jacobian = self._prior(values)
             cost, gradient = cost + prior, max(gradient, float(np.abs(jacobian * r).max()))
         return cost, gradient
 
@@ -352,15 +385,15 @@ class BundleAdjustment:
                        partial=b["partial"].storage, g_y=lin.g_y.storage, diag_y=lin.diag_y.storage,
                        rhs=b["rhs"].storage, free_count=self.free_count, mode=mode, size=self.size)
 
-    def _solve(self, lin: _Linearization, radius: float, params: np.ndarray | None = None):
-        """(delta_y, model change), or None when the step is not finite; ``params``: the
+    def _solve(self, lin: _Linearization, radius: float, values=None):
+        """(delta_y, model change), or None when the step is not finite; ``values``: the poses and
         intrinsics the system was linearized at, the state's if not given."""
         s, b, n = self.state, self.b, self.size
-        params = s.params if params is None else params
+        values = (s.rotations, s.translations, s.params) if values is None else values
         b["flags"].write(np.zeros(4, np.uint32))
-        priors = len(self.prior) > 0
+        priors = len(self.prior_rows) > 0
         if priors:
-            _, r, jacobian = self._prior(params)
+            _, r, jacobian = self._prior(values)
             self._upload_array("prior_h", "float", (jacobian * jacobian).astype(np.float32))
             self._upload_array("prior_g", "float", (jacobian * r).astype(np.float32))
         rows = dict(pose_rows=b["pose_rows"].storage, camera_rows=b["camera_rows"].storage,
@@ -404,7 +437,7 @@ class BundleAdjustment:
         if flags[0] or not np.isfinite(delta_y).all() or not np.isfinite(change):
             return None
         if priors:  # The priors' part of the linear model's decrease.
-            step = jacobian * delta_y[self.prior[:, 0].astype(int)]
+            step = jacobian * delta_y[self.prior_rows]
             change -= float(r @ step + 0.5 * step @ step)
         return delta_y, change
 
@@ -511,7 +544,7 @@ class BundleAdjustment:
         values = (s.rotations.copy(), s.translations.copy(), s.params.copy())
         points, candidate = s._points, b["candidate"]
         lin, spare = self.sets
-        cost, gradient = self._evaluate_all(lin, points, values[2])
+        cost, gradient = self._evaluate_all(lin, points, values)
         initial = cost
         radius, decrease = 1e4, 2.0
         invalid = iteration = 0
@@ -519,7 +552,7 @@ class BundleAdjustment:
             return dict(iterations=0, initial_cost=initial, final_cost=cost, cg_iterations=0)
         while iteration < o.max_iterations:
             iteration += 1
-            step = self._solve(lin, radius, values[2])
+            step = self._solve(lin, radius, values)
             if step is None:
                 invalid += 1
                 radius /= decrease
@@ -535,7 +568,7 @@ class BundleAdjustment:
                 self._dispatch(self.k.applyPoints, "sfm_apply_points", self._threads(self.num_points),
                                points=points.storage, delta_x=b["dx"].storage, candidate=candidate.storage,
                                count=self.num_points)
-            new_cost, new_gradient = self._evaluate_all(spare, candidate, trial[2])
+            new_cost, new_gradient = self._evaluate_all(spare, candidate, trial)
             if not np.isfinite(new_cost):
                 self._upload(values)
                 radius /= decrease
@@ -568,10 +601,11 @@ class BundleAdjustment:
 
 def bundle_adjust(state: SceneState, free_params, constant_pose, fixed_translation=(), constant_camera=None,
                   max_iterations=100, function_tolerance=1e-6, gradient_tolerance=1e-4, focal_prior=(),
-                  **solver) -> dict:
+                  centre_prior=None, **solver) -> dict:
     """keystone_sfm.gpu.bundle.bundle_adjust on ``state``, in place. Returns a short summary.
-    ``focal_prior``: (camera, f0, sigma), soft priors on focal lengths."""
+    ``focal_prior``: (camera, f0, sigma), soft priors on focal lengths; ``centre_prior``: (images, centres, sigma),
+    on camera centres."""
     options = Options(max_iterations=max_iterations, function_tolerance=function_tolerance,
                       gradient_tolerance=gradient_tolerance, **solver)
     return BundleAdjustment(state, free_params, constant_pose, fixed_translation, constant_camera, options,
-                            focal_prior).run()
+                            focal_prior, centre_prior).run()
