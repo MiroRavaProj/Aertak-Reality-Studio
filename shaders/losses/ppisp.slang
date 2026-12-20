@@ -35,7 +35,8 @@ struct IspParams : IDifferentiable
 // The per-photo bilateral grid (#76): cells over x, y and the render's brightness, each holding an exposure
 // and the 8 chroma latents, applied in linear light after the global exposure and colour. A zero cell is
 // the identity. Python: engine/backend/memory/buffers.py and engine/common/isp.py.
-static const uint3 GRID = uint3(16, 16, 8);
+static const uint GRID_LEVELS = 8;                     // brightness levels
+static const uint3 GRID = uint3(16, 16, GRID_LEVELS);
 static const uint GRID_CELLS = GRID.x * GRID.y * GRID.z;
 static const uint GRID_CHANNELS = 9;
 static const uint GRID_VALUES = GRID_CELLS * GRID_CHANNELS;
@@ -58,13 +59,21 @@ struct GridSlice
     float weight[8];
 };
 
-GridSlice gridSlice(uint2 pixel, uint2 frame_dim, float3 rendered)
+// A pixel's position in the grid: the lower corner cell and the fractions towards the next.
+void gridPosition(uint2 pixel, uint2 frame_dim, float3 rendered, out uint3 base, out float3 f)
 {
     float guide = saturate(dot(rendered, float3(0.299, 0.587, 0.114)));
     float2 uv = float2(pixel) / float2(max(frame_dim, uint2(2u)) - 1u);
     float3 g = float3(saturate(uv), guide) * float3(GRID - 1u);
-    uint3 base = min(uint3(g), GRID - 2u);
-    float3 f = g - float3(base);
+    base = min(uint3(g), GRID - 2u);
+    f = g - float3(base);
+}
+
+GridSlice gridSlice(uint2 pixel, uint2 frame_dim, float3 rendered)
+{
+    uint3 base;
+    float3 f;
+    gridPosition(pixel, frame_dim, rendered, base, f);
     GridSlice s;
     [unroll]
     for (uint i = 0u; i < 8u; ++i)
@@ -337,35 +346,37 @@ void accumulateGradient(RWStructuredBuffer<fixed_t> gradients, uint index, float
 #endif
 }
 
-// Each lane's share of the 8 cells around it: the lanes of a wave that share a cell sum first, so a wave adds
-// once per cell it touches (a cell is over 100 pixels wide, so few) instead of once per pixel.
-void accumulateGrid(RWStructuredBuffer<fixed_t> grid_gradients, GridSlice slice, LocalParams d, uint shard)
+// One pixel's backward: the render's gradient in place, and the parameters' (and the grid's) gradients.
+void backwardPixel(uint2 pixel, float4 seed, RWTexture2D<float4> output_image, RWTexture2D<float4> image_gradient,
+                   StructuredBuffer<float> params, uint view_slot, uint num_views, uint gauge, uint colour_model,
+                   LocalParams grid_local, bool grid, out IspParams dp, out LocalParams dlocal)
 {
-    float v[GRID_SUMS];
-    v[0] = d.exposure;
-    v[1] = d.chroma_a.x; v[2] = d.chroma_a.y; v[3] = d.chroma_a.z; v[4] = d.chroma_a.w;
-    v[5] = d.chroma_b.x; v[6] = d.chroma_b.y; v[7] = d.chroma_b.z; v[8] = d.chroma_b.w;
-    v[9] = 1.0;
-    uint base = shard * GRID_CELLS * GRID_SUMS;
-    for (uint i = 0u; i < 8u; ++i)
+    var rgb = diffPair(output_image[pixel].rgb);
+    var p = diffPair(centredParams(params, view_slot, num_views, gauge));
+    var local = diffPair(grid_local);
+    bwd_diff(applyCorrection)(rgb, p, colour_model, local, grid, seed.rgb);
+    image_gradient[pixel] = float4(rgb.d, seed.a);
+    dp = p.d;
+    dlocal = local.d;
+}
+
+// The wave's sums of the parameters' gradients, one shard per group.
+void addParamSums(RWStructuredBuffer<fixed_t> gradients, IspParams d, uint shard)
+{
+    float sums[PPISP_PARAMS];
+    sums[0] = WaveActiveSum(d.exposure);
+    float4 a = WaveActiveSum(d.chroma_a);
+    float4 b = WaveActiveSum(d.chroma_b);
+    float3 r = WaveActiveSum(d.response);
+    sums[1] = a.x; sums[2] = a.y; sums[3] = a.z; sums[4] = a.w;
+    sums[5] = b.x; sums[6] = b.y; sums[7] = b.z; sums[8] = b.w;
+    sums[9] = r.x; sums[10] = r.y; sums[11] = r.z;
+    if (WaveIsFirstLane())
     {
-        uint cell = slice.cell[i];
-        float w = slice.weight[i];
-        bool pending = true;
-        while (pending)
-        {
-            if (cell == WaveReadLaneFirst(cell))
-            {
-                [unroll]
-                for (uint c = 0u; c < GRID_SUMS; ++c)
-                {
-                    float sum = WaveActiveSum(w * v[c]);
-                    if (WaveIsFirstLane() && sum != 0.0)
-                        accumulateGradient(grid_gradients, base + cell * GRID_SUMS + c, sum);
-                }
-                pending = false;
-            }
-        }
+        uint base = shard * PPISP_PARAMS;
+        [unroll]
+        for (uint c = 0u; c < PPISP_PARAMS; ++c)
+            if (sums[c] != 0.0) accumulateGradient(gradients, base + c, sums[c]);
     }
 }
 
@@ -382,44 +393,148 @@ void ppispBackward(
     uniform uint view_slot,
     uniform uint num_views,
     uniform uint gauge,
-    uniform uint colour_model,
-    StructuredBuffer<float> grid_cells,
-    RWStructuredBuffer<fixed_t> grid_gradients,
-    uniform uint use_grid)
+    uniform uint colour_model)
 {
     uint2 pixel = dtid.xy;
     if (any(pixel >= frame_dim)) return;
     float4 seed = image_gradient[pixel];
     // The loss already zeros and reweights the STBN samples.
     if (all(seed.rgb == 0.0)) return;
+    IspParams dp;
+    LocalParams dlocal;
+    backwardPixel(pixel, seed, output_image, image_gradient, params, view_slot, num_views, gauge, colour_model,
+                  noLocal(), false, dp, dlocal);
+    addParamSums(gradients, dp, (gid.x + gid.y * ((frame_dim.x + 7u) / 8u)) % PPISP_GRADIENT_SHARDS);
+}
 
-    float3 rendered = output_image[pixel].rgb;
-    bool grid = use_grid != 0u;
-    GridSlice slice = gridSlice(pixel, frame_dim, rendered);
-    var rgb = diffPair(rendered);
-    var p = diffPair(centredParams(params, view_slot, num_views, gauge));
-    var local = diffPair(grid ? sliceGrid(grid_cells, view_slot, slice) : noLocal());
-    bwd_diff(applyCorrection)(rgb, p, colour_model, local, grid, seed.rgb);
-    image_gradient[pixel] = float4(rgb.d, seed.a);
+// The grid's sums of one group of 8 x 8 pixels (#76). Each pixel puts its 10 values and its place in
+// group-shared memory; then each thread sums one (value, brightness level) pair over the 64 pixels, in pixel
+// order (the same result every run), and adds each cell's sum once. A cell is wider than 8 pixels from frames
+// of 121 pixels on, so a group touches at most 3 x 3 cell columns and rows.
+static const uint GRID_GROUP = 64u;
+groupshared float grid_shared_values[GRID_SUMS][GRID_GROUP + 1u];   // + 1: the 10 rows fall in different banks
+groupshared float4 grid_shared_place[GRID_GROUP];                     // fx, fy, fz, then dx, dy, z packed
+
+[shader("compute")]
+[numthreads(8, 8, 1)]
+void ppispBackwardGrid(
+    uint3 dtid: SV_DispatchThreadID,
+    uint3 gid: SV_GroupID,
+    uint index: SV_GroupIndex,
+    RWTexture2D<float4> output_image,
+    RWTexture2D<float4> image_gradient,
+    StructuredBuffer<float> params,
+    RWStructuredBuffer<fixed_t> gradients,
+    uniform uint2 frame_dim,
+    uniform uint view_slot,
+    uniform uint num_views,
+    uniform uint gauge,
+    uniform uint colour_model,
+    StructuredBuffer<float> grid_cells,
+    RWStructuredBuffer<fixed_t> grid_gradients)
+{
+    uint2 pixel = dtid.xy;
+    float4 seed = float4(0.0);
+    bool inside = all(pixel < frame_dim);
+    if (inside)
+        seed = image_gradient[pixel];
+    // The loss already zeros and reweights the STBN samples.
+    bool active = inside && any(seed.rgb != 0.0);
+
+    // The cell columns and rows of the group's first and last pixels (the group's first pixel is in the frame).
+    uint3 first, last;
+    float3 unused;
+    gridPosition(gid.xy * 8u, frame_dim, float3(0.0), first, unused);
+    gridPosition(min(gid.xy * 8u + 7u, frame_dim - 1u), frame_dim, float3(0.0), last, unused);
+    uint2 span = last.xy - first.xy;                               // at most 14 (4 bits) for any frame
+
+    IspParams dp;
+    dp.exposure = 0.0;
+    dp.chroma_a = float4(0.0);
+    dp.chroma_b = float4(0.0);
+    dp.response = float3(0.0);
+    LocalParams dlocal = noLocal();
+    float v[GRID_SUMS];
+    [unroll]
+    for (uint c = 0u; c < GRID_SUMS; ++c)
+        v[c] = 0.0;
+    uint3 base = first;                                            // unsupervised pixels: zero values
+    float3 f = float3(0.0);
     uint tiles_x = (frame_dim.x + 7u) / 8u;
-    if (grid)
-        accumulateGrid(grid_gradients, slice, local.d, (gid.x + gid.y * tiles_x) % GRID_GRADIENT_SHARDS);
-
-    float sums[PPISP_PARAMS];
-    sums[0] = WaveActiveSum(p.d.exposure);
-    float4 a = WaveActiveSum(p.d.chroma_a);
-    float4 b = WaveActiveSum(p.d.chroma_b);
-    float3 r = WaveActiveSum(p.d.response);
-    sums[1] = a.x; sums[2] = a.y; sums[3] = a.z; sums[4] = a.w;
-    sums[5] = b.x; sums[6] = b.y; sums[7] = b.z; sums[8] = b.w;
-    sums[9] = r.x; sums[10] = r.y; sums[11] = r.z;
-    if (WaveIsFirstLane())
+    uint shard_base = ((gid.x + gid.y * tiles_x) % GRID_GRADIENT_SHARDS) * GRID_CELLS * GRID_SUMS;
+    if (active)
     {
-        uint shard = (gid.x + gid.y * tiles_x) % PPISP_GRADIENT_SHARDS;
-        uint base = shard * PPISP_PARAMS;
-        [unroll]
-        for (uint c = 0u; c < PPISP_PARAMS; ++c)
-            if (sums[c] != 0.0) accumulateGradient(gradients, base + c, sums[c]);
+        float3 rendered = output_image[pixel].rgb;
+        gridPosition(pixel, frame_dim, rendered, base, f);
+        GridSlice slice = gridSlice(pixel, frame_dim, rendered);
+        backwardPixel(pixel, seed, output_image, image_gradient, params, view_slot, num_views, gauge, colour_model,
+                      sliceGrid(grid_cells, view_slot, slice), true, dp, dlocal);
+        v[0] = dlocal.exposure;
+        v[1] = dlocal.chroma_a.x; v[2] = dlocal.chroma_a.y; v[3] = dlocal.chroma_a.z; v[4] = dlocal.chroma_a.w;
+        v[5] = dlocal.chroma_b.x; v[6] = dlocal.chroma_b.y; v[7] = dlocal.chroma_b.z; v[8] = dlocal.chroma_b.w;
+        v[9] = 1.0;
+    }
+    addParamSums(gradients, dp, (gid.x + gid.y * tiles_x) % PPISP_GRADIENT_SHARDS);
+
+    [unroll]
+    for (uint c = 0u; c < GRID_SUMS; ++c)
+        grid_shared_values[c][index] = v[c];
+    uint2 d = base.xy - first.xy;
+    grid_shared_place[index] = float4(f, asfloat(d.x | (d.y << 4u) | (base.z << 8u)));
+    GroupMemoryBarrierWithGroupSync();
+
+    // The levels the group's supervised pixels touch: the others stay zero, so their sums are skipped.
+    uint z_low = GRID_LEVELS, z_high = 0u;
+    for (uint j = 0u; j < GRID_GROUP; ++j)
+    {
+        if (grid_shared_values[GRID_CHANNELS][j] == 0.0) continue;  // not supervised
+        uint z = asuint(grid_shared_place[j].w) >> 8u;
+        z_low = min(z_low, z);
+        z_high = max(z_high, z + 1u);
+    }
+    // Each thread owns one (value, level) pair of those levels and sums the pixels on that level into the cell
+    // columns and rows the group touches, 2 x 2 at a time: one block for most groups, more where it spans a
+    // cell's edge. The pairs fill the first threads, so a group on few levels leaves its other waves idle.
+    uint2 positions = span + 2u;
+    uint pairs = z_low <= z_high ? GRID_SUMS * (min(z_high, GRID_LEVELS - 1u) - z_low + 1u) : 0u;
+    for (uint q = index; q < pairs; q += GRID_GROUP)
+    {
+        uint c = q % GRID_SUMS, l = z_low + q / GRID_SUMS;
+        for (uint block_y = 0u; block_y < positions.y; block_y += 2u)
+            for (uint block_x = 0u; block_x < positions.x; block_x += 2u)
+            {
+                float sums[4];
+                [unroll]
+                for (uint i = 0u; i < 4u; ++i)
+                    sums[i] = 0.0;
+                for (uint j = 0u; j < GRID_GROUP; ++j)
+                {
+                    float4 place = grid_shared_place[j];
+                    uint packed = asuint(place.w);
+                    uint z = packed >> 8u;
+                    float wz = l == z ? 1.0 - place.z : (l == z + 1u ? place.z : 0.0);
+                    if (wz == 0.0) continue;
+                    float value = wz * grid_shared_values[c][j];
+                    int2 d = int2(packed & 15u, (packed >> 4u) & 15u) - int2(block_x, block_y);
+                    [unroll]
+                    for (int y = 0; y < 2; ++y)
+                    {
+                        float wy = d.y == y ? 1.0 - place.y : (d.y + 1 == y ? place.y : 0.0);
+                        [unroll]
+                        for (int x = 0; x < 2; ++x)
+                            sums[y * 2 + x] += value * wy * (d.x == x ? 1.0 - place.x : (d.x + 1 == x ? place.x : 0.0));
+                    }
+                }
+                [unroll]
+                for (uint i = 0u; i < 4u; ++i)
+                {
+                    uint2 cell_xy = first.xy + uint2(block_x + i % 2u, block_y + i / 2u);
+                    if (sums[i] != 0.0 && all(cell_xy < GRID.xy))
+                        accumulateGradient(grid_gradients,
+                                           shard_base + ((l * GRID.y + cell_xy.y) * GRID.x + cell_xy.x) * GRID_SUMS + c,
+                                           sums[i]);
+                }
+            }
     }
 }
 
