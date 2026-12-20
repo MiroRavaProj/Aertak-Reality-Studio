@@ -2,6 +2,16 @@
 
 Each release's section here is the top of its release page on GitHub.
 
+## 0.5.34
+
+This version is for Windows. The Mac app stays at 0.5.2 for now.
+
+**Fixed**, for training that gives the same model every time from the same seed (#107):
+- **New graphics memory is cleared.** Training and the viewer now clear every buffer they make, also the ones made when the tile pairs grow during training. Before, a buffer read before anything wrote to it held what an earlier program had left there: the 3D filter of the splats was one, for the first 100 steps. Training on memory filled with garbage now gives the same model as on clean memory.
+- **The last free slots go in a fixed order.** With the quality presets, when the splats to split are more than the free slots, the last ones go to the splats in index order, not to whichever the graphics card reached first.
+
+The same seed can still give a slightly different model now and then: about one run in six on Papi. What I found about it is in #107, which stays open. Clearing costs no graphics memory and is done only when the memory is made, not at every step.
+
 ## 0.5.33
 
 This version is for Windows. The Mac app stays at 0.5.2 for now.
