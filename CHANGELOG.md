@@ -2,6 +2,13 @@
 
 Each release's section here is the top of its release page on GitHub.
 
+## 0.5.18
+
+This version is for Windows. The Mac app stays at 0.5.2 for now.
+
+**Fixed**
+- The surface model (DSM) no longer has cells far under the ground. Floaters below the surface, or a rendered height taken far behind it, gave some cells heights hundreds of metres too low: on Charlie up to 2.7 km under the ground with *Heights from: The rendered model*, and a few hundred cells with the splat centres too. A cell whose height lies far outside the heights the alignment saw is now left empty, for both height sources, and the job's log says how many there were (#51).
+
 ## 0.5.17
 
 This version is for Windows. The Mac app stays at 0.5.2 for now.
