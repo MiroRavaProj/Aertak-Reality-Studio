@@ -46,6 +46,7 @@ class StructureDensifier(Densifier):
         "split": (_SPLIT, "splitAnisotropic"),
         "split_sh": (_SPLIT, "splitAnisotropicSH"),
     }
+    LENS_KERNELS = frozenset({"score"})
 
     def __init__(self, commands: CommandRecorder, kernels: KernelLibrary, *,
                  primitive: PrimitiveStorage, adam: AdamResources,
@@ -75,13 +76,13 @@ class StructureDensifier(Densifier):
 
     def accumulate_scores(self, structure_tensor: spy.Texture, camera: spy.Buffer,
                           pass_idx: int, opacity_threshold: float = 0.05,
-                          per_view_grad_thresh: float = 0.0) -> None:
-        """Fold this view's eta sample into the accumulators.
+                          per_view_grad_thresh: float = 0.0, lens: int = 0) -> None:
+        """Fold this view's eta sample into the accumulators. ``lens``: the camera keeps its lens (#54).
 
         Must run after the backward and before the statistics accumulation clears the screen
         gradient. The opacity/gradient gates matter: ungated, densification explodes.
         """
-        self._dispatch(self._k.score, "score_structure_aware",
+        self._dispatch(self._kernels(lens).score, "score_structure_aware",
             thread_count=[self._capacity, 1, 1],
             gaussians=self._primitive.values.storage,
             num_gaussians_counter=self._primitive.active_count.storage,

@@ -34,6 +34,7 @@ void binCount(
     RWStructuredBuffer<uint> depth_keys,               // [max_splats], sorted with depth_ids
     RWStructuredBuffer<uint> depth_ids,                // [max_splats]
     RWStructuredBuffer<uint> depth_count,              // [1] splats the depth sort orders
+    RWStructuredBuffer<uint> visible_stats,            // [2] splats this view sees (reset here), most any view saw
     StructuredBuffer<uint> cluster_visible,            // [ceil(max_splats/128)]
     StructuredBuffer<float> filter_3D,                 // [max_splats], mip 3D size (0=off)
     uniform uint mip_enabled,
@@ -55,7 +56,11 @@ void binCount(
     tile_count_per_gaussian[gid] = 0;
 
     uint live = min(num_gaussians_counter[0], max_splats);
-    if (gid == 0u) depth_count[0] = live;
+    if (gid == 0u)
+    {
+        depth_count[0] = live;
+        visible_stats[0] = 0u;  // gatherTileCountsByDepth counts this view's after this pass
+    }
     if (gid >= live) return;
     depth_keys[gid] = UNBINNED_DEPTH_KEY;
     depth_ids[gid] = gid;
@@ -98,6 +103,8 @@ void binCount(
     blend_data[gid] = bd;
 
     if (depth_vs < z_near) return;
+    // Past the trust radius a lens's polynomial folds points back into the picture (#54).
+    if (!lensTrusts<CameraLens>(mul(camera[0].view_matrix, float4(g.mean, 1.0)).xyz, lensOf(camera[0]))) return;
     if (clip_enabled != 0u) {
         float3 d = g.mean - clip_center;
         float3 local = float3(dot(d, clip_ax), dot(d, clip_ay), dot(d, clip_az));

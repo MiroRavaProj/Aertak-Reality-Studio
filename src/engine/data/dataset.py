@@ -3,8 +3,12 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 import numpy as np
+
+if TYPE_CHECKING:
+    from engine.data.distortion import Lens
 
 
 @dataclass
@@ -12,6 +16,7 @@ class Camera:
     view_matrix: np.ndarray   # (4, 4) float32, row-major, world -> view
     proj_matrix: np.ndarray   # (4, 4) float32, row-major, view -> clip
     image_size: tuple[int, int]  # (width, height) in pixels
+    lens: Lens | None = None     # the distortion it keeps (#54); None: a pinhole
 
     def __post_init__(self) -> None:
         assert self.view_matrix.shape == (4, 4), self.view_matrix.shape

@@ -115,6 +115,8 @@ def create_pipeline(*, device: spy.Device, gpu_lock: Any, scene: SceneContext,
         dead_splats=config.dead_splats,
         mean_noise=config.mean_noise,
         fused_step=config.fused_step,
+        # Views of several sizes (#53): thresholds over many views use the mean view.
+        view_pixels=scene.mean_pixels(),
         # The peak's half-life is one epoch: the training photos at batch size 1 (a tile's own, on large scenes).
         peak_half_life=len(scene.train_indices),
         **capacity_override,

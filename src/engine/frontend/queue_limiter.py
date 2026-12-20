@@ -25,6 +25,11 @@ class QueueLimiter:
         self._ring: deque[int] = deque()
 
     @property
+    def max_depth(self) -> int:
+        """Submits allowed in flight: once a submit is made, the one this many before it has finished."""
+        return self._max_depth
+
+    @property
     def depth(self) -> int:
         """Submits currently tracked as in flight (a test/diagnostic view)."""
         return len(self._ring)

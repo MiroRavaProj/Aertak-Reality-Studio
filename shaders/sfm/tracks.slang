@@ -144,18 +144,103 @@ real2 distort64(Lens64 lens, real2 ab, out real4 dm)
                    b * radial + 2.0 * p2 * a * b + p1 * (r2 + 2.0 * b * b));
 }
 
+// --- fisheyes in real ---------------------------------------------------------------------------
+// A fisheye's views (engine.sfm.tracks) are the faces of its photo, as a panorama's: their poses are
+// turned, but their lens is the photo's, so the view's camera index carries its face in the top bits.
+
+static const uint FACE_SHIFT = 28u;
+static const uint CAMERA_MASK = (1u << FACE_SHIFT) - 1u;
+
+// sin and cos of 0 <= t <= pi by the series of t / 2 (each term below 1e-17 past the 11th), then the
+// double angle: DXIL has no real transcendental functions.
+void sinCos64(real t, out real s, out real c)
+{
+    real h = t * real(0.5);
+    real h2 = h * h;
+    real sh = 0.0, ch = 0.0;
+    for (int k = 11; k >= 0; k--)
+    {
+        sh = real(1.0) - h2 * sh / real((2 * k + 2) * (2 * k + 3));
+        ch = real(1.0) - h2 * ch / real((2 * k + 1) * (2 * k + 2));
+    }
+    sh = sh * h;
+    s = real(2.0) * sh * ch;
+    c = ch * ch - sh * sh;
+}
+
+// atan2(y, x) for y >= 0, in [0, pi]: the float one, then Newton steps on the angle.
+real atan2Real(real y, real x)
+{
+    real t = real(arctan(float(y), float(x)));
+    [ForceUnroll]
+    for (uint k = 0; k < 2; k++)
+    {
+        real s, c;
+        sinCos64(t, s, c);
+        t = t + (y * c - x * s) / (x * c + y * s);
+    }
+    return t;
+}
+
+real thetaD64(Lens64 lens, real theta, out real slope)
+{
+    real t2 = theta * theta;
+    slope = real(1.0) + t2 * (real(3.0) * lens.k[0] + t2 * (real(5.0) * lens.k[1] + t2 * (real(7.0) * lens.k[2]
+            + t2 * real(9.0) * lens.k[3])));
+    return theta * (real(1.0) + t2 * (lens.k[0] + t2 * (lens.k[1] + t2 * (lens.k[2] + t2 * lens.k[3]))));
+}
+
+// The rows of a face's turn (FACES of camera.slang) in real.
+real3 faceRow(uint face, uint row)
+{
+    float3 r = FACES[face][row];
+    return real3(real(r.x), real(r.y), real(r.z));
+}
+
+// A camera-frame point of a view, back in its photo's frame.
+real3 unturn(uint face, real3 p)
+{
+    return faceRow(face, 0) * p.x + faceRow(face, 1) * p.y + faceRow(face, 2) * p.z;
+}
+
+// Pixels of a fisheye: the projection of camera.slang's projectFisheye, in real.
+real2 fisheyePixel(Lens64 lens, real3 p, out bool valid)
+{
+    real rho = dsqrt(p.x * p.x + p.y * p.y);
+    real theta = atan2Real(rho, p.z);
+    real slope;
+    real td = thetaD64(lens, theta, slope);
+    valid = slope > 0.0 && theta < real(THETA_LIMIT);
+    real2 m = real2(p.x, p.y) * (td / rho);
+    if (!(rho > real(1e-12) * dsqrt(dot3(p, p))))  // On the axis: as a pinhole.
+        m = real2(p.x, p.y) / (p.z > 0.0 ? p.z : real(1.0));
+    return lens.f * m + lens.c;
+}
+
 // Squared reprojection error in pixels (COLMAP's CalculateSquaredReprojectionError as Keystone
-// runs it: infinite unless the depth exceeds the real epsilon).
+// runs it: infinite unless the depth exceeds the real epsilon). A fisheye's depth is the view's.
 real squaredError(StructuredBuffer<real> params, StructuredBuffer<real> poses, StructuredBuffer<uint> image_camera,
                     uint model, uint image, real2 xy, real3 x)
 {
     real3 p = toCamera(loadPose64(poses, image), x);
     if (!(p.z > 2.220446049250313e-16))
         return 1.0e30;
-    Lens64 lens = loadLens64(params, image_camera[image], model);
-    real4 dm;
-    real2 m = distort64(lens, p.xy / p.z, dm);
-    real2 d = lens.f * m + lens.c - xy;
+    uint packed = image_camera[image];
+    Lens64 lens = loadLens64(params, packed & CAMERA_MASK, model);
+    real2 d;
+    if (model == OPENCV_FISHEYE)
+    {
+        bool valid;
+        d = fisheyePixel(lens, unturn(packed >> FACE_SHIFT, p), valid) - xy;
+        if (!valid)
+            return 1.0e30;
+    }
+    else
+    {
+        real4 dm;
+        real2 m = distort64(lens, p.xy / p.z, dm);
+        d = lens.f * m + lens.c - xy;
+    }
     return d.x * d.x + d.y * d.y;
 }
 
@@ -194,11 +279,41 @@ void computeRays(
     uint3 tid = uint3((_group.y * _groups_x + _group.x) * GROUP + _lane, 0, 0);
     uint k = tid.x;
     if (k >= count) return;
-    uint camera = image_camera[kp_image[k]];
+    uint packed = image_camera[kp_image[k]];
+    uint camera = packed & CAMERA_MASK;
     Lens64 lens = loadLens64(params64, camera, model);
     real2 m0 = (loadXY(kp_xy, k) - lens.c) / lens.f;
     real2 x = m0;
     bool ok = true;
+    if (model == OPENCV_FISHEYE)
+    {
+        // The angle from the axis by Newton steps on the float one, the ray turned to the view's face.
+        real3 ray = real3(0.0, 0.0, 1.0);
+        real distorted = dsqrt(m0.x * m0.x + m0.y * m0.y);
+        if (distorted > real(1e-12))
+        {
+            Lens lens32 = loadLens(params, camera, model);
+            real theta = real(fisheyeTheta(lens32, float(distorted), ok));
+            real slope;
+            [ForceUnroll]
+            for (uint it = 0; it < 3; it++)
+                theta = theta - (thetaD64(lens, theta, slope) - distorted) / slope;
+            thetaD64(lens, theta, slope);
+            ok = ok && slope > 0.0 && dfinite(theta);
+            real s, c;
+            sinCos64(theta, s, c);
+            ray = real3(m0.x * (s / distorted), m0.y * (s / distorted), c);
+        }
+        uint face = packed >> FACE_SHIFT;
+        ray = real3(dot3(faceRow(face, 0), ray), dot3(faceRow(face, 1), ray), dot3(faceRow(face, 2), ray));
+        if (!ok)
+            ray = real3(0.0, 0.0, 1.0);
+        rays[3 * k] = ray.x;
+        rays[3 * k + 1] = ray.y;
+        rays[3 * k + 2] = ray.z;
+        ray_valid[k] = ok ? 1u : 0u;
+        return;
+    }
     if (numExtra(model) != 0u)
     {
         Lens lens32 = loadLens(params, camera, model);
