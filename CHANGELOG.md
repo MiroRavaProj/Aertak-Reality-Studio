@@ -2,6 +2,14 @@
 
 Each release's section here is the top of its release page on GitHub.
 
+## 0.5.24
+
+This version is for Windows. The Mac app stays at 0.5.2 for now.
+
+**New**
+- **Training can hold the surface to the alignment's points.** The trainer's `--depth-points WEIGHT` pulls the depth each photo renders toward the 3D points the alignment saw in that photo (#52). It is off by default, and with it off training is the same as in 0.5.23. The weight that does something is 1000. On Charlie it keeps the colour of the held-out photos the same (23.91 dB) and brings their rendered depth closer to the alignment's points: the median error goes from 0.38% to 0.23% of the distance. The surface model and the mesh get only slightly closer to the reference survey's points (median 0.41 m to 0.40 m), so it tightens surfaces that were already close and does not remove large errors. See [meshes](docs/meshes.md).
+- The rendered depth now has a gradient, the groundwork for more geometry losses (#50).
+
 ## 0.5.23
 
 This version is for Windows. The Mac app stays at 0.5.2 for now.
