@@ -160,7 +160,7 @@ class Library:
                     videos: bool | None = None, video_rate: float = AUTO, video_every: int = 0,
                     video_start: float = 0.0, video_end: float = 0.0, video_blur: float = 0.0,
                     video_repeat: int = 0, video_photos: int = 0, video_spacing: str = "slide",
-                    video_colour: str = "") -> None:
+                    video_colour: str = "", video_lenses: bool = False) -> None:
         """Bring photo folders, photos and videos into a chunk, in the background. ``videos``: whether to use
         those in a folder too (see :func:`sources`); ``video_rate``: photos per second of video,
         0 to follow the camera; ``video_every``: instead, one photo every so many frames (1: all); of each video
@@ -169,7 +169,8 @@ class Library:
         ``video_photos``: following the camera, about so many from all videos together (0: as many as it takes);
         ``video_spacing``: "slide", a photo each time the picture slid so far, or "view", as each adds to the view.
         ``video_colour``: the videos' colour curve, turned into BT.709 (:data:`engine.survey.colour.CHOICES`); "" for
-        what each file says."""
+        what each file says. ``video_lenses``: a two-lens 360° recording (.insv) gives each lens's own picture instead
+        of panoramas, trained without a stitch (#56)."""
         chunk = project.chunk(chunk_id)
         check_rate(video_rate, video_every, video_start, video_end, video_blur, video_repeat, video_photos)
         if video_spacing not in SPACINGS:
@@ -212,7 +213,7 @@ class Library:
                 entry = add_photos(project, chunk["id"], path, keep, told(path.name), photos)
             else:
                 entry = add_video(project, path, video_rate, told(path.name), video_every, video_start, video_end,
-                                  video_blur, video_repeat, view, video_photos, video_colour)
+                                  video_blur, video_repeat, view, video_photos, video_colour, video_lenses)
             chunk["photos"].append(entry)
 
         def work() -> None:
@@ -237,7 +238,7 @@ class Library:
                     attempt(add, planned[0])
                 elif planned:
                     entries, failed = add_planned(project, planned, video_photos, told, video_start, video_end,
-                                                  video_blur, video_repeat, view, video_colour)
+                                                  video_blur, video_repeat, view, video_colour, video_lenses)
                     chunk["photos"] += entries
                     problems += failed
             except _Closing:

@@ -20,6 +20,7 @@ import math
 import re
 import struct
 from dataclasses import dataclass, replace
+from functools import lru_cache
 from pathlib import Path
 from typing import Iterator
 
@@ -492,6 +493,10 @@ class Pictures:
         share = np.clip((half + FEATHER - away) / (2 * FEATHER), 0, 1).astype(np.float32)
         return (seen % (side if self.rig.level else wide), *cv2.convertMaps(*where, cv2.CV_16SC2), share)
 
+    def written(self, frame: np.ndarray) -> np.ndarray:
+        """What is written of a frame: its panorama."""
+        return self.photo(frame)
+
     def photo(self, frame: np.ndarray) -> np.ndarray:
         side = frame.shape[0]
         if side not in self.maps:
@@ -511,3 +516,123 @@ class Pictures:
                 else:
                     out[:, at] = part if whole else cv2.add(out[:, at], part)
         return out
+
+
+# Rig frames (#56): a frame written as the camera recorded it, the two lens pictures side by side, with the rig that
+# made them in RIG_FILE beside it. The survey stitches a panorama of each in memory, only to find features on; training
+# takes each lens's own picture, a Mei camera at the lens's own place.
+RIG_FILE = "rig.json"
+LENS_NAMES = ("lens0", "lens1")
+
+
+def rig_record(rig: Rig) -> dict:
+    """What RIG_FILE holds."""
+    return {"apart": rig.apart, "swapped": rig.swapped, "distance": rig.distance if math.isfinite(rig.distance) else None,
+            "level": rig.level,
+            "lenses": [{"focal": list(n.focal), "centre": list(n.centre), "side": n.side, "turn": n.turn.tolist(),
+                        "xi": n.xi, "radial": list(n.radial), "tangential": list(n.tangential), "prism": list(n.prism)}
+                       for n in rig.lenses]}
+
+
+def rig_from(record: dict) -> Rig:
+    lenses = tuple(Lens(tuple(n["focal"]), tuple(n["centre"]), float(n["side"]), np.array(n["turn"], np.float64),
+                        float(n["xi"]), tuple(n["radial"]), tuple(n["tangential"]), tuple(n["prism"]))
+                   for n in record["lenses"])
+    distance = record.get("distance")
+    return Rig((lenses[0], lenses[1]), float(record["apart"]), bool(record["swapped"]),
+               math.inf if distance is None else float(distance), bool(record["level"]))
+
+
+def save_rig(rig: Rig, folder: Path) -> None:
+    import json
+    (Path(folder) / RIG_FILE).write_text(json.dumps(rig_record(rig), indent=1), encoding="utf-8")
+
+
+@lru_cache(maxsize=64)
+def _rig_in(folder: Path, stamp: float) -> Rig | None:
+    import json
+    try:
+        return rig_from(json.loads((folder / RIG_FILE).read_text(encoding="utf-8")))
+    except (OSError, ValueError, KeyError, TypeError, IndexError):
+        return None
+
+
+def rig_of(path: Path) -> Rig | None:
+    """The rig of a rig frame: the RIG_FILE in its folder; None for any other photo."""
+    record = Path(path).parent / RIG_FILE
+    try:
+        stamp = record.stat().st_mtime
+    except OSError:
+        return None
+    return _rig_in(record.parent, stamp)
+
+
+def natively(rig: Rig) -> bool:
+    """Whether training can draw its lenses through their own model: Mei's with up to five radial terms and p1 p2,
+    nothing that grows the tangential terms and no thin prism (the X3's and A1's calibrations so far)."""
+    return all(len(n.radial) <= 5 and not any(n.tangential[2:]) and not any(n.prism) for n in rig.lenses)
+
+
+def lens_picture(frame: np.ndarray, rig: Rig, lens: int) -> np.ndarray:
+    """The picture of one lens in a rig frame."""
+    side, k = frame.shape[0], lens ^ rig.swapped
+    return frame[:, k * side:(k + 1) * side]
+
+
+def lens_params(rig: Rig, lens: int, side: int) -> list[float]:
+    """A lens's MEI camera (fx fy cx cy xi k1..k5 p1 p2) for its picture at ``side`` pixels, whose pixels' corners are
+    at whole numbers (the calibration's pixel centres are)."""
+    n = rig.lenses[lens]
+    scale = side / n.side
+    return [n.focal[0] * scale, n.focal[1] * scale, (n.centre[0] + 0.5) * scale, (n.centre[1] + 0.5) * scale, n.xi,
+            *(*n.radial, 0.0, 0.0, 0.0, 0.0, 0.0)[:5], *n.tangential[:2]]
+
+
+def lens_down(rig: Rig) -> list[list[float]]:
+    """Straight down below the camera (the panorama's y) in each lens's frame."""
+    return [(lens_place(rig, n)[0] @ np.array([0.0, 1.0, 0.0])).tolist() for n in range(2)]
+
+
+def lens_side(rig: Rig, side: int, focal: float) -> int:
+    """Pixels of the lens pictures, at most their own ``side``, that are as sharp in the middle as a pinhole of
+    ``focal`` pixels (a panorama's cube faces): there a Mei lens has ``fx / (1 + xi)`` pixels a radian."""
+    sharpest = max(n.focal[0] * side / n.side / (1 + n.xi) for n in rig.lenses)
+    return max(2, min(side, round(side * focal / sharpest)))
+
+
+def frame_turn(rig: Rig) -> np.ndarray:
+    """The turn from a stitched panorama's frame (x right, y down, z to its middle) to the camera's (z where the first
+    lens looks)."""
+    return np.array([[1.0, 0, 0], [0, 0, -1.0], [0, 1.0, 0]]) if rig.level else np.eye(3)
+
+
+def lens_place(rig: Rig, lens: int, scale: float = 1.0) -> tuple[np.ndarray, np.ndarray]:
+    """(turn, centre) of a lens in the panorama's frame: a point p of that frame is ``turn @ (p - centre)`` in the
+    lens's. ``scale``: the model's units per metre (0 where it has none: the lenses then sit at one place)."""
+    a = frame_turn(rig)
+    centre = a.T @ np.array([0.0, 0.0, (0.5 - lens) * rig.apart * scale])
+    return rig.lenses[lens].turn @ a, centre
+
+
+_stitchers: dict[tuple, Pictures] = {}
+
+
+def panorama_picture(path: Path, picture: np.ndarray) -> np.ndarray:
+    """``picture``, read from ``path``: a rig frame's panorama, stitched, else the picture as it is."""
+    record = Path(path).parent / RIG_FILE
+    rig = rig_of(path)
+    if rig is None or picture.shape[1] != 2 * picture.shape[0]:
+        return picture
+    key = (str(record), record.stat().st_mtime)
+    if key not in _stitchers:
+        _stitchers.clear()
+        _stitchers[key] = Pictures(rig)
+    return _stitchers[key].photo(picture)
+
+
+class Lenses(Pictures):
+    """Rig frames (#56) from the frames of :class:`Two`: what the photos are chosen on is the panorama, what is written
+    the two lens pictures as recorded."""
+
+    def written(self, frame: np.ndarray) -> np.ndarray:
+        return frame

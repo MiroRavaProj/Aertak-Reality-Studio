@@ -53,9 +53,15 @@ def _kept(name: str, shape: tuple) -> np.ndarray:
     return have
 
 
+def _panorama(source: Path) -> np.ndarray:
+    """A panorama's picture; a rig frame's (#56) stitched from its two lens pictures."""
+    from engine.survey.insta360 import panorama_picture
+    return panorama_picture(source, cube.read(source))
+
+
 def _packed(source: Path, spare: SimpleQueue) -> tuple[np.ndarray, tuple[int, int]]:
     """(a word a pixel, (width, height)) of a panorama's file, in an array of ``spare`` if one fits."""
-    picture = cube.read(source)
+    picture = _panorama(source)
     high, wide = picture.shape[:2]
     try:
         words = spare.get_nowait()
@@ -176,7 +182,7 @@ def _shape(source: Path) -> tuple[int, int]:
 def _with_tables(job: Cut, folder: str, key: tuple) -> None:
     cv2.setNumThreads(1)
     table = np.load(_table(folder, key), mmap_mode="r")
-    _store(job, cube.cut(cube.read(job.source), job.size, job.focal, {key: [(np.asarray(u), np.asarray(v))
+    _store(job, cube.cut(_panorama(job.source), job.size, job.focal, {key: [(np.asarray(u), np.asarray(v))
                                                                              for u, v in table]}))
 
 

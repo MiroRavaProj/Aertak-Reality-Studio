@@ -36,7 +36,8 @@ MARGIN = 1 / 16  # Of a face, around it.
 MAX_SIDE = 32000  # OpenCV's remap takes no larger picture.
 SUFFIX = ".360"
 BELOW_FILE = "panoramas.json"  # Beside the training pictures: the part below that they leave out.
-_FACE = re.compile(r"^(?P<photo>.+\.360\.[^/.]+)/(?P<face>" + "|".join(FACES) + r")\.jpg$")
+LENSES = ("lens0", "lens1")  # A rig frame's two lens pictures (#56), after the faces in split_name's numbers.
+_FACE = re.compile(r"^(?P<photo>.+\.360\.[^/.]+)/(?P<face>" + "|".join(FACES + LENSES) + r")\.jpg$")
 
 
 def photo_name(name: str) -> str:
@@ -57,10 +58,16 @@ def face_name(name: str, face: int) -> str:
     return f"{name}/{FACES[face]}.jpg"
 
 
+def lens_name(name: str, lens: int) -> str:
+    """The training picture of one lens of the rig frame ``name`` (#56)."""
+    return f"{name}/{LENSES[lens]}.jpg"
+
+
 def split_name(name: str) -> tuple[str, int | None]:
-    """(photo, face) of a training picture; the face is None for an ordinary photo."""
+    """(photo, face) of a training picture; the face is None for an ordinary photo, ``len(FACES) + n`` for lens n of
+    a rig frame."""
     found = _FACE.match(name)
-    return (found["photo"], FACES.index(found["face"])) if found else (name, None)
+    return (found["photo"], (FACES + LENSES).index(found["face"])) if found else (name, None)
 
 
 def photo_groups(names) -> list[list[int]]:
@@ -135,14 +142,29 @@ def hidden_below(tile: int, focal: float, degrees: float) -> np.ndarray | None:
     return down >= math.cos(math.radians(degrees)) * np.sqrt(x * x + y * y + 1)
 
 
+def below_in(image_dir: Path) -> dict:
+    """What :data:`BELOW_FILE` in ``image_dir`` says: ``hide_below`` degrees, and for rig frames (#56) ``lens_down``,
+    straight down in each lens's frame, by frame; empty without one."""
+    try:
+        return _below(Path(image_dir) / BELOW_FILE, (Path(image_dir) / BELOW_FILE).stat().st_mtime_ns)
+    except OSError:
+        return {}
+
+
+@lru_cache(maxsize=4)
+def _below(path: Path, stamp: int) -> dict:
+    try:
+        said = json.loads(path.read_text())
+        return {"hide_below": float(said["hide_below"]), "lens_down": dict(said.get("lens_down", {}))}
+    except (OSError, ValueError, KeyError, TypeError):
+        return {}
+
+
 @lru_cache(maxsize=4)
 def hidden_in(image_dir: Path, size: int) -> np.ndarray | None:
     """What the faces in ``image_dir``, trained at this size, leave out below; None for nothing."""
-    try:
-        degrees = float(json.loads((Path(image_dir) / BELOW_FILE).read_text())["hide_below"])
-    except (OSError, ValueError, KeyError, TypeError):
-        return None
-    return hidden_below(size, size / 2, degrees)
+    degrees = below_in(image_dir).get("hide_below")
+    return None if degrees is None else hidden_below(size, size / 2, degrees)
 
 
 def looking_down(rotations: np.ndarray) -> np.ndarray:

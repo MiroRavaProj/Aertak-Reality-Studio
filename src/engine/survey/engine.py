@@ -636,7 +636,9 @@ class SurveyEngine(threading.Thread):
             out = self.work / f"undist_{k}"
             shutil.rmtree(out, ignore_errors=True)
             undistort_model(d, self.images, out, self.opts.image_size, self._counted, self._cancel.is_set,
-                            originals, gpu, self.log, sources=sources, keep_lens=self.opts.keep_lens)
+                            originals, gpu, self.log, sources=sources, keep_lens=self.opts.keep_lens,
+                            # A rig's lenses are apart by metres: in a model that has none they sit at one place.
+                            metre=0.0 if self.frame.local else 1.0 / fit.scale)
             model = io.read_model(out / "sparse")
             # The fisheyes' widest angles (#55), numbered as io.merge numbers the cameras.
             own = [c for c, *_ in io.read_cameras(model.cameras_bin)]
@@ -659,7 +661,13 @@ class SurveyEngine(threading.Thread):
             (self.scene / "sparse" / "0" / "fisheye.json").write_text(json.dumps({"cameras": angles}, indent=1),
                                                                       encoding="utf-8")
         if originals and self.opts.hide_below > 0:
-            (self.scene / "images" / cube.BELOW_FILE).write_text(json.dumps({"hide_below": self.opts.hide_below}))
+            from engine.survey.insta360 import lens_down, rig_of
+            frames = {cube.split_name(n)[0] for n in io.read_model(self.scene / "sparse" / "0").names
+                      if (cube.split_name(n)[1] or 0) >= len(cube.FACES)}
+            # A rig frame's lenses (#56): which way straight down is in each.
+            down = {n: lens_down(rig) for n in frames if n in originals and (rig := rig_of(originals[n]))}
+            (self.scene / "images" / cube.BELOW_FILE).write_text(json.dumps(
+                {"hide_below": self.opts.hide_below, **({"lens_down": down} if down else {})}))
 
     def _tile(self):
         """Spatial tiles to train in turn, when there are more photos than one tile holds. The appearance

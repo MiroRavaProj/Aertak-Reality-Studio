@@ -99,6 +99,7 @@ class Folders(BaseModel):
     video_photos: int = 0  # Following the camera, about so many from all the videos together; 0: as many as it takes.
     video_spacing: str = "slide"  # Following the camera: "slide", by how far the picture slid; "view", by what is new.
     video_colour: str = ""  # The videos' colour curve, e.g. "dji-dlog-m", turned into BT.709; "": what each file says.
+    video_lenses: bool = False  # A two-lens 360° recording gives each lens's own picture, not panoramas (#56).
 
 
 class ItemChange(BaseModel):
@@ -387,7 +388,7 @@ def make_app(service, local: bool) -> FastAPI:
         this_pc()
         lib.add_folders(lib.find(project), chunk, new.folders, new.keep, new.videos, new.video_rate,
                         new.video_every, new.video_start, new.video_end, new.video_blur, new.video_repeat,
-                        new.video_photos, new.video_spacing, new.video_colour)
+                        new.video_photos, new.video_spacing, new.video_colour, new.video_lenses)
         return {}
 
     @api.post("/projects/{project}/chunks/{chunk}/photos")

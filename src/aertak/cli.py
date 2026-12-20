@@ -60,6 +60,9 @@ def build() -> argparse.ArgumentParser:
     c.add_argument("--video-colour", choices=list(CHOICES), default="", metavar="CURVE",
                    help="the videos' colour, turned into normal photos: " + ", ".join(CHOICES) + " (default: what the "
                         "file says: HLG and PQ are said, log curves seldom are)")
+    c.add_argument("--video-lenses", action="store_true",
+                   help="a two-lens 360° recording (.insv) gives each lens's own picture, trained without a stitch, "
+                        "instead of panoramas (experimental: panoramas still train better)")
     c = command("run", "Process one or more projects.")
     c.add_argument("projects", nargs="+", metavar="project")
     c.add_argument("--preset", default="", help="see 'aertak presets'")
@@ -176,7 +179,7 @@ def act(a: argparse.Namespace) -> int:
                     videos=a.videos or None, video_rate=a.video_rate,
                     video_every=a.video_every, video_start=a.video_start, video_end=a.video_end,
                     video_blur=a.video_blur, video_repeat=a.video_repeat, video_photos=a.video_photos,
-                    video_spacing=a.video_spacing, video_colour=a.video_colour)
+                    video_spacing=a.video_spacing, video_colour=a.video_colour, video_lenses=a.video_lenses)
         while True:
             p = client.get(f"/projects/{p['id']}")
             chunk = _chunk(p, chunk["id"])

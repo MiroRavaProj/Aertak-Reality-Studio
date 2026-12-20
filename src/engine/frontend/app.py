@@ -82,7 +82,9 @@ from engine.frontend.schedule import (
 )
 from engine.frontend.viewer.session import ResultInfo, TrainingState
 from engine.frontend.viewer.viewer_control import ViewerSession
-from engine.sfm.cube import hidden_in, split_name
+from engine.data.distortion import lens_below
+from engine.sfm.cube import FACES, hidden_in, split_name
+from engine.sfm.cube import below_in as cube_below
 
 # t0 for the run report's process_wall_s; trails the true process start by the import cost.
 PLENTY = 0.6  # "auto" keeps the photos on the GPU when they and the splats take up to this share of its free memory.
@@ -259,11 +261,19 @@ class TrainingApplication:
                 packed[..., 3] = alpha
         if self.args.w_alpha <= 0:
             entry = self._sceneContext.colmapScene.images[index]
-            face = split_name(entry.image_name)[1]
-            below = None if face is None else hidden_in(self._sceneContext.colmapScene.image_dir, packed.shape[0])
-            if below is not None and below[face].any():
+            frame, face = split_name(entry.image_name)
+            image_dir = None if face is None else self._sceneContext.colmapScene.image_dir
+            if face is None:
+                below = None
+            elif face >= len(FACES):  # A rig frame's lens (#56).
+                below = lens_below(entry.camera, packed.shape[1], packed.shape[0], cube_below(image_dir), frame,
+                                   face - len(FACES))
+            else:
+                below = hidden_in(image_dir, packed.shape[0])
+                below = None if below is None else below[face]
+            if below is not None and below.any():
                 packed = packed.copy()
-                packed[below[face], 3] = 0
+                packed[below, 3] = 0
         # A fisheye sees only its image circle: the rest of the picture is not the scene (#55).
         camera = getattr(self._sceneContext.colmapScene.images[index], "camera", None)
         circle = (image_circle(camera, packed.shape[1], packed.shape[0])
