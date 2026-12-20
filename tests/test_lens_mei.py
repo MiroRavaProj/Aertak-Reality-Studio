@@ -100,9 +100,10 @@ def test_the_shader_projects_the_mei_lens_as_the_calibration_says(gpu_device, na
     tensors = [spy.Tensor.from_numpy(gpu_device, x) for x in (d.astype(np.float32), *_gpu_lens(lens, len(d)))]
     m = module.meiProject(*tensors).to_numpy().astype(np.float64)
     u, v = calibrated.project(d.astype(np.float32).astype(np.float64), side)
-    # Over the whole circle, to a ten-thousandth of a pixel of a 1920-pixel picture of the lens.
-    assert np.abs(params[0] * m[:, 0] + params[2] - 0.5 - u).max() < 1e-4 * 2
-    assert np.abs(params[1] * m[:, 1] + params[3] - 0.5 - v).max() < 1e-4 * 2
+    # Over the whole circle of a 1920-pixel picture of the lens, to float32's last bit or two of m (6e-8 of 0.6 is
+    # 4e-5 px here): 1e-4 px for most, 2e-4 px at worst near the rim of the lens with the large radial terms.
+    error = np.hypot(params[0] * m[:, 0] + params[2] - 0.5 - u, params[1] * m[:, 1] + params[3] - 0.5 - v)
+    assert np.percentile(error, 90) < 1e-4 and error.max() < 3e-4
 
 
 @pytest.mark.gpu
@@ -206,7 +207,7 @@ def test_the_shaders_mei_ray_is_the_pixels_direction(gpu_device, name) -> None:
     m = D.mei_direction(d, lens.xi, lens.k, lens.p)
     a, b = _gpu_lens(lens, len(d))
     ray = module.meiRay(*[spy.Tensor.from_numpy(gpu_device, x) for x in (m.astype(np.float32), a, b)]).to_numpy()
-    assert np.degrees(np.arccos(np.clip((ray * d).sum(1), -1, 1))).max() < 2e-3
+    assert np.linalg.norm(ray - d, axis=1).max() < 3e-6  # Radians: a thousandth of a pixel of a 1920-pixel picture.
     t, p = np.meshgrid(np.linspace(0.01, lens.theta_max, 40), np.linspace(0, 2 * math.pi, 180, endpoint=False))
     turned = np.stack([np.sin(t) * np.cos(p), np.sin(t) * np.sin(p), np.cos(t)], -1)
     most = np.linalg.norm(D.mei_direction(turned, lens.xi, lens.k, lens.p), axis=-1).max(0)

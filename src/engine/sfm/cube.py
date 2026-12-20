@@ -142,12 +142,19 @@ def hidden_below(tile: int, focal: float, degrees: float) -> np.ndarray | None:
     return down >= math.cos(math.radians(degrees)) * np.sqrt(x * x + y * y + 1)
 
 
-@lru_cache(maxsize=4)
 def below_in(image_dir: Path) -> dict:
     """What :data:`BELOW_FILE` in ``image_dir`` says: ``hide_below`` degrees, and for rig frames (#56) ``lens_down``,
     straight down in each lens's frame, by frame; empty without one."""
     try:
-        said = json.loads((Path(image_dir) / BELOW_FILE).read_text())
+        return _below(Path(image_dir) / BELOW_FILE, (Path(image_dir) / BELOW_FILE).stat().st_mtime_ns)
+    except OSError:
+        return {}
+
+
+@lru_cache(maxsize=4)
+def _below(path: Path, stamp: int) -> dict:
+    try:
+        said = json.loads(path.read_text())
         return {"hide_below": float(said["hide_below"]), "lens_down": dict(said.get("lens_down", {}))}
     except (OSError, ValueError, KeyError, TypeError):
         return {}
