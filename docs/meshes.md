@@ -53,6 +53,15 @@ its own name (`mesh_site_2...`).
 the origin to get UTM coordinates in the EPSG given. Photos without GPS give a mesh in the model's own units,
 with no coordinate system and a note saying so.
 
+## Seeing it
+
+The browser's 3D view (a project's page and its shared link) draws the mesh over the splats, in the same place:
+both are relative to the site origin. **Splats and mesh**, **Mesh** or **Splats** choose what is drawn,
+**Wireframe** shows the triangles, and **Height** stretches a surface mesh up to five times, keeping the
+ground where it is. The tiles nearest the camera are loaded first, at most 24 at once; far ones are let go.
+In Studio, the model's **Mesh** row opens the folder or the browser. Presets, Studio, the command line and the
+REST API are in the [Studio guide](studio.md#meshes).
+
 ## Settings
 
 | Setting | Default | |

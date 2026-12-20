@@ -454,6 +454,12 @@ def make_app(service, local: bool) -> FastAPI:
         p = lib.find(project)
         return _scene(views, p, views.model(p, chunk, item))
 
+    @api.get("/projects/{project}/items/{chunk}/{item}/view/mesh/{name}")
+    def view_mesh(project: str, chunk: str, item: str, name: str):
+        """A GLB tile of the model's mesh, as its mesh.json lists them."""
+        p = lib.find(project)
+        return _mesh(views, p, views.model(p, chunk, item), name)
+
     @api.get("/projects/{project}/items/{chunk}/{item}/view/{name}/tiles.json")
     def view_map(project: str, chunk: str, item: str, name: str, request: Request):
         p = lib.find(project)
@@ -690,6 +696,11 @@ def make_app(service, local: bool) -> FastAPI:
             """The 3D scene, for Spark and other readers of .rad."""
             return _scene(views, *shared(token))
 
+        @app.get("/s/{token}/mesh/{name}", tags=["shared"])
+        def shared_mesh(token: str, name: str):
+            """A GLB tile of the shared model's mesh."""
+            return _mesh(views, *shared(token), name)
+
         @app.get("/s/{token}/{name}/tiles.json", tags=["shared"])
         def shared_map(token: str, name: str, request: Request):
             return views.map(*shared(token), name, f"{request.base_url}s/{token}/{name}")
@@ -744,8 +755,17 @@ def _scene(views, project, item) -> FileResponse:
     return FileResponse(path, media_type="application/octet-stream", filename=f"{safe_name(project.name)}.rad")
 
 
+def _mesh(views, project, item, name: str) -> FileResponse:
+    try:
+        path = views.mesh_file(project, item, name)
+    except ValueError as error:
+        raise HTTPException(404, str(error)) from None
+    return FileResponse(path, media_type="model/gltf-binary", filename=path.name,
+                        headers={"Cache-Control": "private, max-age=300"})
+
+
 PRIVATE = {"folder", "file", "place", "job", "log", "preview", "folders", "products", "from",
-           "ortho_place"}
+           "ortho_place", "mesh_folder"}
 
 
 def _public(data):
