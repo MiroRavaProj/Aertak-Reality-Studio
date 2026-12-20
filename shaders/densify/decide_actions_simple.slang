@@ -7,7 +7,6 @@
 #include "../common/math.slang"
 #include "blend_weight.slang"
 #include "dead_splat.slang"
-#include "focus.slang"
 
 static const uint ACTION_KEEP  = 0;
 static const uint ACTION_SPLIT = 1;
@@ -36,7 +35,6 @@ void decideActionsSimple(
     StructuredBuffer<uint> last_rendered,
     RWStructuredBuffer<uint> dead_count,
     uniform DeadSplatTest dead_test,
-    uniform float3 focus_center, uniform float3 focus_half, uniform float2 focus_turn,
     uniform uint max_splats)
 {
     uint i = dtid.x;
@@ -94,7 +92,7 @@ void decideActionsSimple(
     if (vis > 0)
         avg_grad = fromFixed(grad_mean_2d_mag_accum[i]) / float(vis);
 
-    if (avg_grad > grad_thresh && inFocus(g.mean, focus_center, focus_half, focus_turn))
+    if (avg_grad > grad_thresh)
     {
         if (max_scale > scale_thresh)
             action[i] = ACTION_SPLIT;

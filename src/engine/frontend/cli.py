@@ -17,6 +17,7 @@ from engine.config.config import (
     DeadSplatConfig,
     DensifyConfig,
     IspConfig,
+    WarpConfig,
     LossConfig,
     MeanNoiseConfig,
     RasterConfig,
@@ -233,6 +234,9 @@ def build_parser() -> argparse.ArgumentParser:
                     help="weight that makes what the photos show solid, so that black surfaces do not become "
                          "holes, strongest where they are dark; the sky and masked pixels are left out, "
                          "and --w-alpha > 0 replaces it. 0 = off")
+    parser.add_argument("--depth-points", type=float, default=LossConfig.depth_points_weight,
+                        help="weight that pulls the rendered surface to the alignment's 3D points seen in each "
+                             "photo (needs a COLMAP alignment with its observations); 0 = off")
     parser.add_argument("--sky-model", default="", metavar="FILE",
                         help="SkyWater-Seg ONNX file: keep the photos' sky empty instead of learning it")
     _shared(parser, "lambda_ssim")
@@ -400,10 +404,10 @@ def build_parser() -> argparse.ArgumentParser:
                         default=RegularizationConfig.colour_range_weight,
                         help="weight of --colour-range above 1 (below 0 it is four times this): the "
                              "gradient on sh0 is 2 * SH_C0 * w * (how far the colour is out of range).")
-    parser.add_argument("--fused-step", choices=("on", "off"), default="off",
-                        help="on: the projection and SH backward, the regularizers and Adam run as one kernel per "
-                             "splat, without the 3D gradient buffers (80 B per splat less, #94). off (default): the "
-                             "separate kernels, until the 1000x scale shift is found and fixed.")
+    parser.add_argument("--fused-step", choices=("on", "off"), default="on",
+                        help="on (default): the projection and SH backward, the regularizers and Adam "
+                             "run as one kernel per splat, without the 3D gradient buffers (80 B per splat less, "
+                             "#94). off: the separate kernels, as before.")
     parser.add_argument("--colour-grad-stats", default="", metavar="STEPS",
                         help="debug: at these comma-separated steps (e.g. 500,1500,3000) print the "
                              "50th/90th/99th percentile of the colour gradients Adam sees, per SH band, "
@@ -415,6 +419,26 @@ def build_parser() -> argparse.ArgumentParser:
                         help="let the per-photo ISP fit a tone response per channel (on by default)")
     parser.add_argument("--ppisp-chroma-lr", type=float, default=IspConfig.chroma_lr,
                         help="learning rate of the 8 chroma parameters (with --ppisp-colour chroma)")
+    _shared(parser, "ppisp_grid")
+    parser.add_argument("--ppisp-grid-tv", type=float, default=IspConfig.grid_tv,
+                        help="smoothness (total variation) weight of the bilateral grid")
+    parser.add_argument("--ppisp-grid-lr", type=float, default=IspConfig.grid_lr,
+                        help="AdaGrad rate of the bilateral grid")
+    parser.add_argument("--ppisp-grid-start", type=int, default=IspConfig.grid_start,
+                        help="first step of the bilateral grid (its rate ramps up over 500 steps)")
+    _shared(parser, "calibration_warp")
+    parser.add_argument("--calibration-warp-grid", type=int, default=WarpConfig.grid,
+                        help="control points per side of the calibration warp (2 to 16)")
+    parser.add_argument("--calibration-warp-start", type=int, default=WarpConfig.start,
+                        help="first step of the calibration warp")
+    parser.add_argument("--calibration-warp-step", type=float, default=WarpConfig.step,
+                        help="fraction of each Gauss-Newton step of the calibration warp taken")
+    parser.add_argument("--calibration-warp-smooth", type=float, default=WarpConfig.smooth,
+                        help="neighbour prior of the calibration warp, relative to the photo's curvature")
+    parser.add_argument("--eval-align", choices=("auto", "on", "off"), default="auto",
+                        help="also score each held-out photo warped onto its render (psnr_al, psnr_alcc): a "
+                             "sharper model pays for each photo's own small misalignment. auto: with "
+                             "--calibration-warp")
     parser.add_argument("--ppisp-optimizer", choices=IspConfig.OPTIMIZERS, default=IspConfig.optimizer,
                         help="optimizer of the per-photo ISP: Adam with per-view bias correction, or AdaGrad")
     parser.add_argument("--appearance-start", choices=("anchor", "solve", "exif", "off"), default="anchor",

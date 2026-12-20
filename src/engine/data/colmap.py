@@ -457,3 +457,112 @@ def unit_float(array: np.ndarray) -> np.ndarray:
     else:
         array = array.astype(np.float32)
     return np.ascontiguousarray(array)
+
+
+def load_observations(scene_dir: Path | str, dataset: ColmapDataset, width: int, height: int
+                      ) -> list[np.ndarray | None]:
+    """Where each image of ``dataset``, in its order, sees the alignment's 3D points (#52): (n, 5) float64 rows
+    of pixel x, y at ``width`` x ``height`` (the pixel's corner at 0, as COLMAP) and the point's x, y, z in the
+    dataset's frame (minus its origin); None for an image without any.
+
+    The alignment's own observations where the model keeps them (``points2D``); Aertak's survey writes none,
+    so there the points are projected into each photo and those hidden behind nearer ones left out, as the
+    photos' colours find them (``engine.survey.appearance``)."""
+    scene_dir = Path(scene_dir)
+    sparse_dir, fmt = _find_sparse_dir(scene_dir)
+    if sparse_dir is None:
+        return [None] * len(dataset.images)
+    if fmt == "text":
+        cams = _parse_cameras(sparse_dir / "cameras.txt")
+        records = _parse_images_tracks_text(sparse_dir / "images.txt")
+        ids, xyz = _parse_points3d_ids_text(sparse_dir / "points3D.txt")
+    else:
+        cams = _parse_cameras_bin(sparse_dir / "cameras.bin")
+        records = _parse_images_bin(sparse_dir / "images.bin",
+                                    track_names={entry.image_name for entry in dataset.images})
+        ids, xyz = _parse_points3d_ids_bin(sparse_dir / "points3D.bin")
+    origin = np.asarray(dataset.origin, dtype=np.float64)
+    if not any(len(rec.get("tracks", ())) for rec in records):
+        return [None] * len(dataset.images) if fmt == "text" else \
+            _projected_observations(sparse_dir, dataset, width, height, origin)
+    order = np.argsort(ids)
+    ids, xyz = ids[order], xyz[order] - origin
+    by_name = {rec["name"]: rec for rec in records}
+    out: list[np.ndarray | None] = []
+    for entry in dataset.images:
+        rec = by_name.get(entry.image_name)
+        tracks = None if rec is None else rec.get("tracks")
+        if tracks is None or len(tracks) == 0 or len(ids) == 0 or rec["camera_id"] not in cams:
+            out.append(None)
+            continue
+        cam = cams[rec["camera_id"]]
+        where = np.minimum(np.searchsorted(ids, tracks["id"]), len(ids) - 1)
+        found = ids[where] == tracks["id"]
+        xy = tracks["xy"][found] * np.array([width / cam["width"], height / cam["height"]])
+        out.append(np.hstack([xy, xyz[where[found]]]) if found.any() else None)
+    return out
+
+
+def _projected_observations(sparse_dir: Path, dataset: ColmapDataset, width: int, height: int,
+                            origin: np.ndarray) -> list[np.ndarray | None]:
+    """The points each image shows, for a model without observations (see :func:`load_observations`)."""
+    from engine.survey import colmap_io
+    from engine.survey.appearance import _Sight
+    model = colmap_io.read_model(sparse_dir)
+    cams = {c[0]: c for c in colmap_io.read_cameras(model.cameras_bin)}
+    sight = _Sight(model.points)
+    at = {name: k for k, name in enumerate(model.names)}
+    out: list[np.ndarray | None] = []
+    for entry in dataset.images:
+        k = at.get(entry.image_name)
+        if k is None or model.camera_ids[k] not in cams:
+            out.append(None)
+            continue
+        camera = cams[model.camera_ids[k]]
+        index, u, v = sight(model.rotations[k], model.centres[k], camera)
+        scale = np.array([width / camera[2], height / camera[3]])
+        out.append(np.hstack([np.c_[u, v] * scale, model.points[index] - origin]) if len(index) else None)
+    return out
+
+
+def _parse_images_tracks_text(path: Path) -> list[dict]:
+    """images.txt with each image's observations: ``tracks`` as _parse_images_bin gives them."""
+    records = _parse_images(path)
+    with path.open("r") as f:
+        lines = [ln.strip() for ln in f if ln.strip() and not ln.startswith("#")]
+    dtype = np.dtype([("xy", "<f8", 2), ("id", "<i8")])
+    for rec, points in zip(records, lines[1::2]):
+        values = points.split()
+        n = len(values) // 3
+        features = np.zeros(n, dtype)
+        if n:
+            table = np.array(values[:n * 3], dtype=np.float64).reshape(n, 3)
+            features["xy"] = table[:, :2]
+            features["id"] = table[:, 2].astype(np.int64)
+        rec["tracks"] = features[features["id"] >= 0]
+    return records
+
+
+def _parse_points3d_ids_text(path: Path) -> tuple[np.ndarray, np.ndarray]:
+    ids, pts = [], []
+    with path.open("r") as f:
+        for line in f:
+            parts = line.split()
+            if not parts or parts[0].startswith("#"):
+                continue
+            ids.append(int(parts[0]))
+            pts.append([float(parts[1]), float(parts[2]), float(parts[3])])
+    return np.array(ids, dtype=np.int64), np.array(pts, dtype=np.float64).reshape(-1, 3)
+
+
+def _parse_points3d_ids_bin(path: Path) -> tuple[np.ndarray, np.ndarray]:
+    header = struct.Struct("<Q3d3B8xQ")
+    ids, pts = [], []
+    with path.open("rb") as f:
+        num_points = struct.unpack("<Q", f.read(8))[0]
+        for _ in range(num_points):
+            point_id, x, y, z, _r, _g, _b, track_length = header.unpack(f.read(header.size))
+            f.seek(track_length * 8, 1)
+            ids.append(point_id)
+            pts.append([x, y, z])
+    return np.array(ids, dtype=np.int64), np.array(pts, dtype=np.float64).reshape(-1, 3)

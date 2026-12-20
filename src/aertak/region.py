@@ -1,4 +1,7 @@
-"""The reconstruction region: the upright box everything is made inside of.
+"""The reconstruction region: the upright box that a finished model, and what is made from it, is cut to.
+
+Training does not keep to it: every photo trains on all it shows, so that what lies around the region is
+modelled too instead of being imitated by splats inside it. Only tiles of a survey that miss it are left out.
 
 Unless the user changes it, it is the smallest turned rectangle around the cameras, widened
 on its four sides until it holds most of the aligned points. That suits a high flight and a close-up
@@ -21,8 +24,6 @@ BUFFER_M = 30.0              # without points to go by
 LEAST_BUFFER = 0.2           # of how far the cameras are from what they see
 FEW_POINTS = 100
 FILE = "region.json"
-NEAR_M = 0.3
-LEAST_SEEN = 0.01
 
 
 @dataclass(frozen=True)
@@ -30,7 +31,7 @@ class Region:
     center: np.ndarray
     half: np.ndarray
     yaw_deg: float = 0.0
-    # The heights between which there is something to see, for masking photos.
+    # The heights between which there is something to see.
     ground: tuple[float, float] | None = field(default=None, compare=False)
 
     @classmethod
@@ -86,38 +87,6 @@ class Region:
             return False
         x, y = (poly - poly[0]).T
         return 0.5 * abs(float(x @ np.roll(y, -1) - y @ np.roll(x, -1))) > 1e-3
-
-    def pixels(self, camera) -> np.ndarray | None:
-        """Which pixels of a photo can show it (None when all can)."""
-        import cv2
-        width, height = (int(v) for v in camera.image_size)
-        view, proj = (np.asarray(m, np.float64) for m in (camera.view_matrix, camera.proj_matrix))
-        low, high = self.center[2] - self.half[2], self.center[2] + self.half[2]
-        if self.ground:
-            low, high = max(low, self.ground[0]), min(high, self.ground[1])
-            if high <= low:
-                low, high = self.center[2] - self.half[2], self.center[2] + self.half[2]
-        plan = self.corners()
-        world = np.concatenate([np.c_[plan, np.full(4, z), np.ones(4)] for z in (low, high)])
-        seen = (world @ view.T)[:, :3]
-        edges = [(k, (k + 1) % 4) for k in range(4)]
-        edges += [(a + 4, b + 4) for a, b in edges] + [(k, k + 4) for k in range(4)]
-        front = seen[:, 2] > NEAR_M
-        points = [seen[front]]
-        for a, b in edges:
-            if front[a] != front[b]:
-                t = (NEAR_M - seen[a, 2]) / (seen[b, 2] - seen[a, 2])
-                points.append((seen[a] + t * (seen[b] - seen[a]))[None])
-        points = np.concatenate(points)
-        mask = np.zeros((height, width), np.uint8)
-        if len(points) >= 3:
-            uv = (points[:, :2] / points[:, 2:] * [proj[0, 0], proj[1, 1]] + proj[:2, 2] + 1.0) * 0.5
-            hull = cv2.convexHull(uv.astype(np.float32)).reshape(-1, 2).astype(np.float64)
-            e = 1e-3
-            hull = _cut(hull, [((1, 0), e), ((-1, 0), 1 + e), ((0, 1), e), ((0, -1), 1 + e)])
-            if len(hull) >= 3:
-                cv2.fillConvexPoly(mask, np.rint(hull * [width, height]).astype(np.int32), 1)
-        return None if mask.all() else mask.astype(bool)
 
 
 def _cut(poly: np.ndarray, planes) -> np.ndarray:
@@ -245,60 +214,3 @@ def forget(folder: Path) -> None:
 
 def of_item(project, alignment: dict) -> Region | None:
     return of(project.alignment_folder(alignment), project.item_folder(alignment["chunk"], alignment["id"]))
-
-
-class TrainingRegion:
-    """What the trainer needs to keep to a region: which points to start from, and which pixels of
-    each photo to learn from.
-
-    Around and behind what is in the region, those pixels still show what is outside it. Without splats
-    of its own there, training paints it onto splats in the air inside (VastGaussian, arXiv 2402.17427,
-    found the same between its tiles). So it also starts from the outside points those pixels can show.
-    They train but do not multiply, so that the detail goes inside, and are left out of the finished model."""
-
-    def __init__(self, region: Region) -> None:
-        self.region = region
-
-    @property
-    def box(self) -> tuple:
-        return self.region.center, self.region.half, self.region.yaw_deg
-
-    def contains(self, points) -> np.ndarray:
-        return self.region.contains(points)
-
-    def pixels(self, camera) -> np.ndarray | None:
-        return self.region.pixels(camera)
-
-    def shown(self, points, cameras: list) -> np.ndarray:
-        """Which points, wherever they are, project onto pixels that are learned from in some photo."""
-        points = np.asarray(points, np.float32)
-        x, y, z = points.T.copy()
-
-        def one(camera) -> np.ndarray:
-            view, proj = (np.asarray(m, np.float32) for m in (camera.view_matrix, camera.proj_matrix))
-            width, height = (int(v) for v in camera.image_size)
-            # Not as a matrix product: OpenBLAS crashes when many threads call it at once.
-            a, b, c = (x * r[0] + y * r[1] + z * r[2] + r[3] for r in view[:3])
-            with np.errstate(divide="ignore", invalid="ignore"):
-                u = ((a / c * proj[0, 0] + proj[0, 2]) + 1.0) * 0.5 * width
-                v = ((b / c * proj[1, 1] + proj[1, 2]) + 1.0) * 0.5 * height
-                at = np.flatnonzero((c > 0) & (u >= 0) & (u < width) & (v >= 0) & (v < height))
-            mask = self.region.pixels(camera)
-            if mask is not None:
-                at = at[mask[v[at].astype(np.int32), u[at].astype(np.int32)]]
-            return at
-
-        out = np.zeros(len(points), bool)
-        if len(points):
-            from engine.data.parallel import map_ordered
-            for at in map_ordered(one, cameras):
-                out[at] = True
-        return out
-
-    def photos(self, images: list) -> list:
-        """The photos that see the region."""
-        def sees(entry) -> bool:
-            mask = self.region.pixels(entry.camera)
-            return mask is None or float(mask.mean()) >= LEAST_SEEN
-        from engine.data.parallel import map_ordered
-        return [e for e, ok in zip(images, map_ordered(sees, images)) if ok]

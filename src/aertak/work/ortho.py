@@ -15,12 +15,18 @@ STANDARD_PX = 16384
 FULL_PX = 100_000
 PREVIEW_PX = 2048
 DSM_CELLS = 4
+SOURCES = {"rendered": "rendered", "centres": "centres", "splat centres": "centres"}
+# Rendered heights: 3 x 3 pixels per cell and the highest of them, the visible top. On Charlie against
+# Metashape's tie points as close as the splat centres (median 0.394 against 0.396 m) with more cells
+# filled (#51), at about five times the time: an option, the centres stay the default.
+RENDER_SAMPLES = 3
 LOCAL_NOTE = ("Not georeferenced: the photos have no usable GPS. Level, but its place, its size and its north are "
               "arbitrary; lengths and heights are in the model's own units, not metres.")
 
 
-def _renderer(data: dict):
-    """A function drawing the model from a camera, off screen."""
+def _renderer(data: dict, depth: bool = False):
+    """A function drawing the model from a camera, off screen: its RGBA, or with ``depth`` its median
+    view depth (NaN where the model hides less than half the light)."""
     from engine.frontend.cli import parse_args
     from engine.frontend.factory import create_training_device
     from engine.frontend.viewer.viewer import Viewer
@@ -32,6 +38,11 @@ def _renderer(data: dict):
     viewer = Viewer(device, width=1024, height=1024, max_splats=len(data["means"]), sh_degree=degree,
                     mip_enabled=mip, mip_kernel_size=float(data.get("mip_kernel_size", 0.3)))
     viewer.show_model(data)
+    if depth:
+        def median(cam, w, h, origin):
+            out = viewer.render_depth(cam, w, h, origin)
+            return None if out is None else out[2]
+        return median
     return lambda cam, w, h: viewer.render_image(cam, w, h, alpha=True)
 
 
@@ -140,6 +151,20 @@ class _Scene:
         return f"{length:.4g} units" if self.local else f"{length * 100:.1f} cm"
 
 
+def outside_scene(z: np.ndarray, scene: _Scene, extent, log) -> np.ndarray:
+    """The cells of ``z`` (heights in the model's frame, NaN for none) far outside what the alignment saw:
+    floaters, or a rendered median far behind the surface (0.5.16 wrote cells hundreds of metres under Charlie's
+    ground). No surface there, in the surface model and the surface mesh alike. The margin is the one the site's
+    box has."""
+    reach = max(2.0, 0.3 * float(scene.result.get("height", 0.0)))
+    outside = (z < extent[4] - reach) | (z > extent[5] + reach)
+    if outside.any():
+        oz = scene.frame.origin[2]
+        log(f"{int(outside.sum()):,} cells with heights outside the scene ({extent[4] + oz:.1f} to "
+            f"{extent[5] + oz:.1f}, give or take {reach:.1f}) left without a surface.")
+    return outside
+
+
 def _open_map(job: Job, rasters: list[dict]) -> None:
     from aertak import maptiles
     job.progress(0.93, "preparing the map")
@@ -200,25 +225,42 @@ def surface(job: Job) -> None:
     limit = (FULL_PX if given or scene.settings.get("detail") == "full" else STANDARD_PX) // DSM_CELLS
     folder = job.folder("model") / "ortho"
     folder.mkdir(parents=True, exist_ok=True)
+    # The 90th percentile of the splat centres in each cell; or (#51) the top the model shows from above,
+    # rendered as the orthophoto is.
+    source = SOURCES.get(scene.settings.get("source", "centres"), "centres")
+    render = _renderer(scene.data, depth=True) if source == "rendered" else None
+    keep = None
+    if scene.region is not None:
+        region = scene.region
+        keep = lambda x, y: region.covers(np.c_[x.ravel(), y.ravel()]).reshape(x.shape)  # noqa: E731
     dems, (ox, oy, oz) = [], scene.frame.origin
     for n, (name, extent, here) in enumerate(scene.sites):
         job.check()
         job.progress(0.1 + 0.8 * n / len(scene.sites), "measuring heights")
         x0, x1, y0, y1 = extent[:4]
         size = max(cell, max(x1 - x0, y1 - y0) / limit)
-        dem = X.elevation_model(scene.means[here], scene.plan, extent, size)
-        dem = np.where(dem == X.NODATA, X.NODATA, dem + oz).astype(np.float32)
+        if render is not None:
+            dem = X.render_surface(render, scene.plan, extent, size, keep=keep, cancelled=job.stop.is_set,
+                                   samples=RENDER_SAMPLES, top=100.0)
+            job.check()
+        else:
+            dem = X.elevation_model(scene.means[here], scene.plan, extent, size)
+        outside = outside_scene(np.where(dem == X.NODATA, np.nan, dem), scene, extent, job.log)
+        dem = np.where((dem == X.NODATA) | outside, X.NODATA, dem + oz).astype(np.float32)
         height, width = dem.shape
         path = folder / f"{name}_dsm.tif"
         with GeoTiff(path, width, height, 1, "f4", x0 + ox, y1 + oy, size, scene.epsg, X.NODATA,
                      scene.note) as tif:
             tif.add(dem)
         dems.append(scene.place(path, extent, size, width, height))
-        job.log(f"{path.name}: {width:,} x {height:,} cells of {scene.size(size)}")
+        empty = float(np.mean(dem == X.NODATA))
+        job.log(f"{path.name}: {width:,} x {height:,} cells of {scene.size(size)}, "
+                f"{'rendered' if render is not None else 'from the splat centres'}"
+                + (f", {empty:.0%} without a surface" if empty >= 0.005 else ""))
     files = [Path(d["path"]).name for d in dems]
     if len(dems) > 1:
         P.write_mosaic(folder / "dsm.vrt", dems, scene.frame.zone, scene.frame.south, bands=1, dtype="Float32",
                        nodata=X.NODATA)
         files.append("dsm.vrt")
     _open_map(job, dems)
-    job.result(dsm=files, dsm_seconds=round(time.perf_counter() - started, 1))
+    job.result(dsm=files, dsm_source=source, dsm_seconds=round(time.perf_counter() - started, 1))

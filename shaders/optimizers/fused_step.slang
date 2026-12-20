@@ -44,6 +44,9 @@ void fusedBackwardAdam(
     RWStructuredBuffer<fixed_t> grad_conic_b,
     RWStructuredBuffer<fixed_t> grad_conic_c,
     RWStructuredBuffer<fixed_t> grad_amplitude,
+#if RASTER_DEPTH
+    RWStructuredBuffer<fixed_t> grad_depth,
+#endif
     RWStructuredBuffer<fixed_t> grad_opacity,
     RWStructuredBuffer<fixed_t> grad_color_r,
     RWStructuredBuffer<fixed_t> grad_color_g,
@@ -77,13 +80,18 @@ void fusedBackwardAdam(
     fixed_t seed_mean_x = grad_mean2d_x[idx], seed_mean_y = grad_mean2d_y[idx];
     fixed_t seed_conic_a = grad_conic_a[idx], seed_conic_b = grad_conic_b[idx];
     fixed_t seed_conic_c = grad_conic_c[idx], seed_amplitude = grad_amplitude[idx];
+#if RASTER_DEPTH
+    fixed_t seed_depth = grad_depth[idx];   // the depth losses' (#50)
+#else
+    fixed_t seed_depth = fixed_t(0);
+#endif
 #ifdef FIXED_POINT_FP32
     bool any_seed = seed_mean_x != fixed_t(0) || seed_mean_y != fixed_t(0)
         || seed_conic_a != fixed_t(0) || seed_conic_b != fixed_t(0)
-        || seed_conic_c != fixed_t(0) || seed_amplitude != fixed_t(0);
+        || seed_conic_c != fixed_t(0) || seed_amplitude != fixed_t(0) || seed_depth != fixed_t(0);
 #else
-    bool any_seed = (seed_mean_x | seed_mean_y | seed_conic_a | seed_conic_b | seed_conic_c | seed_amplitude)
-        != fixed_t(0);
+    bool any_seed = (seed_mean_x | seed_mean_y | seed_conic_a | seed_conic_b | seed_conic_c | seed_amplitude
+                     | seed_depth) != fixed_t(0);
 #endif
 
     // Pixel-sum units until the scale by 1 / pixels_per_step, as the split chain.
@@ -100,12 +108,15 @@ void fusedBackwardAdam(
         grad_mean2d_x[idx] = fixed_t(0); grad_mean2d_y[idx] = fixed_t(0);
         grad_conic_a[idx] = fixed_t(0); grad_conic_b[idx] = fixed_t(0);
         grad_conic_c[idx] = fixed_t(0); grad_amplitude[idx] = fixed_t(0);
+#if RASTER_DEPTH
+        grad_depth[idx] = fixed_t(0);
+#endif
         float f3d = (fc.mip_enabled != 0u) ? filter_3D[idx] : 0.0;
         ProjectionGrad pg = projectionGradient(
             g, cam, f3d, fc.kernel_size, fc.mip_enabled,
             float2(fromFixed(seed_mean_x), fromFixed(seed_mean_y)),
             float3(fromFixed(seed_conic_a), fromFixed(seed_conic_b), fromFixed(seed_conic_c)),
-            fromFixed(seed_amplitude), seed_amplitude != fixed_t(0));
+            fromFixed(seed_amplitude), seed_amplitude != fixed_t(0), fromFixed(seed_depth));
         g_mean = pg.mean * fc.position_unit;
         g_log_scale = pg.log_scale;
         g_rot = pg.rot;

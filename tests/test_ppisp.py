@@ -42,7 +42,8 @@ def test_ppisp_backward_matches_finite_differences(gpu_device, force_int32, colo
     planned = estimate_pipeline_bytes(pipeline.shared_data_module, **args)
     assert estimate_pipeline_bytes(pipeline.shared_data_module, ppisp_view_count=0, **args) == planned
     assert estimate_pipeline_bytes(pipeline.shared_data_module, ppisp_view_count=2, **args) - planned == (
-        width * height * 16 + sum(buf.storage.size for buf in (r.params, r.moments, r.gradients)))
+        width * height * 16 + sum(buf.storage.size for buf in (r.params, r.moments, r.gradients, r.grid_cells,
+                                                               r.grid_accumulator, r.grid_gradients, r.grid_step)))
 
     rng = np.random.default_rng(42)
     rgba = rng.uniform(-0.15, 1.15, (height, width, 4)).astype(np.float32)

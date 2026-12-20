@@ -41,6 +41,14 @@ ETA_ACCUM_COMPONENTS = ("n_high", "n_low", "max_x", "max_y", "max_z")
 DEFAULT_MAX_SORT_PAIRS = 16_776_960
 PPISP_PARAMS = 12  # shaders/losses/ppisp.slang and engine/common/isp.py
 PPISP_GRADIENT_SHARDS = 64
+# The per-photo bilateral grid (#76), as shaders/losses/ppisp.slang has it: 16 x 16 x 8 cells of 9 values; per
+# cell 10 sums (the 9 gradients and a weight), in 4 shards.
+PPISP_GRID_CELLS = 16 * 16 * 8
+PPISP_GRID_CHANNELS = 9
+PPISP_GRID_SUMS = PPISP_GRID_CHANNELS + 1
+PPISP_GRID_SHARDS = 4
+# The calibration warp (#77), as shaders/losses/calibration_warp.slang has it: 5 sums per control point.
+WARP_SUMS = 5
 # A view distance no camera has set yet (common/view_size.slang).
 VIEW_DISTANCE_UNSEEN = 0xFFFFFFFF
 DEAD_RULES = 3   # the dead-splat counters: peak weight, not rendered, not finite
@@ -182,6 +190,14 @@ class GradientResources:
 
 
 @dataclass
+class DepthResources:
+    """The depth losses' images (#50, #52): the forward's depth, its median's splat and dL/d(median depth)."""
+    image: spy.Texture                # rg32_float (sum w_i d_i, median depth), forward_depth.slang
+    median_slot: spy.Texture          # r32_uint, the median's splat: its place in the tile's list + 1
+    gradient: spy.Texture             # r32_float, dL/d(median depth), written by the depth loss
+
+
+@dataclass
 class LossResources:
     target_image: spy.Texture         # rgba8_unorm sRGB
     image_gradient: spy.Texture       # dL/dC
@@ -196,6 +212,11 @@ class PpispResources:
     params: spy.Tensor             # one row per training view, then the parameter mean
     moments: spy.Tensor
     gradients: spy.Tensor          # sharded sums for the active view
+    # The bilateral grid (#76), one element each when it is off.
+    grid_cells: spy.Tensor | None = None       # one grid per view
+    grid_accumulator: spy.Tensor | None = None # AdaGrad, per view
+    grid_gradients: spy.Tensor | None = None   # sharded sums for the active view
+    grid_step: spy.Tensor | None = None        # the active view's step, and its cells' weights
 
 
 @dataclass
@@ -296,11 +317,13 @@ class GaussianBuffers:
     gradients: GradientResources | None = None
     loss: LossResources | None = None
     ppisp: PpispResources | None = None
+    warp: WarpResources | None = None
     adam: AdamResources | None = None
     densification: DensificationResources | None = None
     mip: MipResources | None = None
     eta: EtaResources | None = None
     structure: StructureSplitResources | None = None
+    depth: DepthResources | None = None   # only with a depth loss
 
     @property
     def num_tiles(self) -> int:
@@ -485,6 +508,31 @@ def _all_clusters_visible(allocator: _Alloc, max_splats: int) -> spy.Tensor:
     return visible
 
 
+@dataclass
+class WarpResources:
+    """The calibration warp (#77)."""
+    table: spy.Tensor              # per view, n x n displacements in milliradians (float2)
+    sums: spy.Tensor               # the active view's Gauss-Newton sums per control point
+    warped: spy.Texture            # the photo through the warp, which the loss reads (rgba16_float)
+
+
+def _allocate_warp(allocator, view_count: int, grid: int) -> WarpResources:
+    # 8 B per pixel for the warped photo, 8 B per control point and view (648 B at 9 x 9).
+    return WarpResources(
+        table=allocator.typed_buffer("warp.table", "float2", view_count * grid * grid),
+        sums=allocator.fixed_buffer("warp.sums", grid * grid * WARP_SUMS),
+        warped=allocator.tex(spy.Format.rgba16_float, "warp.warped"),
+    )
+
+
+def allocate_warp(device: spy.Device, session, width: int, height: int, view_count: int,
+                  grid: int) -> WarpResources:
+    """Calibration warp resources of their own, for aligning held-out photos in the evaluation (#77); the
+    fixed-point sums take the format of ``session``, the kernels' own."""
+    allocator = _Alloc(device, width, height, fixed_point_format(session).buffer_dtype)
+    return _allocate_warp(allocator, view_count, grid)
+
+
 def _tile_grid(width: int, height: int) -> tuple[int, int]:
     return ceil_div(width, TILE_WIDTH), ceil_div(height, TILE_HEIGHT)
 
@@ -501,10 +549,14 @@ def allocate(
     _allocator=None,
     *,
     ppisp_view_count: int = 0,
+    ppisp_grid: bool = False,
+    warp_view_count: int = 0,
+    warp_grid: int = 9,
     view_size: bool = False,
     peak_weight: bool = False,
     last_rendered: bool = False,
     geometry_gradients: bool = True,
+    depth_gradients: bool = False,
     commands=None,
 ) -> GaussianBuffers:
     """Allocate everything forward, backward, Adam and densification use.
@@ -512,10 +564,12 @@ def allocate(
     ``commands``: the pipeline's CommandRecorder, which clears every new buffer (see :class:`_Alloc`).
 
     ``geometry_gradients``: the ten 3D gradient buffers at full size (80 B per splat with int64 accumulators),
-    for the split chain (``--fused-step off``, the default, or the per-pixel backward); one element each for the
+    for the split chain (``--fused-step off`` or the per-pixel backward); one element each for the
     fused step.
 
     ``view_size``: keep each splat's nearest camera distance for the view-relative size limit (8 B per splat).
+
+    ``depth_gradients``: a depth loss is on (#52): the depth seed per splat and three images.
     """
     types = _reflect_types(shared_data_module)
     fixed_dtype = fixed_point_format(shared_data_module or device).buffer_dtype
@@ -564,12 +618,28 @@ def allocate(
             moments=allocator.typed_buffer("ppisp.moments", "float", ppisp_view_count * PPISP_PARAMS * 2),
             gradients=allocator.fixed_buffer("ppisp.gradients", PPISP_GRADIENT_SHARDS * PPISP_PARAMS),
         )
+        # 147 KiB per view for the bilateral grid (#76): its cells and AdaGrad's accumulator.
+        grid_values = ppisp_view_count * PPISP_GRID_CELLS * PPISP_GRID_CHANNELS if ppisp_grid else 1
+        ppisp.grid_cells = allocator.typed_buffer("ppisp.grid_cells", "float", grid_values)
+        ppisp.grid_accumulator = allocator.typed_buffer("ppisp.grid_accumulator", "float", grid_values)
+        ppisp.grid_gradients = allocator.fixed_buffer(
+            "ppisp.grid_gradients", PPISP_GRID_SHARDS * PPISP_GRID_CELLS * PPISP_GRID_SUMS if ppisp_grid else 1)
+        ppisp.grid_step = allocator.typed_buffer(
+            "ppisp.grid_step", "float", PPISP_GRID_CELLS * PPISP_GRID_SUMS if ppisp_grid else 1)
+    warp = _allocate_warp(allocator, warp_view_count, warp_grid) if warp_view_count else None
     grad_params = {name: allocator.fixed_buffer(
                        f"grad_buffers[{name}]",
                        max_splats if geometry_gradients or name not in GRAD_GEOMETRY_COMPONENTS else 1)
                    for name in GRAD_SCALAR_COMPONENTS}
+    seed_names = GRAD_2D_SEED_COMPONENTS + (("depth",) if depth_gradients else ())
     grad_seeds = {name: allocator.fixed_buffer(f"grad_2d_seed_buffers[{name}]", max_splats)
-                  for name in GRAD_2D_SEED_COMPONENTS}
+                  for name in seed_names}
+    depth = None
+    if depth_gradients:
+        depth = DepthResources(
+            image=allocator.tex(spy.Format.rg32_float, "depth_image"),
+            median_slot=allocator.tex(spy.Format.r32_uint, "median_slot"),
+            gradient=allocator.tex(spy.Format.r32_float, "dL_dM"))
     adam_state = allocator.typed_buffer("adam.state", types.adam, max_splats)
 
     grad_mean_2d_mag = allocator.fixed_buffer("densification.grad_mean_2d_mag", max_splats)
@@ -680,7 +750,7 @@ def allocate(
         primitive=primitive, scan=scan, sort=sort, raster=raster, sh=sh,
         backward=backward, gradients=gradients, loss=loss, adam=adam,
         densification=densification, mip=mip, eta=eta, structure=structure,
-        ppisp=ppisp,
+        ppisp=ppisp, warp=warp, depth=depth,
     )
 
 
@@ -774,7 +844,7 @@ class _AllocationCounter:
 
     def typed_buffer(self, label, dtype, *shape):
         from types import SimpleNamespace
-        stride = ({"uint": 4, "int": 4, "float": 4, "int64_t": 8, "uint2": 8, "float4": 16}[dtype]
+        stride = ({"uint": 4, "int": 4, "float": 4, "int64_t": 8, "uint2": 8, "float2": 8, "float4": 16}[dtype]
                   if isinstance(dtype, str)
                   else int(dtype.buffer_layout.reflection.stride))
         size = int(np.prod(shape)) * stride
@@ -802,7 +872,10 @@ class _AllocationCounter:
         self.total += self.pixels * {
             spy.Format.rgba32_float: 16,
             spy.Format.rgba8_unorm: 4,
+            spy.Format.rgba16_float: 8,
+            spy.Format.rg32_float: 8,
             spy.Format.r32_uint: 4,
+            spy.Format.r32_float: 4,
         }[fmt]
 
 
