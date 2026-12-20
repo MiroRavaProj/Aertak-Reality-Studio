@@ -78,11 +78,13 @@ def moved(before: np.ndarray, after: np.ndarray) -> float:
 
 class Refinement:
     """The rounds over one ``Tracks``: ``free`` the refined intrinsics (Keystone's free_indices);
-    ``focal_prior``: soft priors (camera, f0, sigma) on focal lengths (engine.sfm.bundle)."""
+    ``focal_prior``: soft priors (camera, f0, sigma) on focal lengths (engine.sfm.bundle); ``gps``: (each image's
+    GPS, NaN without; sigma in metres), soft priors on the centres (:meth:`centre_prior`)."""
 
-    def __init__(self, tracks: Tracks, options: Options, focal_prior=()) -> None:
+    def __init__(self, tracks: Tracks, options: Options, focal_prior=(), gps=None) -> None:
         self.tracks, self.state, self.options = tracks, tracks.state, options
         self.focal_prior = tuple(focal_prior)
+        self.gps = gps
         self.component = components(tracks.num_images, tracks.pair_images)
         self.known = np.zeros(len(self.state.params), bool)  # Cameras with nothing to refine: panoramas.
         if tracks.face_of is not None:
@@ -138,7 +140,7 @@ class Refinement:
         summary = bundle.bundle_adjust(s, free, constant_pose, fixed, constant_camera,
                                        max_iterations=o.ba_max_iterations, function_tolerance=o.ba_function_tolerance,
                                        direct_max=o.direct_max, cg_max_iterations=o.cg_max_iterations, eta=o.eta,
-                                       focal_prior=self.focal_prior)
+                                       focal_prior=self.focal_prior, centre_prior=self.centre_prior())
         t.import_points()
         self.bundles.append(summary)
         return summary
@@ -187,6 +189,21 @@ class Refinement:
     def centres(self) -> np.ndarray:
         return -np.einsum("nji,nj->ni", self.state.rotations, self.state.translations)
 
+    def centre_prior(self):
+        """(images, centres, sigma) holding each image with GPS near it: the GPS brought into the model by the
+        similarity that best fits the model's centres to it, the photos that fit it badly set aside, fitted
+        again before every adjustment. So the GPS holds what the matches leave loose, a piece joined by few of
+        them, and fights neither the gauge nor what they hold firmly."""
+        if self.gps is None:
+            return None
+        where, sigma = self.gps
+        centres = self.centres()
+        known = np.isfinite(where).all(1) & np.isfinite(centres).all(1)
+        if known.sum() < 3:
+            return None
+        s, turn, shift, _ = similarity(centres[known], where[known])
+        return np.flatnonzero(known), (where[known] - shift) @ turn / s, sigma / s
+
     def run(self, free) -> bool:
         """Refine the cameras in place over num_rounds rounds, and up to extra_rounds more while
         cameras still move; ``free``: the refined intrinsics. Returns whether any 3D points remain."""
@@ -231,13 +248,14 @@ def configure(tracks: Tracks, options: Options) -> None:
 
 
 def refine(tracks: Tracks, focal: bool, principal: bool, extra: bool, options: Options,
-           limit: int | None = None, focal_prior=()) -> bool:
+           limit: int | None = None, focal_prior=(), gps=None) -> bool:
     """keystone_sfm.gpu.refinement.refine on ``tracks``: focal, principal, extra say which
     intrinsics are refined (indices below ``limit``), ``focal_prior`` the soft priors (camera, f0,
-    sigma) on focal lengths. Returns whether any 3D points remain."""
+    sigma) on focal lengths, ``gps`` (each image's GPS, sigma in metres) on the centres. Returns whether any 3D
+    points remain."""
     configure(tracks, options)
     free = free_indices(tracks.state.model, focal, principal, extra, limit)
-    return Refinement(tracks, options, focal_prior).run(free)
+    return Refinement(tracks, options, focal_prior, gps).run(free)
 
 
 def squared_errors(tracks: Tracks, keypoints: np.ndarray, xyz: np.ndarray) -> np.ndarray:

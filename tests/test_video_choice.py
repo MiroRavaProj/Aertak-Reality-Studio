@@ -1,6 +1,7 @@
 """Choosing a video's photos: blur, repeats, deciding while reading, and the frames that are read."""
 from __future__ import annotations
 
+import dataclasses
 import math
 import random
 
@@ -301,3 +302,21 @@ def test_colour_is_made_with_the_videos_own_matrix(size, said, expected):
         given.colorspace = said
         bgr = frames._Decoded(given, 0.0, 0).colour()[0, 0]
         assert np.abs(bgr[::-1].astype(int) - expected).max() <= 1
+
+
+def test_along_a_gps_track_a_photo_every_so_many_metres_however_little_the_picture_moves():
+    """High up at speed the picture hardly moves (#125): the GPS caps the gaps in metres."""
+    from engine.survey.track import Sample, Track
+    speed = 15.0
+    fixes = Track([Sample(float(s), 45.0 + s * speed / 111195.0, 9.0) for s in range(30)], "test")
+    cs = [choice.Candidate(k, k / 4, 1.0) for k in range(4 * 25)]
+    rules = video.Rules(shift=video.SHIFT_360, rate=video.LEAST_360)
+    picture = choice.Flat([math.inf] + [0.0] * (len(cs) - 1)).far
+    gaps = []
+    for track, metres in ((None, video.METRES), (fixes, 0.0), (fixes, video.METRES)):
+        far = video.flown(picture, lambda k: cs[k].time, track, dataclasses.replace(rules, metres=metres))
+        w = choice.Walk(True, far, rules.shift, rules.rate)
+        kept = [c.time for x in cs for c, photo in w.feed(x) if photo] + [c.time for c, photo in w.finish() if photo]
+        gaps.append(max(np.diff(kept)))
+    assert gaps[0] == gaps[1] >= 2.0  # The time rule alone: 30 m and more.
+    assert gaps[2] * speed <= video.METRES + 0.25 * speed  # The next candidate past 20 m, at most.
