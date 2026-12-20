@@ -93,6 +93,11 @@ def build_parser() -> argparse.ArgumentParser:
                     help="force render width (overrides --downsample)")
     parser.add_argument("--height", type=int, default=None,
                     help="force render height (overrides --downsample)")
+    _shared(parser, "face_sets")
+    parser.add_argument("--eval-face-set", type=int, default=0, choices=(0, 1),
+                        help="360 panoramas held out for evaluation are scored on this set of faces: 0 (default), "
+                             "the cube, as before; 1, the turned cube, whose directions no set of a trained panorama "
+                             "is cut at (to compare --face-sets 1 and 2).")
     parser.add_argument("--common-size", action="store_true",
                     help="train every view at the scene's most common camera size, resampling the others "
                          "as earlier versions did (default: each view at its own camera's size)")
@@ -175,10 +180,13 @@ def build_parser() -> argparse.ArgumentParser:
                               "opacity (k from 0.5 to 0.55 over the run); the first half keeps the Adam moments.")
     recycle.add_argument("--densify-growth", choices=DENSIFY_GROWTHS, default=RecycleConfig.growth,
                          help="threshold (default): grow every splat over the gradient threshold and prune "
-                              "the dead on every tick. recycle: grow as many, but first move dead splats onto "
-                              "splits of live ones drawn by their gradient; only the last tick of the window "
-                              "compacts. budget: recycle, and grow the count by a factor g per tick instead of "
-                              "by the threshold. Simple densification only.")
+                              "the dead on every tick. recycle: as many splits, of live splats drawn by their "
+                              "gradient, but their second halves fill dead slots first, so the count stays "
+                              "the threshold's; the dead left over are pruned on every tick. budget: recycle, "
+                              "but keep the dead left over until the last tick of the window, and grow the "
+                              "count by a factor g per tick instead of by the threshold. With "
+                              "structure-aware densification, on the ticks between its "
+                              "structure passes.")
     recycle.add_argument("--recycle-churn", type=float, default=RecycleConfig.churn,
                          help="with --densify-growth recycle or budget: the most relocations (and, in budget, "
                               "growth) per tick, as a share of the splats. 0 = automatic, max(0.10, g - 1 + 0.05).")
@@ -212,6 +220,9 @@ def build_parser() -> argparse.ArgumentParser:
                             "(#68), so an opaque splat that stays hidden behind others explores too. Tracks the "
                             "peak, 4 B per splat.")
     parser.add_argument("--scale-reg", type=float, default=RegularizationConfig.scale_weight)
+    parser.add_argument("--flatness-reg", type=float, default=RegularizationConfig.flatness_weight,
+                        help="weight of w * mean(smallest scale): flat splats, each with a normal (its shortest "
+                             "axis), for surfaces and meshes; 0 = off")
     _shared(parser, "anisotropy_reg")
     _shared(parser, "export_cleanup")
     _shared(parser, "max_anisotropy")
@@ -240,6 +251,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--depth-points", type=float, default=LossConfig.depth_points_weight,
                         help="weight that pulls the rendered surface to the alignment's 3D points seen in each "
                              "photo (needs a COLMAP alignment with its observations); 0 = off")
+    parser.add_argument("--depth-distortion", type=float, default=LossConfig.depth_distortion_weight,
+                        help="weight that keeps what each pixel sees at one depth: the spread of ln(depth) along "
+                             "the ray, against floaters and haze in front of surfaces; 0 = off")
+    parser.add_argument("--normal-consistency", type=float, default=LossConfig.normal_consistency_weight,
+                        help="weight that holds the rendered normal (each splat's shortest axis) to the normal of "
+                             "the rendered depth, for smooth surfaces and meshes; best with --flatness-reg; 0 = off")
     parser.add_argument("--sky-model", default="", metavar="FILE",
                         help="SkyWater-Seg ONNX file: keep the photos' sky empty instead of learning it")
     _shared(parser, "lambda_ssim")

@@ -3,4 +3,4 @@
 The Gaussian splat trainer is one of the tools it runs."""
 
 APP_NAME = "Aertak Reality Studio"
-__version__ = "0.5.29"
+__version__ = "0.5.33"

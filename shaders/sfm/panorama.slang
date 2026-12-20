@@ -52,15 +52,19 @@ float4 cubic(float t)
     return w;
 }
 
-// faces: size x size pixels each, one after the other.
+// faces: size x size pixels each, one after the other. turns: each face's turn (engine.sfm.cube.turns), nine
+// numbers a face, row by row; the first six are FACES.
 [shader("compute")]
 [numthreads(8, 8, 1)]
 void cutFaces(uint3 tid: SV_DispatchThreadID, StructuredBuffer<uint> source, RWStructuredBuffer<uint> faces,
-              uniform uint2 from, uniform uint size, uniform float focal)
+              StructuredBuffer<float> turns, uniform uint2 from, uniform uint size, uniform float focal)
 {
     if (any(tid.xy >= size)) return;
+    uint t = 9u * tid.z;
+    float3x3 turn = float3x3(turns[t], turns[t + 1], turns[t + 2], turns[t + 3], turns[t + 4], turns[t + 5],
+                             turns[t + 6], turns[t + 7], turns[t + 8]);
     float3 d = float3((float2(tid.xy) + 0.5 - 0.5 * float(size)) / focal, 1.0);
-    d = mul(d, FACES[tid.z]);  // Back to the panorama's frame.
+    d = mul(d, turn);  // Back to the panorama's frame.
     float u = (arctan(d.x, d.z) / (2.0 * PI) + 0.5) * float(from.x) - 0.5;
     float v = (arctan(d.y, length(d.xz)) / PI + 0.5) * float(from.y) - 0.5;
     int x = int(floor(u)), y = int(floor(v));

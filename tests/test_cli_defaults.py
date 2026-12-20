@@ -39,6 +39,8 @@ EXPECTED_DEFAULTS = {
     "downsample": None,
     "width": None,
     "height": None,
+    "face_sets": 2,
+    "eval_face_set": 0,
     "common_size": False,
     "preview_every": 0,
     # Loss/PSNR sampling for the viewer's LOSS graph and log lines; each tick re-renders. 0 = off.
@@ -90,6 +92,9 @@ EXPECTED_DEFAULTS = {
     "w_alpha": 0.0,
     "w_solid": 0.1,
     "depth_points": 0.0,
+    "depth_distortion": 0.0,
+    "normal_consistency": 0.0,
+    "flatness_reg": 0.0,
     "lambda_ssim": 0.3,
     "max_splats": 2_600_000,
     "max_sort_pairs": None,

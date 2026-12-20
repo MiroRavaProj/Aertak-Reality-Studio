@@ -2,6 +2,58 @@
 
 Each release's section here is the top of its release page on GitHub.
 
+## 0.5.33
+
+This version is for Windows. The Mac app stays at 0.5.2 for now.
+
+Nothing changes unless you turn something on. The three new options are off by default, and with them off the models come out as with 0.5.32.
+
+**New**, geometry options for the trainer (#52), for surface work such as meshing:
+- `--depth-distortion WEIGHT` gathers each ray's weight at one depth. On Charlie, weight 1 brings the held-out photos' depth slightly closer to the alignment's points, at the same colour. It costs Paestum 0.8 dB, and at 0.1 Papi gains 0.3 dB while Paestum loses 0.2 dB.
+- `--flatness-reg WEIGHT` turns splats into flat discs, each with a normal. At 10,000,000, a third of Charlie's splats become flat at about the same colour.
+- `--normal-consistency WEIGHT` holds the normal the splats render to the normal of the depth they render. Use it together with flat splats. On Charlie with `--flatness-reg 10000000`, weight 0.04 brings the median depth error from 0.38% to 0.29% of the distance, at the same PSNR (23.94 dB against 23.92) and a slightly lower SSIM.
+- None of the three helped every scene, so plain training does not use them. See [meshes](docs/meshes.md).
+
+## 0.5.32
+
+This version is for Windows. The Mac app stays at 0.5.2 for now.
+
+Nothing changes in alignment or training: on Charlie, Papi and Paestum the models come out the same as with 0.5.30. Everything new is in the **Mesh** step, which runs only when you ask for it.
+
+**New**, meshes (#61 to #64):
+- **Mesh presets.** **Fast mesh** (quick alignment and training, then a draft surface mesh), **Survey mesh** (orthophoto, surface model and a surface mesh) and **3D mesh** (quality training, then a volume mesh). Balanced and Maximum are as before: a mesh is a tick away in their steps. Right-click a model > **Make the mesh** adds one to a finished model.
+- **Seeing the mesh.** In the web pages and in shared links, the 3D view shows the mesh over the splats, or alone: **Wireframe**, and **Height** to stretch a surface mesh. Studio lists **Mesh** under a model's products, with **Open folder** and **Open in browser**. Downloads and **Export...** include the mesh files.
+- **Textured 3D meshes.** A volume mesh now has a texture, baked on the graphics card from the model seen from every training photo: each texel takes the views that see it most squarely and closest, never one where something stands in front. A large mesh is cut into tiles of at most a million triangles, each with its own texture. **Colour** chooses texture, per vertex, or none. On Charlie, the whole textured mesh takes about 9 minutes.
+- **Cleaner triangles.** Thin slivers are flipped or collapsed away, and the simplification follows the photos: a part seen only from far away is simplified more than one seen up close.
+- **More files.** STL for 3D printing. **Coordinates: absolute** (advanced) writes UTM coordinates into OBJ (to the millimetre) and PLY (double precision); GLB stays relative to the site origin, which is written beside each file. **Most triangles** (advanced) caps the size. Vertex colours in GLB now look as in the photos in every viewer. Photos without GPS give a mesh in the model's own units, with no coordinate system, as before.
+- `scripts/mesh_accuracy.py` measures a mesh against another program's model of the same photos (#65).
+
+## 0.5.31
+
+This version is for Windows. The Mac app stays at 0.5.2 for now.
+
+On the benchmark against 0.5.28, ordinary photos train as before: Charlie and Paestum are identical, and Papi is 0.03 dB lower, within the limits. On Big Sur, 100 real 360° panoramas, training is 0.17 dB better for 2.9 % more time, alignment is 8.6 % faster, and graphics memory is the same.
+
+**Better**, for 360° panoramas (#57):
+- **Two cubes of faces.** Training also uses a second cube of six faces, turned so that its corners fall on the middles of the first cube's faces. Every direction is then close to the middle of a face, so a 360° model looks as sharp when you turn around in it as straight ahead. On Big Sur, scored on the turned cube, the model is 1.9 dB better than with one cube. It costs about 8 % more training time on scenes with panoramas, and the same graphics memory. **360° face sets** (training, advanced) or `--face-sets 1` trains one cube, as before. When the pictures of the second cube would take more than half the free memory, training uses one cube and says so.
+- **Panoramas that don't cover the whole sphere are aligned and trained.** Their place on the sphere comes from their GPano tags, or from the black rows at their top and bottom. What they don't show is left out of the matching and of training. One showing less than a quarter of the sphere's height is still left out, with a line in the log.
+- **Videos from Insta360 and Antigravity 360° cameras bring their GPS.** These cameras write it at the end of the `.insv` file, after the video. The frames taken from such a video are now placed by it.
+
+**Faster**
+- **No face pictures on disk.** An alignment no longer writes six JPEGs per panorama: training cuts the faces from the panorama itself when it reads it. **Write 360° faces as pictures** (alignment, advanced, off by default) still writes them, for other programs. Projects with face pictures open as before.
+
+## 0.5.30
+
+This version is for Windows. The Mac app stays at 0.5.2 for now.
+
+On the benchmark against 0.5.26, training gives the same results: Charlie, Paestum and Frana are identical, and Papi, which aligns its own photos, is 0.02 dB higher. Alignment and training times are within 2 %, and graphics memory is the same.
+
+**Better**, for the splat recycling options, still off by default:
+- **Recycling works with structure-aware densification.** `--densify-growth recycle` and `budget` now also run with `--densify-mode structure`, on the steps between its structure passes. A splat that is moved keeps no score from the slot it fills (#69).
+- **Recycling keeps the splat count of ordinary growth.** `--densify-growth recycle` splits as many busy splats as are over the gradient threshold, no more. The second halves fill the slots of splats that never show first, and the empty slots left over are pruned at every step, as ordinary growth prunes them. Before, the model grew past the usual count, so recycling did not compare fairly with plain growth (#69).
+
+Recycling and `--split-rule long-axis` stay off. On the four benchmark scenes, both together are the best on Charlie, Papi and the Campogalliano farm, by 0.35 to 0.6 dB. But on Campogalliano they leave more splats under the ground: the area covered by splats more than 2 m below the surface grows from 0.145 to 0.228. Recycling alone is 0.13 dB lower on Paestum. On a scene without floater trouble, `--densify-growth recycle --split-rule long-axis` is worth trying.
+
 ## 0.5.29
 
 This version is for Windows. The Mac app stays at 0.5.2 for now.

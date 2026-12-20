@@ -88,3 +88,30 @@ def test_anisotropy_reg_pulls_needles_round(gpu_device):
     expected = np.array([[0, 0, 0], [d, -d, 0], [-d, 0, d]], dtype=np.float64)
     quantum = 1.0 / fixed_point_format(p.slang_session).scale
     np.testing.assert_allclose(got, expected, atol=max(1e-4, 1.1 * quantum))
+
+
+def test_flatness_reg_shrinks_only_the_smallest_axis(gpu_device):
+    """w * mean(smallest scale) (#52): d/d log_scale is w * s_min / n on the shortest axis and nothing on the
+    others, so splats flatten into discs; it adds to the elongation hinge on the same axis."""
+    W = 3.0
+    p = TestPipeline(
+        device=gpu_device, width=16, height=16, max_splats=16,
+        regularization_config=RegularizationConfig(flatness_weight=W, anisotropy_weight=0.5, max_anisotropy=10.0),
+        loss_config=LossConfig(ssim_weight=0.0, alpha_weight=0.0),
+    )
+    scene = _scene()
+    scales = np.array([[0.3, 0.2, 0.4], [0.5, 0.01, 0.2], [0.05, 0.3, 0.1]], dtype=np.float32)
+    scene["log_scales"] = np.log(scales)
+    p.set_primitive_from_numpy(**scene)
+    p.optimizer.zero_grad()
+    p.regularize()
+    gpu_device.wait_for_idle()
+    g = p.read_gradients()
+    n = 3
+    got = np.stack([g["log_scale_x"][:n], g["log_scale_y"][:n], g["log_scale_z"][:n]], axis=1)
+    expected = np.zeros((n, 3))
+    for i, lo in enumerate(scales.argmin(axis=1)):
+        expected[i, lo] = W * scales[i, lo] / n
+    expected[1] += [0.5 / n, -0.5 / n, 0.0]   # the needle (50:1) also gets the elongation hinge
+    quantum = 1.0 / fixed_point_format(p.slang_session).scale
+    np.testing.assert_allclose(got, expected, rtol=1e-5, atol=max(1e-4, 2.1 * quantum))

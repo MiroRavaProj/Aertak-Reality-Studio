@@ -495,6 +495,17 @@ class StudioLink:
             self.hub.app._viewer.stop()
         self.ask(change)
 
+    def open_in_browser(self, project_id: str, chunk_id: str, item_id: str) -> None:
+        """Open a model in the web viewer, through its share link (no login on this PC's browser). Only with
+        the web pages on: turning them on opens Aertak to the network, which is the user's choice."""
+        def open_it(client):
+            self.settings = client.get("/settings")
+            if not self.settings["web_on"]:
+                raise ServiceError("Turn on the web pages in Settings first: the browser opens the model there.")
+            token = client.post("/shares", project=project_id, chunk=chunk_id, item=item_id)["token"]
+            webbrowser.open(f"http://127.0.0.1:{self.settings['address'].rsplit(':', 1)[-1]}/s/{token}")
+        self.ask(open_it)
+
     def pick_folders(self, title: str, then, several: bool = True, start: str = "") -> None:
         """Ask for folders, then call ``then(paths)`` on this module's thread."""
         def ask(_client):
@@ -587,7 +598,7 @@ class StudioLink:
         self.ask(ask)
 
     def export(self, item: dict, to: str) -> None:
-        """Copy a model and its orthophoto to a folder."""
+        """Copy a model, its orthophoto, surface model and mesh to a folder."""
         place, target = Path(item["products"]), Path(to)
 
         def copy() -> None:
@@ -600,7 +611,14 @@ class StudioLink:
                 for f in files:
                     shutil.copy2(f, target / (f"{label}.ply" if f.suffix == ".ply" else f"{label} {f.name}"
                                               if f.suffix != ".vrt" else f.name))
-                self.say(f"Copied {len(files)} files to {target}")
+                count = len(files)
+                if item.get("mesh_folder"):  # a folder of its own: OBJ files name their materials and textures
+                    meshes = [f for f in sorted(Path(item["mesh_folder"]).iterdir()) if f.is_file()]
+                    (target / f"{label} mesh").mkdir(exist_ok=True)
+                    for f in meshes:
+                        shutil.copy2(f, target / f"{label} mesh" / f.name)
+                    count += len(meshes)
+                self.say(f"Copied {count} files to {target}")
             except OSError as error:
                 self.say(str(error), bad=True)
         threading.Thread(target=copy, daemon=True, name="aertak-export").start()

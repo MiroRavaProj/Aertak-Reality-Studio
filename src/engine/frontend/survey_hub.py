@@ -561,6 +561,7 @@ class SurveyController:
             prepared = None
             if seed is not None:
                 prepared = load_colmap(scene_dir, init_opacity=self.app.args.init_opacity,
+                                       face_sets=int(getattr(self.app.args, "face_sets", 1)),
                                        common_size=getattr(self.app.args, "common_size", False))
                 stack.callback(self.hub._end_refine)
                 seed = P.shifted(seed, -np.asarray(prepared.origin))

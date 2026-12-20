@@ -117,6 +117,10 @@ class LossConfig:
     solid_weight: float = 0.0
     # Pulls the rendered surface (the median depth) to the alignment's points seen in each photo (#52); 0 = off.
     depth_points_weight: float = 0.0
+    # Keeps the weight along each ray together: the weighted variance of ln(depth) per pixel (#52); 0 = off.
+    depth_distortion_weight: float = 0.0
+    # Holds the rendered normal (the splats' shortest axes) to the normal of the rendered depth (#52); 0 = off.
+    normal_consistency_weight: float = 0.0
 
 
 # The base-colour range pulls a colour below 0 back this many times harder than one above 1.
@@ -133,6 +137,8 @@ class RegularizationConfig:
     scale_weight: float = 0.0
     anisotropy_weight: float = 0.0
     max_anisotropy: float = 10.0
+    # w * mean(smallest scale) (#52): flat splats, each with a normal (its shortest axis). 0 = off.
+    flatness_weight: float = 0.0
     # Decoupled decay per step of the SH rest coefficients at band 1; band l decays l(l+1)/2 times
     # faster, so the bands that can tell one photo's direction from its neighbours cost most. 0 = off.
     sh_smoothness: float = 0.0
@@ -243,7 +249,7 @@ class DeadSplatConfig:
 # --split-rule (#69): how a densify tick splits a splat.
 SPLIT_RULES = ("3dgs", "long-axis")
 # --densify-growth (#69): "threshold" grows every splat over the gradient threshold and prunes the dead, as
-# before; "recycle" grows as many, but first moves dead splats onto splits of live ones; "budget" recycles too
+# before; "recycle" makes as many splits, but their second halves fill dead slots first; "budget" recycles too
 # and grows the count by a factor per tick instead of by the threshold.
 DENSIFY_GROWTHS = ("threshold", "recycle", "budget")
 # The long-axis split gives each half k times the parent's opacity, k going linearly from the first to the
@@ -343,20 +349,27 @@ class MeanNoiseConfig:
 def tracking_buffers(dead: DeadSplatConfig | None, opacity_reg: float = 0.0,
                      view_size: ViewSizeConfig | None = None,
                      mean_noise: MeanNoiseConfig | None = None,
-                     depth_loss: bool = False) -> dict[str, bool]:
+                     depth_loss: bool = False, depth_distortion: bool = False,
+                     depth_normals: bool = False) -> dict[str, bool]:
     """Which optional per-splat buffers a run allocates at full size, keyed as ``buffers.allocate`` takes them.
 
     ``peak_weight`` and ``last_rendered`` (#68) are 4 B per splat each; the opacity regularizer (#70) and the
     exploration noise (#72) act only on the splats rendered this step, so they need the rendered step too, and
     the noise's peak gate the peak. ``view_size`` (#71) is the two view distances, 8 B per splat.
-    ``depth_gradients`` (#52), only with a depth loss: its seed, 4 or 8 B per splat, and 16 B per pixel."""
+    ``depth_gradients`` (#52), only with a depth loss: its seed, 4 or 8 B per splat, and 16 B per pixel;
+    ``depth_distortion`` adds 12 B per pixel and 8 B per checkpoint; ``depth_normals`` 48 B per pixel, 16 B per
+    checkpoint and 16 B plus three seeds per splat."""
     dead = dead or DeadSplatConfig()
     noise = mean_noise or MeanNoiseConfig()
     sizes = {"view_size": view_size is not None and view_size.tracked,
              "peak_weight": dead.tracks_peak or noise.peak_gate,
              "last_rendered": dead.enabled or opacity_reg > 0.0 or noise.enabled}
-    if depth_loss:
+    if depth_loss or depth_distortion or depth_normals:
         sizes["depth_gradients"] = True
+    if depth_distortion:
+        sizes["depth_distortion"] = True
+    if depth_normals:
+        sizes["depth_normals"] = True
     return sizes
 
 
@@ -457,6 +470,10 @@ class ShaderSpecialization:
     splat_profile_onset: float = 0.0
     # The backward's depth gradient (#50), only with a depth loss: RASTER_DEPTH.
     raster_depth: bool = False
+    # The depth distortion's sums in the depth forward and its terms in the backward (#52): DEPTH_DISTORTION.
+    depth_distortion: bool = False
+    # The normal consistency's sums and terms (#52): DEPTH_NORMALS.
+    depth_normals: bool = False
 
 
 @dataclass(frozen=True)

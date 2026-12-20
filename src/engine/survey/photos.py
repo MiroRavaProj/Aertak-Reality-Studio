@@ -24,9 +24,6 @@ _XMP = {"rel_alt": re.compile(rb'RelativeAltitude="([-+\d.]+)"'),
         "pitch": re.compile(rb'GimbalPitchDegree="([-+\d.]+)"'),
         "roll": re.compile(rb'GimbalRollDegree="([-+\d.]+)"'),
         "yaw": re.compile(rb'(?:GimbalYawDegree|FlightYawDegree)="([-+\d.]+)"')}
-_GPANO = {key: re.compile(rb'GPano:' + key.encode() + rb'\s*(?:=\s*["\']|>)\s*([^"\'<]+)') for key in (
-    "ProjectionType", "FullPanoWidthPixels", "FullPanoHeightPixels", "CroppedAreaImageWidthPixels",
-    "CroppedAreaImageHeightPixels")}
 PANORAMAS = ("auto", "all", "never")  # Which photos are panoramas: see panorama_kind.
 
 
@@ -48,7 +45,7 @@ class Photo:
     xyz: tuple[float, float, float] | None = None
     camera: str = ""
     panorama: bool = False
-    partial: bool = False  # A panorama that is not the whole sphere: not usable.
+    partial: bool = False  # A panorama that shows too little of the sphere, or does not say what part: not usable.
     exposure: float | None = None  # log2(t ISO / N^2) from EXIF (:func:`exposure_of`); None when not recorded.
 
     @property
@@ -76,7 +73,9 @@ def _timestamp(text: str | None, subsec: str | None) -> float | None:
 
 
 def panorama_kind(path: Path, head: bytes, width: int, height: int, focal: bool, which: str = "auto") -> str:
-    """``whole`` for a 360 panorama, ``part`` for one that does not cover the sphere, else "".
+    """``whole`` for a 360 panorama, ``part`` for one that shows a part of the sphere large enough to use (its
+    place is :func:`engine.sfm.cube.place`), ``unusable`` for a part too small or one whose GPano block says
+    too little, else "".
 
     ``auto`` believes the GPano block; without one, a photo exactly twice as wide as high that records
     no focal length is a panorama when its edges continue each other. ``all`` takes every photo of
@@ -84,16 +83,11 @@ def panorama_kind(path: Path, head: bytes, width: int, height: int, focal: bool,
     if which == "never":
         return ""
     double = abs(width - 2 * height) <= 2
-    found = {k: m[1].strip().decode("ascii", "replace") for k, rx in _GPANO.items() if (m := rx.search(head))}
-    if found.get("ProjectionType", "").lower() == "equirectangular":
-        def covers(full: str, cropped: str) -> bool:
-            try:
-                return float(found[cropped]) >= 0.99 * float(found[full])
-            except (KeyError, ValueError):
-                return True
-        whole = (double and covers("FullPanoWidthPixels", "CroppedAreaImageWidthPixels")
-                 and covers("FullPanoHeightPixels", "CroppedAreaImageHeightPixels"))
-        return "whole" if whole else "part"
+    if cube.gpano(head).get("ProjectionType", "").lower() == "equirectangular":
+        where = cube.place_of(head, width, height)
+        if where is None or where.share < cube.LEAST_COVER:
+            return "unusable"
+        return "whole" if where.whole and double else "part"
     if not double or (which != "all" and focal):
         return ""
     if which == "all":
@@ -150,13 +144,13 @@ def read_photo(path: Path, root: Path | None = None, label: str = "", need_gps: 
         order = _timestamp(sub.get(36867), sub.get(37521)) or 0.0
     camera = _camera(rel, exif, sub, width, height)
     kind = panorama_kind(path, head, width, height, bool(camera.split("|")[2].strip("0.")), panoramas)
-    if kind == "whole":  # It looks everywhere: what it says of a gimbal is not its direction.
+    if kind in ("whole", "part"):  # It looks all around: what it says of a gimbal is not its direction.
         name, camera = cube.photo_name(name), f"{camera}|360"
         xmp["pitch"] = xmp["yaw"] = xmp["roll"] = None
     return Photo(path=path, name=name, lat=lat, lon=lon, alt=alt, width=width, height=height,
                  stream=stream, order=order, rel_alt=xmp["rel_alt"], pitch=xmp["pitch"],
                  yaw=xmp["yaw"], roll=xmp["roll"], camera=camera,
-                 panorama=kind == "whole", partial=kind == "part", exposure=exposure_of(exif, sub))
+                 panorama=kind in ("whole", "part"), partial=kind == "unusable", exposure=exposure_of(exif, sub))
 
 
 EXPOSURE_TIME, F_NUMBER, ISO = 0x829A, 0x829D, 0x8827

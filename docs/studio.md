@@ -34,7 +34,12 @@ Choose a preset and press **Start**. Work goes on if you close the window; open 
 | Fast GS, Medium GS, High-res GS | the 3D model only |
 | Balanced | 3D model, orthophoto and surface model |
 | Maximum | everything, at the highest quality |
+| Fast mesh | a surface mesh of the ground and roofs, quickly |
+| Survey mesh | 3D model, orthophoto, surface model and the surface mesh |
+| 3D mesh | a mesh with walls and overhangs, for photos taken all around |
 | Align only | camera positions |
+
+Balanced and Maximum make no mesh: tick the Mesh step to add one. See [Meshes](#meshes).
 
 A preset is only a batch: it runs its ticked steps one after another. Every step also has its own
 **Run** button, so that after, say, Fast GS you can make the orthophoto of that model, then the surface
@@ -183,6 +188,12 @@ circle, through the lens the alignment found.
 holds it overhead. The ground there comes from the other panoramas; where none shows it from the side, as under a
 drone that hardly moved, the model and the orthophoto have a hole.
 
+Training cuts the faces it learns from straight from each panorama's file, with nothing written in between; turn
+on **Write 360° faces as pictures** to have them in the project's folder for another program. **360° face sets**
+in the training step's advanced settings trains on a second, turned cube of faces as well (on by default), so
+that no part of the view always falls at the edge of a face. It doubles the memory the panoramas' pictures take;
+when that would be more than half the RAM free, training uses one cube and says so.
+
 ## Photos without GPS
 
 **When only some lack it**, nothing needs to be set. The photos with GPS (at least 3) place the survey on the map,
@@ -323,7 +334,29 @@ same views. A shared link shows the model and its maps, not the photos. Objects 
 | `/s/TOKEN/orthophoto/tiles.json` | the area and the zoom levels of the tiles |
 
 Anyone on the network who has a link can look; **Stop sharing** ends it. The `.rad` copy is made the first
-time a model is viewed or shared, next to the model, which is not changed.
+time a model is viewed or shared, next to the model, which is not changed. A model with a mesh shows it in the
+3D view of the page and of the shared link alike.
+
+## Meshes
+
+The **Mesh** step makes a triangle mesh of a model: **Surface** (2.5D, the ground and roofs seen from above,
+textured by the orthophoto) or **Volume** (3D, walls and overhangs too). [Meshes](meshes.md) says what each can
+and cannot show, and what the files are.
+
+- **Presets**: Fast mesh, Survey mesh, 3D mesh. Any other preset gets one by ticking the step; on a finished
+  model, its **Run** button, or right-click the model > **Make the mesh**.
+- **Photos taken straight down.** When nearly all the photos (90 %) look within 10 degrees of straight down, the
+  Mesh step's settings say so for the Volume method: it would look like the surface mesh and take longer.
+- **In Studio** the model's row lists **Mesh** under its products: **Open folder**, or **Open in browser**, which
+  opens the model's shared link in the web viewer (with the web pages on). Studio's own 3D view shows the splats.
+- **In the browser** the 3D view loads the mesh over the splats: **Splats and mesh**, **Mesh** or **Splats**;
+  **Wireframe** shows the triangles; **Height** stretches a surface mesh up to five times. A large mesh comes in
+  tiles: the ones nearest the camera are loaded first, at most 24 at a time.
+- **Downloads**: the model's files list the mesh files; **Export...** copies them into a folder of their own.
+- **Command line**: `--step mesh:method=volume,detail=full`, like any other step.
+- **REST**: the model's `.../view` lists `meshes`, each with its method, triangles, formats, files and sizes,
+  and its tiles with a link to each GLB (`.../view/mesh/NAME.glb`, `/s/TOKEN/mesh/NAME.glb` when shared). Only
+  the GLBs that `mesh.json` lists are served there; all the files download through `/projects/ID/files/...`.
 
 ## Adding a tool
 

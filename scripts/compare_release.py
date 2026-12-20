@@ -55,8 +55,11 @@ SOURCES = {
     "papi": Path(r"D:\Metashape\papi_test\papi_test"),
     "paestum": Path(r"D:\Aertak Datasets\paestum-116-v1.zip"),
     "frana": Path(r"D:\Aertak Baseline\frana-v1\Frana.m4v"),
+    "bigsur": Path(r"D:\Datasets\BigSur-360\images"),
 }
 DATASETS = ("charlie", "papi", "paestum")
+# Only when asked (--bigsur), for the 360 groups: 100 real 360 panoramas of 7680 x 3840 (CC BY 4.0).
+OPTIONAL_DATASETS = ("bigsur",)
 # Run only when asked (--frana), seed 0 only: a video of a large scene, about 6 million splats.
 EXTRA_DATASETS = ("frana",)
 PHOTO_SUFFIXES = {".jpg", ".jpeg", ".png", ".tif", ".tiff", ".dng"}
@@ -83,8 +86,9 @@ RECORD_FIELDS = ("align_wall_s", "registered", "photos", "train_wall_s", "splats
 
 # ---------------------------------------------------------------- data
 
-def prepare(data: Path, frana: bool = False) -> dict[str, Path]:
-    """The datasets' copies under ``data``, made when missing; the sources are only read."""
+def prepare(data: Path, frana: bool = False, optional: tuple[str, ...] = ()) -> dict[str, Path]:
+    """The datasets' copies under ``data``, made when missing, with those of ``optional`` that are named; the
+    sources are only read."""
     data.mkdir(parents=True, exist_ok=True)
     charlie = data / "charlie-88-v1"
     for part in ("photos", "training/scene"):
@@ -102,6 +106,9 @@ def prepare(data: Path, frana: bool = False) -> dict[str, Path]:
                     with archive.open(member) as src, open(target, "wb") as dst:
                         shutil.copyfileobj(src, dst)
     folders = {"charlie": charlie, "papi": papi, "paestum": paestum}
+    if "bigsur" in optional:
+        folders["bigsur"] = data / "bigsur-100"
+        _copy_tree(SOURCES["bigsur"], folders["bigsur"] / "photos")
     if frana:
         folders["frana"] = _prepare_frana(data / "frana")
     for name, folder in folders.items():
@@ -746,7 +753,7 @@ def write_results(out: Path, records: list[dict], sides: dict[str, str], version
              "includes starting Python. Peak VRAM is the dedicated video memory of our own processes "
              "(Windows' GPU Process Memory counter).", ""]
     lines += [*sides.get("notes", []), ""] if sides.get("notes") else []
-    datasets = [d for d in DATASETS + EXTRA_DATASETS if any(r["dataset"] == d for r in main)]
+    datasets = [d for d in DATASETS + OPTIONAL_DATASETS + EXTRA_DATASETS if any(r["dataset"] == d for r in main)]
     failures: dict[str, list[str]] = {}
     for dataset in datasets:
         lines += [f"## {dataset.capitalize()}", ""]
@@ -804,7 +811,9 @@ def write_results(out: Path, records: list[dict], sides: dict[str, str], version
 def run(a: argparse.Namespace) -> None:
     out = a.out
     out.mkdir(parents=True, exist_ok=True)
-    data = prepare(a.data)
+    if getattr(a, "bigsur", False) and "bigsur" not in a.datasets:
+        a.datasets = [*a.datasets, "bigsur"]
+    data = prepare(a.data, optional=tuple(d for d in a.datasets if d in OPTIONAL_DATASETS))
     sides = {"before": checkout("before", a.before, out, a.before_python),
              "after": checkout("after", a.after, out, a.after_python)}
     for c in sides.values():
@@ -927,7 +936,7 @@ def seed(folders: list[Path], data: Path, as_ref: str = "", root: Path | None = 
     if as_ref and not target:
         raise SystemExit(f"{as_ref} is not a git ref of {repo}")
     folders_by_name = {"charlie": data / "charlie-88-v1", "papi": data / "papi-45", "paestum": data / "paestum-116-v1",
-                       "frana": data / "frana"}
+                       "bigsur": data / "bigsur-100", "frana": data / "frana"}
     kept = 0
     for folder in folders:
         for record in json.loads((folder / "runs.json").read_text(encoding="utf-8")):
@@ -981,6 +990,9 @@ def main() -> None:
                    help="run the before side even when it is cached, and refresh the cache")
     c.add_argument("--frana", action="store_true",
                    help="also Frana (a video, about 6M splats), seed 0 only: for the releases the plan names")
+    c.add_argument("--bigsur", action="store_true",
+                   help="also Big Sur (100 real 360 panoramas, 7680 x 3840), with the seeds of the others: for the "
+                        "360 groups")
     c.add_argument("--version", default="", help="for the title of results.md")
     c = sub.add_parser("report")
     c.add_argument("out", type=Path)
