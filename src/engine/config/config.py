@@ -243,7 +243,7 @@ class DeadSplatConfig:
 # --split-rule (#69): how a densify tick splits a splat.
 SPLIT_RULES = ("3dgs", "long-axis")
 # --densify-growth (#69): "threshold" grows every splat over the gradient threshold and prunes the dead, as
-# before; "recycle" grows as many, but first moves dead splats onto splits of live ones; "budget" recycles too
+# before; "recycle" makes as many splits, but their second halves fill dead slots first; "budget" recycles too
 # and grows the count by a factor per tick instead of by the threshold.
 DENSIFY_GROWTHS = ("threshold", "recycle", "budget")
 # The long-axis split gives each half k times the parent's opacity, k going linearly from the first to the

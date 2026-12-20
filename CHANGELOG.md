@@ -2,6 +2,96 @@
 
 Each release's section here is the top of its release page on GitHub.
 
+## 0.5.31
+
+This version is for Windows. The Mac app stays at 0.5.2 for now.
+
+On the benchmark against 0.5.28, ordinary photos train as before: Charlie and Paestum are identical, and Papi is 0.03 dB lower, within the limits. On Big Sur, 100 real 360° panoramas, training is 0.17 dB better for 2.9 % more time, alignment is 8.6 % faster, and graphics memory is the same.
+
+**Better**, for 360° panoramas (#57):
+- **Two cubes of faces.** Training also uses a second cube of six faces, turned so that its corners fall on the middles of the first cube's faces. Every direction is then close to the middle of a face, so a 360° model looks as sharp when you turn around in it as straight ahead. On Big Sur, scored on the turned cube, the model is 1.9 dB better than with one cube. It costs about 8 % more training time on scenes with panoramas, and the same graphics memory. **360° face sets** (training, advanced) or `--face-sets 1` trains one cube, as before. When the pictures of the second cube would take more than half the free memory, training uses one cube and says so.
+- **Panoramas that don't cover the whole sphere are aligned and trained.** Their place on the sphere comes from their GPano tags, or from the black rows at their top and bottom. What they don't show is left out of the matching and of training. One showing less than a quarter of the sphere's height is still left out, with a line in the log.
+- **Videos from Insta360 and Antigravity 360° cameras bring their GPS.** These cameras write it at the end of the `.insv` file, after the video. The frames taken from such a video are now placed by it.
+
+**Faster**
+- **No face pictures on disk.** An alignment no longer writes six JPEGs per panorama: training cuts the faces from the panorama itself when it reads it. **Write 360° faces as pictures** (alignment, advanced, off by default) still writes them, for other programs. Projects with face pictures open as before.
+
+## 0.5.30
+
+This version is for Windows. The Mac app stays at 0.5.2 for now.
+
+On the benchmark against 0.5.26, training gives the same results: Charlie, Paestum and Frana are identical, and Papi, which aligns its own photos, is 0.02 dB higher. Alignment and training times are within 2 %, and graphics memory is the same.
+
+**Better**, for the splat recycling options, still off by default:
+- **Recycling works with structure-aware densification.** `--densify-growth recycle` and `budget` now also run with `--densify-mode structure`, on the steps between its structure passes. A splat that is moved keeps no score from the slot it fills (#69).
+- **Recycling keeps the splat count of ordinary growth.** `--densify-growth recycle` splits as many busy splats as are over the gradient threshold, no more. The second halves fill the slots of splats that never show first, and the empty slots left over are pruned at every step, as ordinary growth prunes them. Before, the model grew past the usual count, so recycling did not compare fairly with plain growth (#69).
+
+Recycling and `--split-rule long-axis` stay off. On the four benchmark scenes, both together are the best on Charlie, Papi and the Campogalliano farm, by 0.35 to 0.6 dB. But on Campogalliano they leave more splats under the ground: the area covered by splats more than 2 m below the surface grows from 0.145 to 0.228. Recycling alone is 0.13 dB lower on Paestum. On a scene without floater trouble, `--densify-growth recycle --split-rule long-axis` is worth trying.
+
+## 0.5.29
+
+This version is for Windows. The Mac app stays at 0.5.2 for now.
+
+On the benchmark against 0.5.26, training uses about 120 MB less graphics memory, and alignment and training times are within 1 %. The scores are the same within 0.01 dB on Charlie, Paestum and Frana. Papi's held-out PSNR is 0.1 dB lower, but after fitting each render's colour to its photo it is 0.03 dB higher: the change is a slight shift in colour, not lost detail.
+
+**Better**
+- **Training keeps the optimizer state of the colour detail in 8 bits.** The spherical harmonics that give each splat its view-dependent colour are most of a splat's numbers, and Adam keeps two moments for each. These moments are now stored in 8 bits, while every other parameter keeps its moments in 16 bits. Peak memory goes from 4,290 to 4,170 MB on Charlie, from 3,338 to 3,219 MB on Papi, from 4,271 to 4,152 MB on Paestum and from 13,023 to 12,900 MB on Frana. Steps in the Studio and the service train this way from now on; a project in the trainer keeps the precision it was saved with, and `--adam-moments bf16` gives the 16-bit moments back (#98).
+
+## 0.5.28
+
+This version is for Windows. The Mac app stays at 0.5.2 for now.
+
+On the benchmark against 0.5.26 the scores are the same to the last digit on Charlie and Paestum, and alignment and training are within 1 %. One run on Papi trains slightly differently, 0.04 dB better, because the photo's exposure and colour corrections now add up their sums in a different order on the graphics card.
+
+**Faster**
+- **Local photo corrections and the calibration warp now cost little to turn on.** Both stay off by default, but they no longer slow training much. On an RTX 4090, Charlie trains at 4.8 ms per step:
+
+| | 0.5.22 | 0.5.28 |
+|---|---|---|
+| Local corrections (`--ppisp-grid`) | +25 % | +4.8 % |
+| Calibration warp (`--calibration-warp`) | +8 % | +2.5 % |
+| Both | +33 % | +9.3 % |
+
+  The local corrections now add each group of 64 pixels up on the chip before writing to the grid, instead of every pixel walking through the grid's cells; the warp spreads its sums over 32 copies, so the whole photo no longer waits on the same 81 points. The results are the same, and so is the graphics memory. When to turn each on is in 0.5.22's notes (#76 #77).
+
+## 0.5.27
+
+This version is for Windows. The Mac app stays at 0.5.2 for now.
+
+On the benchmark against 0.5.25 the results are the same to the last digit: the same photos aligned, the same matches, the same scores. Alignment and training are within 1.1 %.
+
+**Better**
+- **The alignment matches photos the same way every time.** Before matching, the aligner times its two ways of finding each feature's nearest neighbour on the graphics card: DP4A (the card's instruction that multiplies four bytes at once) and the bytes multiplied one by one. On an RTX 4090 the two came out close in that quick test, and about one alignment in ten took the slower way. The test now times enough work to tell them apart, and DP4A is left only for a way that takes under half its time, as on drivers that emulate DP4A (about ten times slower). The slower way matches in 2.6–2.8 s instead of 1.5 s on Charlie, 0.9 s instead of 0.6 s on Papi and 3.4 s instead of 2.0 s on Paestum, with the same matches, so alignment times are now steadier. The alignment log gives the test's times beside the way it picked (#135).
+
+## 0.5.26
+
+This version is for Windows. The Mac app stays at 0.5.2 for now.
+
+With the settings left as they are, the results are the same as before: on the benchmark against 0.5.24, the same scores to the last digit, and alignment and training within 2 %.
+
+**Changed**
+- A scene whose cameras have different sizes trains each view at its own size, instead of stretching them all to the most common size. `--common-size` keeps the old way (#53).
+- The sharper photos for refining a model are made in one step from each photo, at their full resolution, and kept with full colour resolution (#53).
+
+**New**
+- **Fisheye photos.** Set **Lens** to **Fisheye** in the alignment step: photos taken through a fisheye lens, up to 200 degrees across, a full frame or an image circle, are aligned as they are, the lens's focal length and distortion found from the photos, and trained through that lens on every pixel inside the circle, beside and behind the lens's plane too. On fisheye pictures rendered from panoramas with known poses the photos are placed within 0.1° (#55).
+
+**New, off by default**
+- **Training pictures: From the original photos** in the alignment's advanced settings (`--survey-pictures originals`): each training picture is made once from the photo itself, at its full resolution: the lens is removed there with a sharper filter, the picture is reduced to the training size in one step and stored with full colour resolution, a lossless photo losslessly. On Charlie the pictures are 7.8 dB closer to an exact reduction of the photos; the alignment takes 16 to 25 % longer on the benchmark (1 to 5 s), as every photo is read again at its full resolution. The default, From the working copies, makes the same pictures as before (#53).
+- **Lens in training** in the alignment's advanced settings (`--survey-lens keep`): each camera keeps the distortion the alignment measured, and training draws every splat through it, on every pixel the photo has, with no undistortion and no crop. Pinhole cameras train exactly as before. On Charlie the held-out pictures come 0.07 dB closer, and training takes 4 % longer (#54).
+
+**Fixed**
+- A COLMAP model in binary form with OPENCV or fisheye cameras was read wrong from the first such camera on. Scenes with SIMPLE_RADIAL, RADIAL, OPENCV and FULL_OPENCV cameras now load, text or binary, and train through their lens (#54).
+
+## 0.5.25
+
+This version is for Windows. The Mac app stays at 0.5.2 for now.
+
+**Better**
+- **Training needs about 140 MB less graphics memory on every scene,** with the same quality and the same speed. The scratch space that densification uses between steps now lives inside the rasterizer's per-tile buffer, which is free between steps: about 53 bytes less per splat. Peak graphics memory against 0.5.24: Charlie 4,428 to 4,289 MB, Papi 3,477 to 3,338 MB, Paestum 4,408 to 4,271 MB, Frana 13,164 to 13,027 MB (#121).
+- **A view that needs more tile pairs than there is room for no longer loses splats for the rest of the run.** Training checks after every step, without waiting for the graphics card, how many pairs of splat and screen tile the views needed. When a view used more than 90 % of the room, the buffers grow before the next views need it. With the room forced down to a third of what Papi needs, 5 renders in the whole run missed splats instead of 168. On the benchmark scenes the room is already enough, so nothing changes there (#120).
+- The memory report at the end of training also gives the most splats any view saw against the capacity: 72 % on Charlie and 78 % on Frana (#119).
+
 ## 0.5.24
 
 This version is for Windows. The Mac app stays at 0.5.2 for now.

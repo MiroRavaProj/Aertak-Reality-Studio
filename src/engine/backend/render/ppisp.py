@@ -56,6 +56,7 @@ class Ppisp(ComputePass):
     KERNELS = {
         "forward": ("losses/ppisp.slang", "ppispForward"),
         "backward": ("losses/ppisp.slang", "ppispBackward"),
+        "backward_grid": ("losses/ppisp.slang", "ppispBackwardGrid"),
         "adam": ("losses/ppisp.slang", "ppispAdamStep"),
         "recentre": ("losses/ppisp.slang", "ppispRecentre"),
         "grid_gradient": ("losses/ppisp.slang", "gridGradient"),
@@ -74,12 +75,16 @@ class Ppisp(ComputePass):
         self._gradient_dtype = fixed_point_format(kernels.session).dtype
         self._slots = {index: slot for slot, index in enumerate(views)}
         self._visits = [0] * len(views)
-        self._threads = [width, height, 1]
-        self._frame_dim = spy.uint2(width, height)
-        self._inv_pixels = 1.0 / (width * height)
+        self.set_frame(width, height)
         self._start = np.zeros((len(views), PPISP_PARAMS), np.float32)
         self._anchor = np.zeros(PPISP_PARAMS, np.float32)
         self._grid = self.config.grid
+
+    def set_frame(self, width: int, height: int) -> None:
+        """Fit frames of this size from now on (at most the allocated one)."""
+        self._threads = [int(width), int(height), 1]
+        self._frame_dim = spy.uint2(int(width), int(height))
+        self._inv_pixels = 1.0 / (int(width) * int(height))
 
     @property
     def views(self) -> list[int]:
@@ -137,13 +142,14 @@ class Ppisp(ComputePass):
     def record_backward(self, output: spy.Texture, gradient: spy.Texture, slot: int,
                         step: int | None = None) -> None:
         r = self._r
-        self._dispatch(self._k.backward, "ppisp_backward",
-            thread_count=self._threads,
-            output_image=output, image_gradient=gradient, params=r.params.storage,
-            gradients=r.gradients.storage, frame_dim=self._frame_dim,
-            view_slot=slot, num_views=len(self._slots), gauge=self._gauge, colour_model=self._colour,
-            grid_cells=r.grid_cells.storage, grid_gradients=r.grid_gradients.storage,
-            use_grid=int(step is not None and self.grid_active(step)))
+        args = dict(output_image=output, image_gradient=gradient, params=r.params.storage,
+                    gradients=r.gradients.storage, frame_dim=self._frame_dim,
+                    view_slot=slot, num_views=len(self._slots), gauge=self._gauge, colour_model=self._colour)
+        if step is not None and self.grid_active(step):
+            self._dispatch(self._k.backward_grid, "ppisp_backward_grid", thread_count=self._threads,
+                           grid_cells=r.grid_cells.storage, grid_gradients=r.grid_gradients.storage, **args)
+        else:
+            self._dispatch(self._k.backward, "ppisp_backward", thread_count=self._threads, **args)
 
     def record_step(self, slot: int, step: int, *, update: bool) -> None:
         r, c = self._r, self.config

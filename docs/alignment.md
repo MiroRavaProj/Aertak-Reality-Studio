@@ -15,6 +15,7 @@ is `src/engine/survey`.
 | cameras, residuals, Jacobians | `shaders/sfm/camera.slang`, `src/engine/sfm/state.py` |
 | triangulation and tracks | `shaders/sfm/triangulate.slang`, `tracks.slang`, `src/engine/sfm/tracks.py` |
 | 360° panoramas | `src/engine/sfm/cube.py`, `cutting.py`, `rays.py`, `shaders/sfm/panorama.slang`, `pose.slang` |
+| fisheye lenses | `src/engine/sfm/fisheye.py`, `shaders/sfm/camera.slang` |
 | bundle adjustment | `shaders/sfm/bundle.slang`, `src/engine/sfm/bundle.py` |
 | sky mask (optional) | `src/engine/data/sky.py` |
 | refinement rounds, large surveys | `src/engine/sfm/refine.py`, `survey.py`, `align.py` |
@@ -135,8 +136,12 @@ A stitched 360° photo (equirectangular, twice as wide as high) is one photo wit
 survey mixes panoramas with ordinary photos.
 
 - A photo is a panorama when its file says so (GPano). Without that: when it is exactly twice as wide as
-  high, records no focal length, and its left and right edges continue each other. Panoramas that do not
-  cover the whole sphere are left out, with a line in the log.
+  high, records no focal length, and its left and right edges continue each other.
+- A panorama that shows only a part of the sphere is used too (#57): where its GPano block says it lies, or
+  between black rows at its top and bottom. It is put in its place on the whole sphere, black around it;
+  features there are left out, faces that show less than 5% of it are not trained, and training ignores the
+  pixels of the others that fall there. One that shows less than a quarter of the sphere's height, or
+  whose block does not say which part, is left out, with a line in the log.
 - Photos from 360° videos carry that mark. Files with two lenses are stitched first (`src/engine/survey/insta360.py`).
 - Features are found on the six faces of a cube, each with a margin of a sixteenth so that none is lost at
   an edge; each face is an ideal 90° pinhole camera. A feature belongs to the face its direction falls on.
@@ -145,9 +150,22 @@ survey mixes panoramas with ordinary photos.
   first pose of each pair also comes from directions, for all pairs at once on the GPU.
 - In the adjustment a face is a fixed turn of its panorama: six faces share one pose, and there is no lens
   to refine. A point may be seen on two faces of one panorama.
-- Training gets the faces as six photos at one place, cut from the original. A panorama is held out of
-  training whole, and counts as two photos when a survey is split into tiles.
-- The faces are cut on the GPU, on Windows always over Direct3D 12 (reading back over Vulkan is many times
+- Training gets the faces as six photos at one place, cut from the original when training reads them
+  (`src/engine/data/panoramas.py`): one area filter and one cubic resample, no JPEG in between. The scene
+  lists each panorama's file and face size in `images/panoramas.json` instead of writing the faces;
+  **Write 360° faces as pictures** writes them too, for other programs. Projects from before keep their files.
+- Training also uses a second cube, turned 45° about the vertical and 35.26° about the horizontal, so that its
+  corners fall on the middles of the first cube's faces: every direction is within 47° of a face's middle in
+  one of the two, against 55° in one cube (**360° face sets**, 2 by default; `--face-sets`). Held-out scores use
+  the first cube only, as before; `--eval-face-set 1` scores them on the turned one, whose directions no face of a
+  trained panorama starts from.
+- Memory: training keeps every picture decoded, files or not, so the turned cube doubles a panorama's share
+  (Big Sur at full size: 10.7 GB of pictures with one cube, 21.5 GB with two). When the pictures with the turned
+  cube would take more than half the RAM free, training leaves it out and says so. A cut needs about 1 GB beyond its
+  faces for a 7680 × 3840 panorama; two are cut at a time (OpenCV already uses every core for one), one when the
+  RAM free is short.
+- A panorama is held out of training whole, and counts as two photos when a survey is split into tiles.
+- The feature sheet is cut on the GPU, on Windows always over Direct3D 12 (reading back over Vulkan is many times
   slower there). Where the GPU cannot do a step, all processor cores do it, in processes.
 
 RTX 4090, alignment from the matches alone, all panoramas placed:
@@ -167,6 +185,58 @@ RTX 4090, alignment from the matches alone, all panoramas placed:
 
 TartanAir scenes have exact positions. Big Sur (real photos, CC BY 4.0, by Jamesbass) is compared with its
 COLMAP alignment, in hundredths of a unit; the cameras span 5.4 units.
+
+## Fisheye lenses
+
+With **Lens** set to Fisheye every photo of the set is a fisheye, one photo with one pose and a lens of its own:
+COLMAP's `OPENCV_FISHEYE` camera (Kannala–Brandt: fx, fy, cx, cy and k1 to k4 of the angle θ from the axis,
+r = f θ (1 + k1 θ² + k2 θ⁴ + k3 θ⁶ + k4 θ⁸)), valid past 90° up to 175°. A point is in front of the lens when
+its angle from the axis is, not its depth: a 190° lens sees points slightly behind it.
+
+- **Start.** The focal length is EXIF's (an equidistant lens's focal length is its r / θ), else 180° across the
+  image circle when the corners are dark, else across the diagonal (f = r / (π / 2)), distortion nought. The
+  adjustment finds the lens: matches are verified with a fundamental matrix on the directions, which takes up a
+  wrong focal length, so the start need not be close (a search on the matches of a few pairs, tried, moved it by
+  noise only).
+- **Features** are found on five pinhole faces cut from the photo through the start's lens (the front and the
+  four sides of a cube, 90° each with a margin, as sharp as the photo's middle), where SIFT sees ordinary
+  perspective instead of a picture bent more toward its edge. What the lens does not show is filled smoothly so
+  that the circle's edge gives no features; a feature is kept on the face its direction falls on, and taken back
+  through the same lens to the photo's own pixels, shape and all. That is the exact inverse of the cut however
+  wrong the start's lens: the keypoints are where SIFT found them in the photo, and the adjustment refines the
+  lens from them.
+- **Matches** are verified on directions, as a panorama's.
+- **Adjustment.** Each keypoint keeps the face of its start direction: the triangulation sees the faces as
+  views of their own, in front of which a point must lie, and the residuals are in the photo's pixels. The rough
+  stage refines f, k1 and k2 of each camera; the last, with 20 photos or more per camera, the centre and k3, k4
+  too.
+- Photos the start leaves out are placed by PnP on the keypoints within 70° of the axis.
+- `cameras.bin` has the `OPENCV_FISHEYE` cameras; `fisheye.json` beside it gives, per camera, the widest angle
+  from its axis that its photos show (`theta_max`, radians): where its circle or farthest corner is, or where the
+  lens stops widening outward. Its image circle is in the database (`aertak_circles`).
+
+Measured on fisheye photos rendered from panoramas with known poses (`tests/fisheye_synth.py`), 50 photos each,
+from the matches alone (no EXIF, no GPS), after a similarity fit to the truth:
+
+| Set | Placed | Rotation (median) | Position (median, of the scene's size) | Focal length | Widest angle found |
+|---|---|---|---|---|---|
+| TartanAir Sewerage, 190° equidistant, 1200² | 50 | 0.097° | 0.26 % | +2.0 % | 94.6° (95.0°) |
+| TartanAir Sewerage, 150° Kannala–Brandt, 960×720 | 50 | 0.10° | 0.28 % | +1.1 % | 75.1° (75.0°) |
+| Big Sur (real panoramas; truth: their COLMAP model), 190° equidistant, 1200² | 50 | 0.077° | 1.3 % | +7.2 % | 96.0° (95.0°) |
+| TartanAir Sewerage, ordinary 100° lens, 960×720 (for comparison) | 50 | 0.14° | 0.69 % | +1.4 % | |
+
+The focal length and the distortion trade against each other: the image circle's radius they give is within
+4 to 5 px of the true one on the TartanAir sets, 12 px on Big Sur. Two fisheyes back to back on one panorama
+share only a thin rim: aligned as separate photos they join loosely (about 1.7° between the two halves), which a
+two-lens rig will fix.
+
+Training keeps the fisheye: its pictures are the photos only reduced, and the rasterizer projects every splat
+by its angle from the axis through the same Kannala–Brandt lens, with the footprint from the lens's Jacobian at
+the splat's centre (EWA). Splats are sorted by their distance from the camera, not their depth, so that those
+beside and behind the lens's plane are drawn; splats past `theta_max` are left out, the clusters are culled by a
+cone of that angle, and the pixels outside the image circle are not part of the loss.
+
+Not yet: fisheyes mixed with ordinary photos or panoramas in one set, and two-lens rigs.
 
 ## Refinement
 
@@ -204,8 +274,18 @@ solve are not affected.
 
 ## Undistortion
 
-The same pinhole camera as COLMAP's undistorter (largest view with no blank pixels), with a remap
-table per camera, run in threads; JPEG quality 98.
+The same pinhole camera as COLMAP's undistorter (largest view with no blank pixels). Each training
+picture is made once from the photo itself: decoded at full resolution, the lens removed there with
+a cubic remap (one table per camera, run in threads), then reduced to the training size with an
+area filter in one step and stored as JPEG quality 95 with full colour resolution (4:4:4). A camera
+with no distortion is only reduced. Photos that are no longer on disk fall back to the working
+copies of the alignment.
+
+With **Lens in training: Keep it** (`--survey-lens keep`) nothing is undistorted: each camera keeps its
+distortion, written as FULL_OPENCV at the picture's size, and its pictures are the photos reduced with
+the area filter. Training projects every splat through the lens: the mean through the distortion, the
+footprint through its Jacobian (EWA), with splats past the radius where the polynomial folds back left
+out. Panorama faces stay pinholes.
 
 ## Appearance
 

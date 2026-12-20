@@ -93,6 +93,14 @@ def build_parser() -> argparse.ArgumentParser:
                     help="force render width (overrides --downsample)")
     parser.add_argument("--height", type=int, default=None,
                     help="force render height (overrides --downsample)")
+    _shared(parser, "face_sets")
+    parser.add_argument("--eval-face-set", type=int, default=0, choices=(0, 1),
+                        help="360 panoramas held out for evaluation are scored on this set of faces: 0 (default), "
+                             "the cube, as before; 1, the turned cube, whose directions no set of a trained panorama "
+                             "is cut at (to compare --face-sets 1 and 2).")
+    parser.add_argument("--common-size", action="store_true",
+                    help="train every view at the scene's most common camera size, resampling the others "
+                         "as earlier versions did (default: each view at its own camera's size)")
     parser.add_argument("--preview-every", type=int, default=0,
                     help="sample training-view loss and PSNR every N iterations (default: off). "
                          "With evaluation enabled, previews also render every camera.")
@@ -172,10 +180,13 @@ def build_parser() -> argparse.ArgumentParser:
                               "opacity (k from 0.5 to 0.55 over the run); the first half keeps the Adam moments.")
     recycle.add_argument("--densify-growth", choices=DENSIFY_GROWTHS, default=RecycleConfig.growth,
                          help="threshold (default): grow every splat over the gradient threshold and prune "
-                              "the dead on every tick. recycle: grow as many, but first move dead splats onto "
-                              "splits of live ones drawn by their gradient; only the last tick of the window "
-                              "compacts. budget: recycle, and grow the count by a factor g per tick instead of "
-                              "by the threshold. Simple densification only.")
+                              "the dead on every tick. recycle: as many splits, of live splats drawn by their "
+                              "gradient, but their second halves fill dead slots first, so the count stays "
+                              "the threshold's; the dead left over are pruned on every tick. budget: recycle, "
+                              "but keep the dead left over until the last tick of the window, and grow the "
+                              "count by a factor g per tick instead of by the threshold. With "
+                              "structure-aware densification, on the ticks between its "
+                              "structure passes.")
     recycle.add_argument("--recycle-churn", type=float, default=RecycleConfig.churn,
                          help="with --densify-growth recycle or budget: the most relocations (and, in budget, "
                               "growth) per tick, as a share of the splats. 0 = automatic, max(0.10, g - 1 + 0.05).")
@@ -370,6 +381,12 @@ def build_parser() -> argparse.ArgumentParser:
     survey.add_argument("--survey-panoramas", choices=("auto", "all", "never"), default="auto",
                         help="360 degree panoramas (equirectangular): recognize them (auto), take every "
                              "2:1 photo as one (all), or none (never)")
+    survey.add_argument("--survey-lens", choices=("remove", "keep"), default="remove",
+                        help="remove: undistort the photos to pinhole cameras (default); keep: each camera "
+                             "keeps its lens and training draws through it, on every pixel of the photo")
+    survey.add_argument("--survey-pictures", choices=("copies", "originals"), default="copies",
+                        help="the training pictures from the reduced working copies (default) or from the "
+                             "original photos at full resolution: sharper, the alignment slower")
     survey.add_argument("--survey-hide-below", type=float, default=0.0, metavar="DEGREES",
                         help="leave out this much around straight down in panoramas: who or what "
                              "carries the camera (default 0: nothing)")

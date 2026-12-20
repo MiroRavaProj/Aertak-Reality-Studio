@@ -28,6 +28,7 @@ class SimpleDensifier(Densifier):
         "recycle_plan": (_RECYCLE, "recyclePlan"),
         "recycle_split": (_RECYCLE, "recycleSplit"),
         "recycle_split_sh": (_RECYCLE, "recycleSplitSH"),
+        "recycle_clear_eta": (_RECYCLE, "recycleClearEta"),
     }
 
     def _decide(self, cfg, grad_thresh: float, scale_thresh: float, prune_big_scale: float | None,
@@ -69,8 +70,6 @@ class SimpleDensifier(Densifier):
     ) -> None:
         if carry_eta and self._eta is None:
             raise RuntimeError("carry_eta requires EtaResources")
-        if recycle is not None and carry_eta:
-            raise RuntimeError("recycling ticks do not carry eta (structure-aware densification)")
         if scale_thresh is None:
             scale_thresh = cfg.t_big_scale * 0.1
         primitive, adam, r = self._primitive, self._adam, self._resources
@@ -80,7 +79,7 @@ class SimpleDensifier(Densifier):
             self._decide(cfg, grad_thresh, scale_thresh, prune_big_scale, scene_extent, scene_center,
                          allow_scale_prune, min_blend_weight)
             if recycle is not None:
-                self._recycle(recycle, scale_thresh)
+                self._recycle(recycle, scale_thresh, carry_eta)
                 return
             self._prepare_dispatch(r.pre_count)
             tail_offsets = self._reserve_tail_slots(k.count_growth, "count_growth_simple",
@@ -105,8 +104,11 @@ class SimpleDensifier(Densifier):
             self._build_prune_mask()
             self._compact(carry_eta=carry_eta)
 
-    def _recycle(self, tick: RecycleTick, scale_thresh: float) -> None:
-        """Move dead splats onto splits of drawn live ones (#69); compacts only when ``tick.compact``."""
+    def _recycle(self, tick: RecycleTick, scale_thresh: float, carry_eta: bool) -> None:
+        """Move dead splats onto splits of drawn live ones (#69); compacts only when ``tick.compact``.
+
+        With ``carry_eta`` (the filler ticks of structure-aware densification) the structure scores stay in their
+        slots, and the moved ones start again from none."""
         if self._sort is None:
             raise RuntimeError("recycling needs the pipeline's RadixSort")
         primitive, adam, r, k, capacity = self._primitive, self._adam, self._resources, self._k, self._capacity
@@ -154,6 +156,17 @@ class SimpleDensifier(Densifier):
                 max_splats=capacity)
             # PLAN_SOURCES is word 0: the split runs one thread per source.
             self._prepare_dispatch(r.recycle_plan)
+            if carry_eta:
+                self._dispatch_indirect(k.recycle_clear_eta, "recycle_clear_eta", r.dispatch_args,
+                    gaussians=primitive.values.storage,
+                    sorted_values=order.storage,
+                    dead_list=dead_list.storage,
+                    plan=r.recycle_plan.storage,
+                    pre_count_buf=r.pre_count.storage,
+                    **self._eta.kwargs(),
+                    split_rule=int(tick.split_rule),
+                    scale_thresh=float(scale_thresh),
+                    max_splats=capacity)
             peak = self.peak
             kwargs = dict(
                 gaussians=primitive.values.storage,
@@ -178,7 +191,7 @@ class SimpleDensifier(Densifier):
                                     "recycle_split", r.dispatch_args, **kwargs)
             if tick.compact:
                 self._build_prune_mask()
-                self._compact(carry_eta=False)
+                self._compact(carry_eta=carry_eta)
 
     def read_recycle_plan(self):
         """The last recycling tick's counts (a :class:`RecyclePlan`); the caller has waited for the tick."""

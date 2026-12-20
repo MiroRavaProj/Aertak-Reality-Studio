@@ -192,7 +192,8 @@ class TrainingHub:
             if source.exists():
                 stat = source.stat()
                 stamps.append((source, stat.st_size, stat.st_mtime_ns))
-        return path, args.width, args.height, args.downsample, args.init_opacity, tuple(stamps)
+        return (path, args.width, args.height, args.downsample, args.init_opacity, int(getattr(args, "face_sets", 1)),
+                tuple(stamps))
 
     def _cached_colmap(self, scene_dir: str) -> ColmapDataset | None:
         if self._scene_cache is not None:
@@ -1068,6 +1069,8 @@ class TrainingHub:
                 height=self.app.args.height,
                 downsample=self.app.args.downsample,
                 init_opacity=self.app.args.init_opacity,
+                face_sets=int(getattr(self.app.args, "face_sets", 1)),
+                common_size=getattr(self.app.args, "common_size", False),
             )
             shown = self.app.viewer.preview_points(dataset.initial_points)
             self._scene_cache = self._colmap_key(scene_dir, dataset), dataset
@@ -1084,7 +1087,8 @@ class TrainingHub:
         # The run's split is fixed by --eval / --eval-holdout-stride, so the preview can show it already.
         args = self.app.args
         test, train = holdout_split(len(dataset.images), max(args.eval_holdout_stride, 1),
-                                    bool(args.eval_holdout), [im.image_name for im in dataset.images])
+                                    bool(args.eval_holdout), [im.image_name for im in dataset.images],
+                                    int(getattr(args, "face_sets", 1)), int(getattr(args, "eval_face_set", 0)))
         self.app.viewer.attach_scene(split_camera_sets(dataset.images, test, train), snap=True)
         first = dataset.images[0].camera if dataset.images else None
         info = state.snapshot().dataset

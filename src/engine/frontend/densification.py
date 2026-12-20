@@ -66,7 +66,9 @@ class DensificationController:
         densify_ticks: Sequence[int] = (),
         initial_count: int = 0,
         optimization_steps: int = 0,
+        view_pixels: float | None = None,
     ) -> None:
+        """``view_pixels``: the pixels of a training view on average (default width x height)."""
         self._pipeline = pipeline
         self._args = args
         self._densify_mode = densify_mode
@@ -74,8 +76,7 @@ class DensificationController:
         self._structure_cfg = structure_cfg
         self._extent = extent
         self._center = center
-        self._image_width = image_width
-        self._image_height = image_height
+        self._view_pixels = float(image_width * image_height) if view_pixels is None else float(view_pixels)
         self._morton_world_min = morton_world_min
         self._morton_world_max = morton_world_max
         self._extinction_hardness_schedule = extinction_hardness_schedule
@@ -119,7 +120,7 @@ class DensificationController:
         sad_carry_eta = (mode == DensificationMode.STRUCTURE_AWARE
                          and not do_structure_step)
         # Per megapixel, so the floor is the same image fraction at every resolution.
-        min_blend_weight = (args.prune_blend_weight * self._image_width * self._image_height / 1e6
+        min_blend_weight = (args.prune_blend_weight * self._view_pixels / 1e6
                             if ev.blend_prune else 0.0)
 
         # The big-scale prune waits for the first reset, so the initial blobs split first. Without resets
@@ -131,21 +132,8 @@ class DensificationController:
                                                 split_opacity(it, self._optimization_steps))
         if do_structure_step:
             stats = pipeline.structure_densifier.densify(structure_cfg, min_blend_weight)
-        elif mode == DensificationMode.STRUCTURE_AWARE:
-            allow_scale_prune = it > scale_prune_after
-            stats = pipeline.simple_densifier.run(
-                densify_cfg,
-                grad_thresh=args.grad_thresh,
-                scale_thresh=extent * args.grow_scale3d,
-                prune_big_scale=extent * args.prune_scale3d,
-                scene_extent=extent,
-                scene_center=self._center,
-                allow_scale_prune=allow_scale_prune,
-                carry_eta=True,
-                min_blend_weight=min_blend_weight,
-            )
-        elif mode == DensificationMode.SIMPLE:
-            allow_scale_prune = it > scale_prune_after
+        elif mode in (DensificationMode.STRUCTURE_AWARE, DensificationMode.SIMPLE):
+            # Filler ticks of structure-aware densification carry the structure scores to its next pass.
             recycle_tick = self._recycle_tick(it, cur_n_gaussians)
             stats = pipeline.simple_densifier.run(
                 densify_cfg,
@@ -154,7 +142,8 @@ class DensificationController:
                 prune_big_scale=extent * args.prune_scale3d,
                 scene_extent=extent,
                 scene_center=self._center,
-                allow_scale_prune=allow_scale_prune,
+                allow_scale_prune=it > scale_prune_after,
+                carry_eta=mode == DensificationMode.STRUCTURE_AWARE,
                 min_blend_weight=min_blend_weight,
                 recycle=recycle_tick,
             )
@@ -212,7 +201,10 @@ class DensificationController:
         churn, budget = self.recycle_factors(live)
         args = self._args
         last = max(self._densify_ticks) if self._densify_ticks else 0
-        compact = it >= last if last else it + int(args.densify_every) > int(args.densify_to)
+        # Recycle growth prunes the dead it did not reuse on every tick, as the threshold does, so the count
+        # stays the threshold's; budget growth keeps them until the last tick of the window.
+        compact = cfg.growth == "recycle" or (
+            it >= last if last else it + int(args.densify_every) > int(args.densify_to))
         return RecycleTick(
             churn=churn, budget=budget, split_rule=SPLIT_RULE_IDS[cfg.split_rule],
             split_opacity=split_opacity(it, self._optimization_steps), seed=int(getattr(args, "seed", 0)),

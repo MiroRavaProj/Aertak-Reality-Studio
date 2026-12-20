@@ -9,13 +9,12 @@ from __future__ import annotations
 
 import json
 import shutil
-import subprocess
-import sys
 from pathlib import Path
 from typing import Callable
 
 import numpy as np
 
+from engine.data import panoramas as P
 from engine.sfm import cube
 from engine.sfm.undistort import undistort_model
 from engine.survey import appearance
@@ -116,6 +115,8 @@ class SharpPhotos:
             return
         shutil.rmtree(self.root, ignore_errors=True)
         model = io.read_model(self.work / "scene" / "sparse" / "0")
+        # The scene kept its lenses (#54): the sharper pictures keep them too.
+        self.keep_lens = any(mid not in (0, 1) for _cid, mid, *_rest in io.read_cameras(model.cameras_bin))
         self._copy(model.names)
         below = self.work / "scene" / "images" / cube.BELOW_FILE
         if below.is_file():
@@ -129,65 +130,52 @@ class SharpPhotos:
         if missing:
             raise RuntimeError(f"{missing:,} photos could not be prepared at {self.size:,} pixels")
         io.write_model(with_cameras(model, cameras), self.scene / "sparse" / "0")
-        shutil.rmtree(self.root / "photos", ignore_errors=True)
         (self.root / "done.json").write_text(json.dumps(self._stamp()))
 
     def _copy(self, names: list[str]) -> None:
+        """The original of every photo: the pictures are made from them directly (#53)."""
         self.on_progress("Preparing sharper photos", None)
         found = sources(self.folders)
         whole = {photo for n in names for photo, face in [cube.split_name(n)] if face is not None}
         self.panoramas = {n: found[cube.original_name(n)] for n in whole if cube.original_name(n) in found}
-        found |= self.panoramas
         names = sorted({cube.split_name(n)[0] for n in names})
-        missing = [n for n in names if n not in found]
+        missing = [n for n in names if n not in found and n not in self.panoramas]
         if missing:
             raise RuntimeError(f"{len(missing):,} of the original photos are missing "
                                f"(for example {missing[0]})")
+        self.sources = {n: found[n] for n in names if n not in self.panoramas}
         self.root.mkdir(parents=True, exist_ok=True)
-        listing = self.root / "photos.txt"
-        listing.write_text("".join(f"{found[n]}\t{self.root / 'photos' / n}\n" for n in names
-                                   if n not in self.panoramas),
-                           encoding="utf-8")
-        done = subprocess.run([sys.executable, "-m", "engine.survey.shrink", str(self.size),
-                               str(listing)], capture_output=True, text=True,
-                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        if done.returncode != 0:
-            raise RuntimeError(f"preparing the photos failed: {done.stderr.strip()[-400:]}")
 
     def _undistort(self, sparse: Path, wanted: set[str]) -> dict[str, tuple]:
         """Undistort one aligned model's photos; the camera record of each wanted one."""
-        from PIL import Image
-        lens, flat = self.root / "lens", self.root / "undistorted"
-        shutil.rmtree(lens, ignore_errors=True)
+        flat = self.root / "undistorted"
         shutil.rmtree(flat, ignore_errors=True)
-        shutil.copytree(sparse, lens)
-        model = io.read_model(sparse)
-        sizes = {}
-        for name, cid in zip(model.names, model.camera_ids):
-            path = self.root / "photos" / name
-            if cid not in sizes and path.is_file():
-                with Image.open(path) as im:
-                    sizes[cid] = im.size
-        (lens / "cameras.bin").write_bytes(
-            io.write_cameras(scaled_cameras(io.read_cameras(model.cameras_bin), sizes)))
         gpu = self._gpu() if self.panoramas else None
         try:
-            undistort_model(lens, self.root / "photos", flat, self.size,
+            undistort_model(sparse, self.work / "images", flat, self.size,
                             lambda k, n: self.on_progress("Undistorting sharper photos", k / max(1, n)),
-                            lambda: self.stopped(), self.panoramas, gpu)
+                            lambda: self.stopped(), self.panoramas, gpu, sources=self.sources,
+                            keep_lens=self.keep_lens)
         finally:
             if gpu is not None:
                 gpu.close()
         model = io.read_model(flat / "sparse")
         records = {c[0]: c for c in io.read_cameras(model.cameras_bin)}
+        cut = P.sources(flat / "images")  # Panoramas whose faces training cuts from the originals (#57).
         out = {}
         for name, cid in zip(model.names, model.camera_ids):
-            if name in wanted and (flat / "images" / name).is_file():
+            if name not in wanted:
+                continue
+            if (flat / "images" / name).is_file():
                 target = self.scene / "images" / name
                 target.parent.mkdir(parents=True, exist_ok=True)
                 (flat / "images" / name).replace(target)
                 out[name] = records[cid]
-        shutil.rmtree(lens, ignore_errors=True)
+            elif cube.split_name(name)[0] in cut:
+                out[name] = records[cid]
+        used = {cube.split_name(w)[0] for w in out}
+        P.write(self.scene / "images", add={n: s for n, s in cut.items() if n in used},
+                places={n: w for n, w in P.parts(flat / "images").items() if n in used})
         shutil.rmtree(flat, ignore_errors=True)
         return out
 

@@ -9,6 +9,12 @@ SETTINGS = (
                   "photo at 1,600 pixels, features and matching in about half the time, for large surveys "
                   "and videos with plenty of texture. Balanced: 6,000 to 9,000 at 2,000 pixels. High: "
                   "8,192 at 2,400 pixels, for sets with little texture or overlap; slower."),
+    Setting("lens", "Lens", "ordinary", choices=("ordinary", "fisheye"), names=("Ordinary", "Fisheye"),
+            about="The lens the photos were taken through. Fisheye: a lens that sees 120 to 200 degrees "
+                  "across, its picture bent more the further from the middle, whole or as an image circle "
+                  "with dark corners; the photos are aligned as they are, the lens's own focal length and "
+                  "distortion found from them. 360 degree panoramas are recognized either way, but cannot "
+                  "be aligned together with fisheye photos yet."),
     Setting("image_size", "Training photo size", 1600, minimum=800, maximum=6000, advanced=True,
             about="Longest side, in pixels, of the photos the model trains on."),
     Setting("video_stride", "Use every Nth video frame", 2, minimum=1, maximum=50, advanced=True),
@@ -30,6 +36,17 @@ SETTINGS = (
                   "OpenCV's essential matrix with RANSAC, on the processor. From the rays: all pairs at "
                   "once on the graphics card, faster, but on video frames of flat ground more pairs "
                   "come out wrong."),
+    Setting("training_lens", "Lens in training", "remove", choices=("remove", "keep"), advanced=True,
+            names=("Remove it (undistort)", "Keep it"),
+            about="Remove it: the photos are undistorted to a pinhole camera, cropped to the largest "
+                  "rectangle without blank pixels. Keep it: each camera keeps the distortion the alignment "
+                  "measured and training draws every splat through it, on every pixel the photo has."),
+    Setting("training_pictures", "Training pictures", "copies", choices=("copies", "originals"), advanced=True,
+            names=("From the working copies", "From the original photos"),
+            about="From the working copies: the reduced copies the alignment works on are undistorted to the "
+                  "training size. From the original photos: each picture is made once from the photo at its "
+                  "full resolution, sharper and closer to the photo, but the alignment takes about a fifth "
+                  "longer, as every photo is read again."),
     Setting("panoramas", "360° panoramas", "auto", choices=("auto", "all", "never"), advanced=True,
             names=("Recognize them", "Every 2:1 photo", "None"),
             about="Photos from 360° cameras, stitched to one picture twice as wide as high "
@@ -40,6 +57,10 @@ SETTINGS = (
                   "the vertical, to leave out the person, pole or drone that carries the camera. 0 uses "
                   "everything; 30 hides a person holding it overhead. What no other photo shows "
                   "from the side stays empty in the model."),
+    Setting("face_files", "Write 360° faces as pictures", False, advanced=True,
+            about="Only for 360° panoramas: training cuts the six faces from each panorama's own file when it "
+                  "reads them, with no JPEG in between. Turn this on to also write them as pictures, for "
+                  "opening the aligned scene in another program."),
     sky.SETTING,
     Setting("cg_precision", "Large-survey solver precision", 1, minimum=1, maximum=3, advanced=True, slider=True,
             names=("Fast", "Balanced", "Precise"),

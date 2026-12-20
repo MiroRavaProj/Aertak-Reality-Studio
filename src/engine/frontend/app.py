@@ -29,6 +29,7 @@ from engine.backend.render.pipeline import (
     _module_for_reflection,
     estimate_pipeline_bytes,
     estimate_pipeline_largest_buffer,
+    next_sort_pairs,
 )
 from engine.config.config import (
     MIP_MIN_DEPTH_PER_EXTENT,
@@ -43,6 +44,7 @@ from engine.config.config import (
 from engine.config.config_types import DensificationMode, LearningRateRecipe
 from engine.config.resolve import RunConfig, shader_specialization
 from engine.config.validation import validate_training_config
+from engine.data.distortion import image_circle
 from engine.data.parallel import map_ordered
 from engine.data.targets import TargetDataset
 from engine.frontend.cli import parse_args
@@ -80,6 +82,7 @@ from engine.frontend.schedule import (
 )
 from engine.frontend.viewer.session import ResultInfo, TrainingState
 from engine.frontend.viewer.viewer_control import ViewerSession
+from engine.data.panoramas import shown_in
 from engine.sfm.cube import hidden_in, split_name
 
 # t0 for the run report's process_wall_s; trails the true process start by the import cost.
@@ -257,11 +260,23 @@ class TrainingApplication:
                 packed[..., 3] = alpha
         if self.args.w_alpha <= 0:
             entry = self._sceneContext.colmapScene.images[index]
-            face = split_name(entry.image_name)[1]
+            photo, face = split_name(entry.image_name)
             below = None if face is None else hidden_in(self._sceneContext.colmapScene.image_dir, packed.shape[0])
             if below is not None and below[face].any():
                 packed = packed.copy()
                 packed[below[face], 3] = 0
+            shown = None if face is None else shown_in(self._sceneContext.colmapScene.image_dir, photo,
+                                                       packed.shape[0], face)
+            if shown is not None and not shown.all():  # A part-sphere panorama's face (#57).
+                packed = packed.copy()
+                packed[~shown, 3] = 0
+        # A fisheye sees only its image circle: the rest of the picture is not the scene (#55).
+        camera = getattr(self._sceneContext.colmapScene.images[index], "camera", None)
+        circle = (image_circle(camera, packed.shape[1], packed.shape[0])
+                  if self.args.w_alpha <= 0 and getattr(camera, "lens", None) is not None else None)
+        if circle is not None:
+            packed = packed.copy()
+            packed[~circle, 3] = 0
         return packed
 
     def _find_sky(self) -> None:
@@ -281,9 +296,8 @@ class TrainingApplication:
         wanted = scale.downsample(args.preset, current)
         if wanted >= current:
             return False
-        width, height = self.scene_context.width, self.scene_context.height
         factor = current / wanted
-        needed = scale.images * width * height * factor * factor * 17
+        needed = scale.images * self.scene_context.mean_pixels() * factor * factor * 17
         total = host_memory_bytes()
         if total is not None and needed > 0.6 * total:
             print(f"[preset] {args.preset}: half-resolution photos need ~{needed / GIB:.0f} GiB of "
@@ -498,10 +512,13 @@ class TrainingApplication:
         pipeline = self._pipeline
         peak_pairs, overflows = (
             int(v) for v in pipeline.buffers.sort.stats.storage.to_numpy().view(np.uint32))
+        # The most splats any view saw, against the capacity (#119 #122).
+        peak_visible = int(pipeline.buffers.raster.visible_stats.storage.to_numpy().view(np.uint32)[1])
         owned = sum(allocated_bytes(pipeline.buffers).values())
         summary = {"max_splats": pipeline.max_splats,
                    "max_sort_pairs": pipeline.max_sort_pairs,
                    "peak_sort_pairs": peak_pairs, "sort_overflows": overflows,
+                   "peak_visible_splats": peak_visible,
                    "targets_streamed": self._stream_targets,
                    "allocated_bytes": owned}
         measured = query_video_memory(self.device.info.adapter_name)
@@ -527,7 +544,8 @@ class TrainingApplication:
                     field.memory_usage.device for field in self.structure_textures.values() if isinstance(field, spy.Texture)),
             }
         print(f"[memory] peak sort pairs {peak_pairs:,} of "
-              f"{pipeline.max_sort_pairs:,}; pipeline buffers {owned / GIB:.2f} GiB{vram}")
+              f"{pipeline.max_sort_pairs:,}; peak visible splats {peak_visible:,} of "
+              f"{pipeline.max_splats:,}; pipeline buffers {owned / GIB:.2f} GiB{vram}")
         if overflows:
             print(f"[memory] WARNING: {overflows} sorts dropped pairs past the "
                   f"sort capacity (those renders miss splats)")
@@ -634,11 +652,9 @@ class TrainingApplication:
         self._stream_targets = args.image_residency == "stream"
         structure = self._densify_mode == DensificationMode.STRUCTURE_AWARE
         module = _module_for_reflection(self.device, session)
-        resident_bytes = (
-            len(scene.train_indices) * scene.width * scene.height
-            * (4 + (8 if structure else 0)))
+        resident_bytes = scene.pixels(scene.train_indices) * (4 + (8 if structure else 0))
         # Photos kept in RAM take from the same memory where the GPU has none of its own.
-        streamed_bytes = (len(scene.train_indices) * scene.width * scene.height * 4
+        streamed_bytes = (scene.pixels(scene.train_indices) * 4
                           if self.device.info.type == spy.DeviceType.metal else 0)
         ppisp_view_count = len(scene.train_indices) if self._config.ppisp else 0
         # The optional per-splat buffers (#68, #70, #71), counted only when the run uses them.
@@ -743,7 +759,7 @@ class TrainingApplication:
         resident_fields = (self._densify_mode == DensificationMode.STRUCTURE_AWARE
                            and not self._stream_targets)
         bytes_per_pixel = 4 + (8 if resident_fields else 0)
-        planned_bytes = len(indices) * self._sceneContext.width * self._sceneContext.height * bytes_per_pixel
+        planned_bytes = self._sceneContext.pixels(indices) * bytes_per_pixel
         where = "host RAM" if self._stream_targets else "GPU"
         print(f"[memory] {len(indices)} training targets"
               f"{'/structure fields' if resident_fields else ''} on {where}: "
@@ -849,6 +865,7 @@ class TrainingApplication:
             center=scene.camera_center(),
             image_width=scene.width,
             image_height=scene.height,
+            view_pixels=scene.mean_pixels(),
             morton_world_min=scene.morton_min,
             morton_world_max=scene.morton_max,
             extinction_hardness_schedule=self.extinction_hardness_schedule,
@@ -1131,6 +1148,7 @@ class TrainingLoop:
         self.scene = scene
         self.targets = targets
         self.runtime = runtime
+        self._pairs_after_densify = False  # the next step reads its pair count at once (#120)
         self.densify_mode = config.densify_mode
         self.densify_config = config.densify
         self.dead_splats = config.dead_splats
@@ -1308,7 +1326,7 @@ class TrainingLoop:
                 densification_variables=DensificationProperties(
                     structure_tensor_texture=self.structure_textures[camera_index] if score else None,
                     # TODO: normalize the hyperparameters instead of rescaling this threshold here.
-                    structure_kwargs={"per_view_grad_thresh": (self.args.sad_freq_grad_threshold * self.scene.width * self.scene.height * 3.0) if score else None},
+                    structure_kwargs={"per_view_grad_thresh": (self.args.sad_freq_grad_threshold * float(np.prod(camera_entry.camera.image_size)) * 3.0) if score else None},
                     track_blend_weight=self._tracks_blend_weight(self.training_step),
                     track_screen_grad=self._tracks_screen_grad(self.training_step),
                     track_peak=self._tracks_peak(self.training_step),
@@ -1351,6 +1369,30 @@ class TrainingLoop:
         self.post_iteration_clean_timing = time.time() - self.started_at
 
 
+    def _grow_sort_pairs(self, step: int, wait: bool = False) -> None:
+        """Give the tile pairs room before a view needs more than the capacity (#120).
+
+        Runs after every step on the statistics of the step the queue limiter last waited for, so it does not wait
+        for the GPU. The first step after a densification, whose new splats can need many more pairs at once,
+        waits and reads its own statistics (``wait``): about twenty waits in a run."""
+        pipeline = self.runtime.pipeline
+        if wait:
+            stats = tuple(int(v) for v in pipeline.buffers.sort.stats.storage.to_numpy().view(np.uint32))
+        else:
+            stats = pipeline.sort_stats_of_step(self.runtime.queue_limiter.max_depth)
+        if stats is None:
+            return
+        peak = stats[0]
+        measured = query_video_memory(pipeline.device.info.adapter_name)
+        headroom = None if measured is None else max(0, int(measured[0] * 0.9) - measured[1])
+        grown = next_sort_pairs(peak, pipeline.max_sort_pairs, num_tiles=pipeline.buffers.num_tiles,
+                                max_splats=pipeline.max_splats, headroom_bytes=headroom)
+        if grown > pipeline.max_sort_pairs:
+            before = pipeline.max_sort_pairs
+            pipeline.grow_sort_pairs(grown)
+            print(f"[memory] step {step}: tile pairs grown from {before:,} to {grown:,} "
+                  f"(a view needs about {peak:,})", flush=True)
+
     def _apply_mutations(self, context: IterationContext) -> None:
         with self.instrumentation.mutations(context, self.runtime.pipeline):
             self._execute_mutations(context)
@@ -1364,6 +1406,10 @@ class TrainingLoop:
                 context.step_number, events, self.gaussian_count)
             self.gaussian_count = outcome.count
             self.runtime.reporter.report_densify(outcome)
+            self._pairs_after_densify = True
+        else:
+            self._grow_sort_pairs(context.step_number, wait=self._pairs_after_densify)
+            self._pairs_after_densify = False
 
         if events.opacity_reset:
             pipeline.opacity_reset.reset(self.densify_config)

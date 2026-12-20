@@ -101,8 +101,14 @@ class StructureTensor(ComputePass):
         self._dispatch_2d(self._k.blur_v, "st_blur_v", src=self._scratch, dst=dst,
                           dim=self._dim, sigma=float(sigma), radius=int(radius))
 
-    def record(self, src: spy.Texture, dst: spy.Texture) -> None:
-        """Record the field of the sRGB image in ``src`` into ``dst``; no submit."""
+    def record(self, src: spy.Texture, dst: spy.Texture, size: tuple[int, int] | None = None) -> None:
+        """Record the field of the sRGB image in ``src`` into ``dst``; no submit. ``size``: the
+        image's width and height when it is smaller than the instance (#53)."""
+        width, height = (self.width, self.height) if size is None else (int(size[0]), int(size[1]))
+        if width > self.width or height > self.height:
+            raise ValueError(f"image {width}x{height} is larger than the instance {self.width}x{self.height}")
+        self._dim = spy.uint2(width, height)
+        self._threads = [width, height, 1]
         k = self._k
         with self._marker_group("structure_tensor"):
             self._blur(src, self._smoothed, self.sigma_base)
@@ -158,12 +164,12 @@ class StructureTensor(ComputePass):
         """One rgba16_float field texture per target texture, all on the GPU."""
         fields = {index: self.device.create_texture(
             type=spy.TextureType.texture_2d, format=spy.Format.rgba16_float,
-            width=self.width, height=self.height, usage=_TEXTURE_USAGE,
-            label=f"structure_tensor_{index}") for index in targets}
+            width=texture.width, height=texture.height, usage=_TEXTURE_USAGE,
+            label=f"structure_tensor_{index}") for index, texture in targets.items()}
         indices = list(targets)
         for start in range(0, len(indices), _SCENE_CHUNK):
             with self._commands.recording("structure_tensor_scene"):
                 for index in indices[start:start + _SCENE_CHUNK]:
-                    self.record(targets[index], fields[index])
+                    self.record(targets[index], fields[index], (targets[index].width, targets[index].height))
             self.runtime.wait_for_idle()
         return fields
