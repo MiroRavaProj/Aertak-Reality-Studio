@@ -88,6 +88,7 @@ EXPECTED_DEFAULTS = {
     "sky_model": "",
     "w_alpha": 0.0,
     "w_solid": 0.1,
+    "depth_points": 0.0,
     "lambda_ssim": 0.3,
     "max_splats": 2_600_000,
     "max_sort_pairs": None,
