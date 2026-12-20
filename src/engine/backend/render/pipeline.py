@@ -165,6 +165,7 @@ class TrainingPipeline:
         peak_half_life: float = 1.0,
         mean_noise: MeanNoiseConfig | None = None,
         fused_step: bool = False,
+        view_pixels: float | None = None,
     ) -> None:
         self.device = device
         self.slang_session = device.slang_session if slang_session is None else slang_session
@@ -218,6 +219,8 @@ class TrainingPipeline:
                                           self.view_size_config, self.mean_noise,
                                           depth_loss=self.loss_config.depth_points_weight > 0.0)
         self._peak_half_life = peak_half_life
+        # Views of several sizes (#53): thresholds over many views use the mean view's pixels.
+        self._view_pixels = float(width * height) if view_pixels is None else float(view_pixels)
 
         self._loss_target: spy.Texture | None = None
         self.stbn = (StbnMask.disabled(device) if viewer_only
@@ -351,6 +354,7 @@ class TrainingPipeline:
         for densifier in (self.simple_densifier, self.structure_densifier):
             if densifier is not None:
                 densifier.view_size_clip(self.view_size_config)
+                densifier.set_view_pixels(self._view_pixels)
         self.morton = MortonReorder(
             commands, kernels, primitive=b.primitive, adam=b.adam, eta=b.eta, sh=b.sh,
             sort=self.sort, scan=self.scan, arena=arena, capacity=capacity, peak=peak)
@@ -463,7 +467,31 @@ class TrainingPipeline:
         """Refresh the reflection module after ``device.reload_all_programs()``."""
         self.shared_data_module = _module_for_reflection(self.device, self.slang_session)
 
+    @property
+    def frame(self) -> tuple[int, int]:
+        """The size of the frames being rendered now (at most ``width`` x ``height``)."""
+        return self.rasterizer.width, self.rasterizer.height
+
+    def set_frame(self, width: int, height: int) -> None:
+        """Render, compare and step frames of this size from now on: each training view has its own
+        (#53). The buffers are allocated for the largest, so nothing is re-allocated."""
+        width, height = int(width), int(height)
+        if (width, height) == self.frame:
+            return
+        self.rasterizer.set_frame_size(width, height)
+        for component in (self.loss, self.ppisp, self.optimizer, self.densify_stats, self.targets):
+            if component is not None:
+                component.set_frame(width, height)
+
+    def set_view_pixels(self, pixels: float) -> None:
+        """The pixels of a training view on average, for thresholds over many views."""
+        self._view_pixels = float(pixels)
+        for densifier in (self.simple_densifier, self.structure_densifier):
+            if densifier is not None:
+                densifier.set_view_pixels(pixels)
+
     def record_forward(self, camera: Camera, contextual: IterationContextualVariables) -> None:
+        self.set_frame(*camera.image_size)
         if self.depth_points is None:
             self.rasterizer.record(camera, contextual)
             return
@@ -510,7 +538,7 @@ class TrainingPipeline:
                 kwargs["pass_idx"] = self.iteration
             with self.commands.marker_group("structure_accum"):
                 self.structure_densifier.accumulate_scores(
-                    structure, self.rasterizer.camera_buffer, **kwargs)
+                    structure, self.rasterizer.camera_buffer, lens=self.rasterizer.lens, **kwargs)
         if self.backward.tracks_screen_gradient(contextual):
             with self.commands.marker_group("accumulate_iter"):
                 self.densify_stats.accumulate()
@@ -615,8 +643,10 @@ class TrainingPipeline:
         self.runtime.wait_for_idle()
 
     def read_output_image(self) -> np.ndarray:
+        """The last frame rendered, at its own size."""
+        width, height = self.frame
         with self.gpu_lock:
-            return self.buffers.raster.output_image.to_numpy()
+            return self.buffers.raster.output_image.to_numpy()[:height, :width]
 
     def read_depth_image(self) -> tuple[np.ndarray, np.ndarray]:
         """(expected, median) view depth of the last frame rendered with ``rasterizer.depth`` on, in scene
@@ -626,12 +656,14 @@ class TrainingPipeline:
             return self.rasterizer.read_depth(alpha)
 
     def read_bin_debug(self) -> tuple[np.ndarray, np.ndarray, int, int]:
-        b, r = self.buffers, self.buffers.raster
+        r = self.buffers.raster
         with self.gpu_lock:
             starts = r.tile_start.storage.to_numpy().view(np.uint32)
             ends = r.tile_end.storage.to_numpy().view(np.uint32)
             overlap = r.gaussian_count_per_pixel.to_numpy().view(np.uint32)
-        n = b.num_tiles
+        n = self.rasterizer.num_tiles
         tile_counts = np.clip(ends[:n].astype(np.int64) - starts[:n].astype(np.int64),
                               0, None).astype(np.uint32)
-        return tile_counts, overlap.reshape(self.height, self.width), b.num_tiles_x, b.num_tiles_y
+        width, height = self.frame
+        overlap = overlap.reshape(self.height, self.width)[:height, :width]
+        return tile_counts, overlap, self.rasterizer.num_tiles_x, self.rasterizer.num_tiles_y

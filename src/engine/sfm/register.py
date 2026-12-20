@@ -13,6 +13,8 @@ from dataclasses import dataclass
 import cv2
 import numpy as np
 
+from engine.sfm.survey import is_fisheye
+
 MIN_INLIERS = 15
 MIN_RATIO = 0.25
 MARGIN = 0.05  # of the frame: a point just outside it would be seen by a pose a pixel away
@@ -20,6 +22,7 @@ PNP_PX = 4.0
 TRIALS = 3000
 TRIES = 3  # rounds a photo is tried in
 GRID = 8  # cells across and down the frame, for the spread of a photo's points
+FISHEYE_PNP = np.radians(70.0)  # A fisheye's keypoints within so many degrees of its axis are placed by.
 
 
 @dataclass
@@ -129,6 +132,20 @@ def correspondences(sv, photo: int, points: np.ndarray) -> tuple[np.ndarray, np.
     return X[ok], sv.kp[photo][ok]
 
 
+def as_pinhole(x: np.ndarray, params: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray, tuple[int, int]]:
+    """A fisheye's keypoints ``x`` as a pinhole of its focal length would see them, within FISHEYE_PNP of
+    its axis: (which, their pixels, the pinhole's OPENCV parameters, its size)."""
+    from engine.sfm.reference import fisheye_rays
+    p = np.asarray(params, np.float64)
+    rays, ok = fisheye_rays(np.repeat(p[None, :8], len(x), 0), np.asarray(x, np.float64))
+    keep = ok & (rays[:, 2] > np.cos(FISHEYE_PNP))
+    f = float(np.sqrt(p[0] * p[1]))
+    half = f * np.tan(FISHEYE_PNP)
+    pixels = f * rays[keep, :2] / rays[keep, 2:3] + half
+    side = int(np.ceil(2 * half))
+    return keep, pixels, np.array([f, f, half, half, 0, 0, 0, 0]), (side, side)
+
+
 def place(sv, todo: list[int], points: np.ndarray, params_of, min_inliers: int = MIN_INLIERS,
           min_ratio: float = MIN_RATIO) -> tuple[dict[int, Pose], dict[int, str]]:
     """({photo: pose}, {photo: why not}) of the ``todo`` photos, best spread first.
@@ -136,10 +153,16 @@ def place(sv, todo: list[int], points: np.ndarray, params_of, min_inliers: int =
     found, why = {}, {}
     data = {p: correspondences(sv, p, points) for p in todo}
     for p in sorted(todo, key=lambda p: (-spread(data[p][1], tuple(sv.sizes[p])), p)):
-        if sv.faces[p] is not None:
+        fisheye = is_fisheye(sv, p)
+        if sv.faces[p] is not None and not fisheye:
             why[p] = "a panorama"
             continue
-        pose, reason = find_pose(*data[p], params_of(p), tuple(sv.sizes[p]), min_inliers, min_ratio)
+        if fisheye:  # Through a pinhole of its focal length, near its axis.
+            X, x = data[p]
+            keep, x, params, size = as_pinhole(x, params_of(p))
+            pose, reason = find_pose(X[keep], x, params, size, min_inliers, min_ratio)
+        else:
+            pose, reason = find_pose(*data[p], params_of(p), tuple(sv.sizes[p]), min_inliers, min_ratio)
         if pose is None:
             why[p] = reason
         else:

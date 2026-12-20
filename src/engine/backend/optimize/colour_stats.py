@@ -89,7 +89,8 @@ def colour_gradient_statistics(pipeline: TrainingPipeline, sh_degree: int, view_
     is not stored (#88): it is the SH basis of this step's view direction times the colour gradient."""
     runtime = pipeline.runtime
     n = pipeline.primitives.count()
-    inv_pixels = 1.0 / max(float(pipeline.width * pipeline.height), 1.0)
+    width, height = pipeline.frame
+    inv_pixels = 1.0 / max(float(width * height), 1.0)
     fmt = fixed_point_format(pipeline.slang_session)
     itemsize = np.dtype(fmt.dtype).itemsize
 

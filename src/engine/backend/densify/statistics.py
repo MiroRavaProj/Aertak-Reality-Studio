@@ -41,6 +41,10 @@ class DensifyStatistics(ComputePass):
         self._frame = spy.float2(width, height)
         self._track_view_distance = bool(track_view_distance)
 
+    def set_frame(self, width: int, height: int) -> None:
+        """Screen gradients of frames of this size from now on."""
+        self._frame = spy.float2(int(width), int(height))
+
     def clear(self) -> None:
         """Start a new window (also required after any slot permutation)."""
         r = self.resources
