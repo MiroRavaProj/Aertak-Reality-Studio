@@ -19,7 +19,6 @@ from typing import Any
 import numpy as np
 import slangpy as spy
 
-from engine.backend.densify.morton import morton_bounds
 from engine.backend.densify.structure_tensor import StructureTensor
 from engine.backend.memory.budget import (
     GIB, allocated_bytes, available_bytes, fit_capacity, host_memory_bytes, in_use, max_buffer_bytes)
@@ -127,10 +126,6 @@ class TrainingRuntime:
     reporter: "TrainingReporter"
 
 
-# With less than this of the points in it, a region leaves out much of what its photos show.
-TIGHT_REGION = 0.75
-
-
 class TrainingApplication:
     """Owns the prepare -> train -> finish lifecycle of one experiment."""
 
@@ -161,9 +156,6 @@ class TrainingApplication:
         self.appearance_schedule: AppearanceSchedule | None = None
         self.refine_seed: dict | None = None
         self.refine_cameras: tuple[int, ...] | None = None
-        # contains(points) -> mask, pixels(camera) -> mask | None, shown(points, cameras) -> mask,
-        # box (centre, half size, degrees about z): train on that part only.
-        self.region: Any = None
         # An engine.data.sky.SkyTargets: the sky is kept empty instead of being learned.
         self.sky: Any = None
 
@@ -201,8 +193,6 @@ class TrainingApplication:
         self.scene_context = scene = load_scene_context(self.args, prepared)
         if self.refine_seed is not None:
             self.scene_context = scene = self._apply_refine(scene)
-        elif self.region is not None:
-            self.scene_context = scene = self._apply_region(scene)
         from engine.frontend.settings import SceneScale, apply_scene_scale, scale_summary
         scale = SceneScale(images=scene.camera_count,
                            points=int(scene.colmapScene.initial_points["means"].shape[0]))
@@ -250,50 +240,14 @@ class TrainingApplication:
             print(f"[refine] region: {len(train)} of {len(scene.train_indices)} training cameras "
                   "see the clip box", flush=True)
         count = int(np.asarray(seed["means"]).shape[0])
-        if self.region is not None:
-            from engine.frontend.refine import with_points
-            points = scene.colmapScene.initial_points
-            if self.region.contains(np.asarray(points["means"])).mean() < TIGHT_REGION:
-                from engine.data.stereo import seed_from_stereo  # The photos' own points are few on plain walls.
-                seed_from_stereo(scene.colmapScene, train)
-            behind = self._around_region(points, colmap.images, train)
-            around = int(len(behind["means"]))
-            if around:
-                colmap = dc_replace(colmap, initial_points=with_points(seed, behind))
-                self.args.max_splats += around
-                count += around
-                print(f"[region] {around:,} points outside show around it", flush=True)
         print(f"[refine] starting from the trained model: {count:,} splats at "
               f"{scene.width}x{scene.height}", flush=True)
         return dc_replace(scene, colmapScene=colmap, initial_gaussian_count=count,
                           train_indices=train, test_indices=test)
 
-    def _around_region(self, points: dict, images, indices) -> dict:
-        """The points outside the region that these photos show around and behind what is inside.
-        Without them, splats inside would imitate what is behind."""
-        means = np.asarray(points["means"])
-        keep = ~self.region.contains(means)
-        keep[keep] = self.region.shown(means[keep], [images[i].camera for i in indices])
-        return {k: np.asarray(v)[keep] for k, v in points.items()}
-
-    def _apply_region(self, scene):
-        """Start from the points inside the region, and those outside that the photos show around it."""
-        points = scene.colmapScene.initial_points
-        inside = self.region.contains(np.asarray(points["means"]))
-        if inside.all() or not inside.any():
-            return scene
-        around = self._around_region(points, scene.colmapScene.images, scene.train_indices)
-        points = {k: np.concatenate([np.asarray(v)[inside], around[k]]) for k, v in points.items()}
-        low, high = morton_bounds(points["means"])
-        count = len(points["means"])
-        print(f"[region] {int(inside.sum()):,} of {len(inside):,} points are inside; "
-              f"{len(around['means']):,} outside show around it", flush=True)
-        return replace(scene, colmapScene=replace(scene.colmapScene, initial_points=points),
-                       initial_gaussian_count=count, morton_min=low, morton_max=high)
-
     def _pack_target(self, index: int) -> np.ndarray:
-        """A photo as the loss reads it: transparent (ignored) where it cannot show the region,
-        half transparent (to be left empty) in the sky."""
+        """A photo as the loss reads it: half transparent (to be left empty) in the sky, transparent
+        (ignored) where a panorama face shows what is hidden below it."""
         packed = self._pipeline.targets.pack(self._targets.srgb[index])
         if self.sky is not None and self.args.w_alpha <= 0:
             entry = self._sceneContext.colmapScene.images[index]
@@ -308,11 +262,6 @@ class TrainingApplication:
             if below is not None and below[face].any():
                 packed = packed.copy()
                 packed[below[face], 3] = 0
-        if self.region is not None and self.args.w_alpha <= 0:
-            mask = self.region.pixels(self._sceneContext.colmapScene.images[index].camera)
-            if mask is not None:
-                packed = packed.copy()
-                packed[~mask, 3] = 0
         return packed
 
     def _find_sky(self) -> None:
@@ -639,10 +588,6 @@ class TrainingApplication:
             initial_state=scene.colmapScene.initial_points,
             slang_session=session,
         )
-        if self._grows_only_inside(scene.colmapScene.initial_points):
-            for densifier in (self._pipeline.simple_densifier, self._pipeline.structure_densifier):
-                if densifier is not None:
-                    densifier.focus_on(*self.region.box)
         strength = getattr(self.args, "lens_strength", None)
         self._pipeline.rasterizer.natural_vignetting = self.args.natural_vignetting if strength is None else strength
         self._pipeline.mip_filter.set_cameras(
@@ -665,12 +610,6 @@ class TrainingApplication:
         if start is not None:
             ppisp.set_start(start, anchor)
         print(f"[appearance] the photos' ISP starts from {how} ({time.perf_counter() - started:.1f} s)", flush=True)
-
-    def _grows_only_inside(self, points: dict) -> bool:
-        """Whether splats around the region stay as they are: detail in them would be left out in the end.
-        Not when refining: a finished model has nothing behind it yet, and would be spoiled to make up for it."""
-        return (self.region is not None and self.refine_seed is None
-                and bool(self.region.contains(np.asarray(points["means"])).any()))
 
     def _plan_memory(self, scene: SceneContext, session: Any) -> int:
         """Fit splat capacity to the VRAM budget and return it.
