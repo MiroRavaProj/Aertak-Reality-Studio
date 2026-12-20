@@ -258,7 +258,7 @@ BACKWARDS = {"per-bucket": {}, "per-splat": {"use_flat_bucket_backward": False},
 def test_alpha_cap_default_renders_bit_identically_and_a_new_value_changes_the_forward(gpu_device) -> None:
     today = _render(gpu_device, {})
     assert _render(gpu_device, {"RASTER_ALPHA_MAX": repr(ALPHA_CAP)}) == today
-    assert _render(gpu_device, shader_defines(ShaderSpecialization(alpha_cap=0.999))) != today
+    assert _render(gpu_device, shader_defines(ShaderSpecialization(alpha_cap=0.99))) != today
 
 
 @pytest.mark.parametrize("backward", list(BACKWARDS))
@@ -268,5 +268,5 @@ def test_alpha_cap_default_is_bit_identical_and_a_new_value_reaches_every_backwa
     today = _steps(_pipeline(gpu_device, {}, False, **kwargs))
     written_out = _steps(_pipeline(gpu_device, {"RASTER_ALPHA_MAX": repr(ALPHA_CAP)}, False, **kwargs))
     assert written_out == today
-    other = _steps(_pipeline(gpu_device, shader_defines(ShaderSpecialization(alpha_cap=0.999)), False, **kwargs))
+    other = _steps(_pipeline(gpu_device, shader_defines(ShaderSpecialization(alpha_cap=0.99)), False, **kwargs))
     assert other["records"] != today["records"]
