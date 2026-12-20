@@ -303,11 +303,12 @@ def decimate(mesh: Mesh, tolerance: float | np.ndarray, *, max_flip_deg: float =
         return mesh
     tol = np.broadcast_to(np.asarray(tolerance, np.float64), (mesh.vertex_count,)).copy()
     out = _decimate(mesh, tol, max_flip_deg, max_rounds)
-    scale = 1.0
+    # Over the cap, one tolerance for every vertex, doubling: the largest asked, times 2, 4, ... (``out`` has
+    # fewer vertices than ``mesh``, so a per-vertex array would no longer match it).
+    base, scale = max(float(tol.max()), 1e-9), 1.0
     while max_triangles and out.face_count > max_triangles and scale < 1e6:
         scale *= 2.0
-        base = max(float(tol.max()), 1e-9)
-        out = _decimate(out, np.maximum(tol, base) * scale, max_flip_deg, max_rounds)
+        out = _decimate(out, np.full(out.vertex_count, base * scale), max_flip_deg, max_rounds)
     return out
 
 
