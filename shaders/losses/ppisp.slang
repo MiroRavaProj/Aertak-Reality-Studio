@@ -32,6 +32,82 @@ struct IspParams : IDifferentiable
     float3 response;
 };
 
+// The per-photo bilateral grid (#76): cells over x, y and the render's brightness, each holding an exposure
+// and the 8 chroma latents, applied in linear light after the global exposure and colour. A zero cell is
+// the identity. Python: engine/backend/memory/buffers.py and engine/common/isp.py.
+static const uint3 GRID = uint3(16, 16, 8);
+static const uint GRID_CELLS = GRID.x * GRID.y * GRID.z;
+static const uint GRID_CHANNELS = 9;
+static const uint GRID_VALUES = GRID_CELLS * GRID_CHANNELS;
+// Per cell: the 9 gradients, then the weight of the supervised pixels it drives (the gauge's weights).
+static const uint GRID_SUMS = GRID_CHANNELS + 1u;
+static const uint GRID_GRADIENT_SHARDS = 4;
+
+struct LocalParams : IDifferentiable
+{
+    float exposure;
+    float4 chroma_a;
+    float4 chroma_b;
+};
+
+// The 8 cells around a pixel and their trilinear weights. The guide is the luma of the render itself,
+// before any correction, so moving a mean exposure between the grid and the global ISP changes no lookup.
+struct GridSlice
+{
+    uint cell[8];
+    float weight[8];
+};
+
+GridSlice gridSlice(uint2 pixel, uint2 frame_dim, float3 rendered)
+{
+    float guide = saturate(dot(rendered, float3(0.299, 0.587, 0.114)));
+    float2 uv = float2(pixel) / float2(max(frame_dim, uint2(2u)) - 1u);
+    float3 g = float3(saturate(uv), guide) * float3(GRID - 1u);
+    uint3 base = min(uint3(g), GRID - 2u);
+    float3 f = g - float3(base);
+    GridSlice s;
+    [unroll]
+    for (uint i = 0u; i < 8u; ++i)
+    {
+        uint3 o = uint3(i & 1u, (i >> 1u) & 1u, i >> 2u);
+        float3 w = select(o != 0u, f, 1.0 - f);
+        uint3 c = base + o;
+        s.cell[i] = (c.z * GRID.y + c.y) * GRID.x + c.x;
+        s.weight[i] = w.x * w.y * w.z;
+    }
+    return s;
+}
+
+LocalParams sliceGrid(StructuredBuffer<float> cells, uint view_slot, GridSlice s)
+{
+    float v[GRID_CHANNELS];
+    [unroll]
+    for (uint c = 0u; c < GRID_CHANNELS; ++c)
+        v[c] = 0.0;
+    uint base = view_slot * GRID_VALUES;
+    [unroll]
+    for (uint i = 0u; i < 8u; ++i)
+    {
+        [unroll]
+        for (uint c = 0u; c < GRID_CHANNELS; ++c)
+            v[c] += s.weight[i] * cells[base + s.cell[i] * GRID_CHANNELS + c];
+    }
+    LocalParams p;
+    p.exposure = v[0];
+    p.chroma_a = float4(v[1], v[2], v[3], v[4]);
+    p.chroma_b = float4(v[5], v[6], v[7], v[8]);
+    return p;
+}
+
+LocalParams noLocal()
+{
+    LocalParams p;
+    p.exposure = 0.0;
+    p.chroma_a = float4(0.0);
+    p.chroma_b = float4(0.0);
+    return p;
+}
+
 // The chroma map as its three columns, acting on (R, G, R + G + B).
 struct ChromaMap : IDifferentiable
 {
@@ -133,8 +209,10 @@ float3 applyChroma(float3 rgb, ChromaMap h)
     return float3(q.x, q.y, blue) * scale + (rgb - light);     // r + g + b = q.z * scale: the intensity is kept
 }
 
+// The ISP with the grid's local correction between the global colour and the response (``grid`` off: the
+// global ISP alone).
 [Differentiable]
-float3 applyISP(float3 rgb, IspParams p, uint colour_model)
+float3 applyCorrection(float3 rgb, IspParams p, uint colour_model, LocalParams local, no_diff bool grid)
 {
     float3 linear;
     [unroll]
@@ -149,11 +227,19 @@ float3 applyISP(float3 rgb, IspParams p, uint colour_model)
         float3 wb = float3(p.chroma_a.x, -p.chroma_a.x - p.chroma_a.y, p.chroma_a.y);
         linear = linear * exp2(wb);
     }
+    if (grid)
+        linear = applyChroma(linear * exp2(local.exposure), chromaHomography(local.chroma_a, local.chroma_b));
     float3 result;
     [unroll]
     for (uint c = 0u; c < 3u; ++c)
         result[c] = encodeSRGB(cameraResponse(linear[c], p.response[c]));
     return result;
+}
+
+[Differentiable]
+float3 applyISP(float3 rgb, IspParams p, uint colour_model)
+{
+    return applyCorrection(rgb, p, colour_model, no_diff noLocal(), false);
 }
 
 // One parameter of a view as the ISP uses it: minus the views' mean (in the gain gauge, exposure minus log2
@@ -196,14 +282,18 @@ void ppispForward(
     uniform uint view_slot,
     uniform uint num_views,
     uniform uint gauge,
-    uniform uint colour_model)
+    uniform uint colour_model,
+    StructuredBuffer<float> grid_cells,
+    uniform uint use_grid)
 {
     uint2 pixel = dtid.xy;
     if (any(pixel >= frame_dim)) return;
     // The rasterizer has already applied the fitted lens gain.
     float4 rgba = output_image[pixel];
-    ppisp_image[pixel] = float4(applyISP(rgba.rgb, centredParams(params, view_slot, num_views, gauge), colour_model),
-                                rgba.a);
+    bool grid = use_grid != 0u;
+    LocalParams local = grid ? sliceGrid(grid_cells, view_slot, gridSlice(pixel, frame_dim, rgba.rgb)) : noLocal();
+    ppisp_image[pixel] = float4(applyCorrection(rgba.rgb, centredParams(params, view_slot, num_views, gauge),
+                                                colour_model, local, grid), rgba.a);
 }
 
 // The ISP of given parameters on an image in place: the viewer's "as photo" (12 parameters, already centred).
@@ -247,6 +337,38 @@ void accumulateGradient(RWStructuredBuffer<fixed_t> gradients, uint index, float
 #endif
 }
 
+// Each lane's share of the 8 cells around it: the lanes of a wave that share a cell sum first, so a wave adds
+// once per cell it touches (a cell is over 100 pixels wide, so few) instead of once per pixel.
+void accumulateGrid(RWStructuredBuffer<fixed_t> grid_gradients, GridSlice slice, LocalParams d, uint shard)
+{
+    float v[GRID_SUMS];
+    v[0] = d.exposure;
+    v[1] = d.chroma_a.x; v[2] = d.chroma_a.y; v[3] = d.chroma_a.z; v[4] = d.chroma_a.w;
+    v[5] = d.chroma_b.x; v[6] = d.chroma_b.y; v[7] = d.chroma_b.z; v[8] = d.chroma_b.w;
+    v[9] = 1.0;
+    uint base = shard * GRID_CELLS * GRID_SUMS;
+    for (uint i = 0u; i < 8u; ++i)
+    {
+        uint cell = slice.cell[i];
+        float w = slice.weight[i];
+        bool pending = true;
+        while (pending)
+        {
+            if (cell == WaveReadLaneFirst(cell))
+            {
+                [unroll]
+                for (uint c = 0u; c < GRID_SUMS; ++c)
+                {
+                    float sum = WaveActiveSum(w * v[c]);
+                    if (WaveIsFirstLane() && sum != 0.0)
+                        accumulateGradient(grid_gradients, base + cell * GRID_SUMS + c, sum);
+                }
+                pending = false;
+            }
+        }
+    }
+}
+
 [shader("compute")]
 [numthreads(8, 8, 1)]
 void ppispBackward(
@@ -260,7 +382,10 @@ void ppispBackward(
     uniform uint view_slot,
     uniform uint num_views,
     uniform uint gauge,
-    uniform uint colour_model)
+    uniform uint colour_model,
+    StructuredBuffer<float> grid_cells,
+    RWStructuredBuffer<fixed_t> grid_gradients,
+    uniform uint use_grid)
 {
     uint2 pixel = dtid.xy;
     if (any(pixel >= frame_dim)) return;
@@ -268,10 +393,17 @@ void ppispBackward(
     // The loss already zeros and reweights the STBN samples.
     if (all(seed.rgb == 0.0)) return;
 
-    var rgb = diffPair(output_image[pixel].rgb);
+    float3 rendered = output_image[pixel].rgb;
+    bool grid = use_grid != 0u;
+    GridSlice slice = gridSlice(pixel, frame_dim, rendered);
+    var rgb = diffPair(rendered);
     var p = diffPair(centredParams(params, view_slot, num_views, gauge));
-    bwd_diff(applyISP)(rgb, p, colour_model, seed.rgb);
+    var local = diffPair(grid ? sliceGrid(grid_cells, view_slot, slice) : noLocal());
+    bwd_diff(applyCorrection)(rgb, p, colour_model, local, grid, seed.rgb);
     image_gradient[pixel] = float4(rgb.d, seed.a);
+    uint tiles_x = (frame_dim.x + 7u) / 8u;
+    if (grid)
+        accumulateGrid(grid_gradients, slice, local.d, (gid.x + gid.y * tiles_x) % GRID_GRADIENT_SHARDS);
 
     float sums[PPISP_PARAMS];
     sums[0] = WaveActiveSum(p.d.exposure);
@@ -283,7 +415,6 @@ void ppispBackward(
     sums[9] = r.x; sums[10] = r.y; sums[11] = r.z;
     if (WaveIsFirstLane())
     {
-        uint tiles_x = (frame_dim.x + 7u) / 8u;
         uint shard = (gid.x + gid.y * tiles_x) % PPISP_GRADIENT_SHARDS;
         uint base = shard * PPISP_PARAMS;
         [unroll]
@@ -378,4 +509,146 @@ void ppispRecentre(
     for (uint view = 0u; view < num_views; ++view)
         sum += meanTerm(params[view * PPISP_PARAMS + c], c, gauge);
     params[num_views * PPISP_PARAMS + c] = sum / float(num_views);
+}
+
+// The grid's step for the active view (#76), in three dispatches: the gradient (data and smoothness, from the
+// old cells), AdaGrad, then the gauge.
+
+// One thread per (cell, sum): the data gradient summed over the shards plus the total-variation gradient over
+// the 6 neighbours, each axis averaged over its edges; the weight of the cell as it is.
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void gridGradient(
+    uint3 dtid: SV_DispatchThreadID,
+    StructuredBuffer<float> grid_cells,
+    RWStructuredBuffer<fixed_t> grid_gradients,
+    RWStructuredBuffer<float> grid_step,
+    uniform uint view_slot,
+    uniform float inv_pixels,
+    uniform float tv_weight)
+{
+    uint i = dtid.x;
+    if (i >= GRID_CELLS * GRID_SUMS) return;
+    float sum = 0.0;
+    for (uint shard = 0u; shard < GRID_GRADIENT_SHARDS; ++shard)
+    {
+        uint index = shard * GRID_CELLS * GRID_SUMS + i;
+#ifdef FIXED_POINT_INT32
+        sum += asfloat(grid_gradients[index]);
+#else
+        sum += fromFixed(grid_gradients[index]);
+#endif
+        grid_gradients[index] = fixed_t(0);
+    }
+    uint c = i % GRID_SUMS, cell = i / GRID_SUMS;
+    if (c == GRID_CHANNELS)
+    {
+        grid_step[i] = sum;
+        return;
+    }
+    uint x = cell % GRID.x, y = (cell / GRID.x) % GRID.y, l = cell / (GRID.x * GRID.y);
+    uint at = view_slot * GRID_VALUES + cell * GRID_CHANNELS + c;
+    float value = grid_cells[at];
+    float3 per_edge = tv_weight / (6.0 * float3((GRID.x - 1u) * GRID.y * GRID.z, GRID.x * (GRID.y - 1u) * GRID.z,
+                                                GRID.x * GRID.y * (GRID.z - 1u)));
+    uint3 stride = uint3(GRID_CHANNELS, GRID.x * GRID_CHANNELS, GRID.x * GRID.y * GRID_CHANNELS);
+    float g = sum * inv_pixels;
+    if (x > 0u) g += (value - grid_cells[at - stride.x]) * per_edge.x;
+    if (x + 1u < GRID.x) g += (value - grid_cells[at + stride.x]) * per_edge.x;
+    if (y > 0u) g += (value - grid_cells[at - stride.y]) * per_edge.y;
+    if (y + 1u < GRID.y) g += (value - grid_cells[at + stride.y]) * per_edge.y;
+    if (l > 0u) g += (value - grid_cells[at - stride.z]) * per_edge.z;
+    if (l + 1u < GRID.z) g += (value - grid_cells[at + stride.z]) * per_edge.z;
+    grid_step[i] = isfinite(g) ? g : 0.0;
+}
+
+// One thread per cell value: AdaGrad, its accumulator from zero (a few hundred updates a run settle it).
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void gridAdagradStep(
+    uint3 dtid: SV_DispatchThreadID,
+    RWStructuredBuffer<float> grid_cells,
+    RWStructuredBuffer<float> grid_accumulator,
+    StructuredBuffer<float> grid_step,
+    uniform uint view_slot,
+    uniform float lr)
+{
+    uint i = dtid.x;
+    if (i >= GRID_VALUES) return;
+    float g = grid_step[(i / GRID_CHANNELS) * GRID_SUMS + i % GRID_CHANNELS];
+    uint at = view_slot * GRID_VALUES + i;
+    float a = grid_accumulator[at] + g * g;
+    grid_accumulator[at] = a;
+    grid_cells[at] -= lr * g / (sqrt(a) + 1e-15);
+}
+
+groupshared float gauge_sums[256][GRID_SUMS];
+
+// One group: the weighted mean of each channel over the cells, by how much of this photo's supervised pixels
+// each cell drives, moves from the grid to the view's global ISP. Exposures compose exactly (2^a 2^b, and the
+// guide reads the uncorrected render), so the photo's rendering is unchanged; chroma to first order. The grid
+// then holds only the variation across the photo, never its mean. In the white-balance colour model the
+// global ISP has no chroma latents, and only exposure moves.
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void gridGauge(
+    uint3 tid: SV_GroupThreadID,
+    RWStructuredBuffer<float> grid_cells,
+    StructuredBuffer<float> grid_step,
+    RWStructuredBuffer<float> params,
+    uniform uint view_slot,
+    uniform uint num_views,
+    uniform uint gauge,
+    uniform uint colour_model)
+{
+    uint t = tid.x;
+    uint base = view_slot * GRID_VALUES;
+    float acc[GRID_SUMS];
+    [unroll]
+    for (uint c = 0u; c < GRID_SUMS; ++c)
+        acc[c] = 0.0;
+    for (uint cell = t; cell < GRID_CELLS; cell += 256u)
+    {
+        float w = grid_step[cell * GRID_SUMS + GRID_CHANNELS];
+        acc[GRID_CHANNELS] += w;
+        [unroll]
+        for (uint c = 0u; c < GRID_CHANNELS; ++c)
+            acc[c] += w * grid_cells[base + cell * GRID_CHANNELS + c];
+    }
+    [unroll]
+    for (uint c = 0u; c < GRID_SUMS; ++c)
+        gauge_sums[t][c] = acc[c];
+    GroupMemoryBarrierWithGroupSync();
+    for (uint half = 128u; half > 0u; half >>= 1u)
+    {
+        if (t < half)
+        {
+            [unroll]
+            for (uint c = 0u; c < GRID_SUMS; ++c)
+                gauge_sums[t][c] += gauge_sums[t + half][c];
+        }
+        GroupMemoryBarrierWithGroupSync();
+    }
+    float total = gauge_sums[0][GRID_CHANNELS];
+    if (!(total > 0.0)) return;
+    float mean[GRID_CHANNELS];
+    [unroll]
+    for (uint c = 0u; c < GRID_CHANNELS; ++c)
+        mean[c] = c == 0u || colour_model == COLOUR_CHROMA ? gauge_sums[0][c] / total : 0.0;
+    for (uint cell = t; cell < GRID_CELLS; cell += 256u)
+    {
+        [unroll]
+        for (uint c = 0u; c < GRID_CHANNELS; ++c)
+            grid_cells[base + cell * GRID_CHANNELS + c] -= mean[c];
+    }
+    if (t < GRID_CHANNELS && isfinite(mean[t]))
+    {
+        // The global ISP's parameter of the same meaning has the same index; its running mean follows.
+        uint index = view_slot * PPISP_PARAMS + t;
+        float previous = params[index];
+        float updated = previous + mean[t];
+        params[index] = updated;
+        params[num_views * PPISP_PARAMS + t] += (meanTerm(updated, t, gauge) - meanTerm(previous, t, gauge))
+                                                 / float(num_views);
+    }
 }

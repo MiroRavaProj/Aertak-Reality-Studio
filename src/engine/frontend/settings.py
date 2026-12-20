@@ -15,6 +15,7 @@ from engine.config.config import (
     CompositorConfig,
     DeadSplatConfig,
     IspConfig,
+    WarpConfig,
     RegularizationConfig,
     ScheduleConfig,
     ShaderSpecialization,
@@ -433,6 +434,18 @@ SETTINGS: tuple[Setting, ...] = (
                   "and never brightness; 'white_balance' only red and blue gains.",
             help="per-photo colour model of the ISP: 'chroma' = a homography of chromaticity that keeps "
                  "R+G+B (8 parameters, PPISP); 'white_balance' = red and blue gains of unit geometric mean."),
+    Setting("ppisp_grid", "local photo corrections", "appearance", bool, default=IspConfig.grid,
+            about="Let each photo's exposure and colour vary across the image and with brightness: a sky "
+                  "exposed apart from the ground, a cloud shadow, local tone mapping.",
+            help="per-photo bilateral grid on top of the ISP (#76): 16 x 16 x 8 cells over x, y and the "
+                 "render's brightness, each an exposure and 8 chroma latents, from step 1000. Its mean stays in "
+                 "the photo's global ISP. 147 KiB per photo. Evaluation and export never use it."),
+    Setting("calibration_warp", "calibration warp", "appearance", bool, default=WarpConfig.enabled,
+            about="Let each photo shift by up to 3 pixels, smoothly across the image, to sit exactly on the "
+                  "model: rolling shutter, gimbal motion, focus breathing, a pose a little off.",
+            help="per-photo calibration warp (#77): a 9 x 9 grid of displacements in milliradians through which "
+                 "the photo is resampled before the loss, fitted by one Gauss-Newton step per visit from step "
+                 "1000. Displacements are capped at 3 pixels; the run report lists them per photo."),
     Setting("ppisp_gauge", "keep the model as bright as", "appearance", str, default=IspConfig.gauge,
             choices=IspConfig.GAUGES,
             about="'gain': the average photo in linear light. 'stops': the average exposure in stops, "

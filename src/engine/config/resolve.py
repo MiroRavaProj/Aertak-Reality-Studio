@@ -24,6 +24,7 @@ from engine.config.config import (
     StbnConfig,
     StructureConfig,
     ViewSizeConfig,
+    WarpConfig,
 )
 from engine.config.config_types import DensificationMode, LearningRateRecipe, SplatKernel
 
@@ -74,6 +75,7 @@ class RunConfig:
     scale_rotation_lr_decay: tuple[float, float]
     ppisp: bool = False
     isp: IspConfig = IspConfig()
+    warp: WarpConfig = WarpConfig()
     view_size: ViewSizeConfig = ViewSizeConfig()
     dead_splats: DeadSplatConfig = DeadSplatConfig()
     recycle: RecycleConfig = RecycleConfig()
@@ -138,6 +140,7 @@ class RunConfig:
             scale_rotation_lr_decay=scale_rotation_lr_decay,
             ppisp=args.ppisp,
             isp=_isp(args),
+            warp=_warp(args),
             view_size=_view_size(args),
             dead_splats=_dead_splats(args),
             recycle=_recycle(args),
@@ -153,7 +156,21 @@ def _isp(args: argparse.Namespace) -> IspConfig:
                      colour=str(getattr(args, "ppisp_colour", d.colour)),
                      response=bool(getattr(args, "ppisp_response", d.response)),
                      chroma_lr=float(getattr(args, "ppisp_chroma_lr", d.chroma_lr)),
-                     optimizer=str(getattr(args, "ppisp_optimizer", d.optimizer)))
+                     optimizer=str(getattr(args, "ppisp_optimizer", d.optimizer)),
+                     grid=bool(getattr(args, "ppisp_grid", d.grid)),
+                     grid_tv=float(getattr(args, "ppisp_grid_tv", d.grid_tv)),
+                     grid_lr=float(getattr(args, "ppisp_grid_lr", d.grid_lr)),
+                     grid_start=int(getattr(args, "ppisp_grid_start", d.grid_start)))
+
+
+def _warp(args: argparse.Namespace) -> WarpConfig:
+    """The calibration warp (#77); arguments a caller does not have read as the defaults (off)."""
+    d = WarpConfig()
+    return WarpConfig(enabled=bool(getattr(args, "calibration_warp", d.enabled)),
+                      grid=int(getattr(args, "calibration_warp_grid", d.grid)),
+                      start=int(getattr(args, "calibration_warp_start", d.start)),
+                      step=float(getattr(args, "calibration_warp_step", d.step)),
+                      smooth=float(getattr(args, "calibration_warp_smooth", d.smooth)))
 
 
 def _view_size(args: argparse.Namespace) -> ViewSizeConfig:

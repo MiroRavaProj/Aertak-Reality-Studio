@@ -60,10 +60,30 @@ class IspConfig:
     response: bool = True
     chroma_lr: float = 0.01
     optimizer: str = "adagrad"
+    # The per-photo bilateral grid on top of the ISP (#76): off until it measurably helps. Its smoothness
+    # (total variation) weight, AdaGrad rate and first step.
+    grid: bool = False
+    grid_tv: float = 10.0
+    grid_lr: float = 0.04
+    grid_start: int = 1000
 
     GAUGES = ("gain", "stops")
     COLOURS = ("chroma", "white_balance")
     OPTIMIZERS = ("adam", "adagrad")
+
+
+@dataclass(frozen=True)
+class WarpConfig:
+    """The calibration warp (#77): each training photo is resampled through a small smooth warp fitted to the
+    render, so a camera a little off does not blur the model. ``grid`` control points per side, from step
+    ``start``; ``step`` is the fraction of each Gauss-Newton step taken, ``smooth`` the neighbour prior
+    relative to the photo's curvature."""
+
+    enabled: bool = False
+    grid: int = 9
+    start: int = 1000
+    step: float = 0.5
+    smooth: float = 0.05
 
 
 @dataclass(frozen=True)
