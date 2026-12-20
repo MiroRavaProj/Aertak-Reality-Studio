@@ -42,6 +42,11 @@ void blendForwardDepth<S : IPrimitiveSource, let N : int>(
     RWStructuredBuffer<float2> distortion_checkpoints,
     out float2 distortion[N],
 #endif
+#if DEPTH_NORMALS
+    StructuredBuffer<float4> splat_normals,
+    RWStructuredBuffer<float4> normal_checkpoints,
+    out float3 normal[N],
+#endif
     float extinction_hardness,
     out float3 color[N],
     out float transmittance[N],
@@ -65,6 +70,9 @@ void blendForwardDepth<S : IPrimitiveSource, let N : int>(
 #if DEPTH_DISTORTION
         distortion[j] = float2(0.0);
 #endif
+#if DEPTH_NORMALS
+        normal[j] = float3(0.0);
+#endif
         processed[j] = 0u;
         active[j] = valid_pixel[j];
     }
@@ -78,6 +86,9 @@ void blendForwardDepth<S : IPrimitiveSource, let N : int>(
         float depth = projected_2d[id].depth_vs - depth_origin;
 #if DEPTH_DISTORTION
         float c = distortionValue(projected_2d[id].depth_vs);
+#endif
+#if DEPTH_NORMALS
+        float3 n = splat_normals[id].xyz;
 #endif
 
         bool any_active = false;
@@ -93,6 +104,10 @@ void blendForwardDepth<S : IPrimitiveSource, let N : int>(
 #if DEPTH_DISTORTION
                 distortion_checkpoints[checkpointIndex(bucket, pixel_in_tile[j])] = distortion[j];
 #endif
+#if DEPTH_NORMALS
+                normal_checkpoints[checkpointIndex(bucket, pixel_in_tile[j])] =
+                    float4(normal[j], expected_depth[j]);
+#endif
             }
 
             float alpha = min(primitive.coverage(pixel_center[j]), BLEND_ALPHA_MAX);
@@ -103,6 +118,9 @@ void blendForwardDepth<S : IPrimitiveSource, let N : int>(
                 expected_depth[j] += depth * w;
 #if DEPTH_DISTORTION
                 distortion[j] += float2(c, c * c) * w;
+#endif
+#if DEPTH_NORMALS
+                normal[j] += n * w;
 #endif
                 float before = transmittance[j];
                 transmittance[j] *= compositor.transmittance(alpha);
@@ -146,6 +164,13 @@ void forwardRasterizeDepth(
     RWTexture2D<float2> distortion_image,
     RWStructuredBuffer<float2> distortion_checkpoints,
 #endif
+#if DEPTH_NORMALS
+    // sum w_i n_i with n_i the splat's view normal (splat_normal.slang), and (that, sum w_i d_i) at each
+    // bucket's start (#52).
+    StructuredBuffer<float4> splat_normals,
+    RWTexture2D<float4> normal_image,
+    RWStructuredBuffer<float4> normal_checkpoints,
+#endif
     uniform float extinction_hardness,
     uniform float depth_origin,
     uniform float depth_level)          // the transmittance at which the surface is taken: 0.5, the median
@@ -188,12 +213,18 @@ void forwardRasterizeDepth(
 #if DEPTH_DISTORTION
     float2 distortion[DEPTH_PIXELS_PER_THREAD];
 #endif
+#if DEPTH_NORMALS
+    float3 normal[DEPTH_PIXELS_PER_THREAD];
+#endif
     blendForwardDepth<GaussianSource, DEPTH_PIXELS_PER_THREAD>(
         src, projected_2d, depth_origin, depth_level, t_start, tile_count, pixel_center, valid_pixel,
         pixel_in_tile, tile_bucket_base, sorted_gaussian_ids,
         raster_checkpoints,
 #if DEPTH_DISTORTION
         distortion_checkpoints, distortion,
+#endif
+#if DEPTH_NORMALS
+        splat_normals, normal_checkpoints, normal,
 #endif
         extinction_hardness, C, T, D, M, S, processed);
 
@@ -208,6 +239,9 @@ void forwardRasterizeDepth(
         median_slot[pixel[j]] = S[j];
 #if DEPTH_DISTORTION
         distortion_image[pixel[j]] = distortion[j];
+#endif
+#if DEPTH_NORMALS
+        normal_image[pixel[j]] = float4(normal[j], 0.0);
 #endif
     }
 }

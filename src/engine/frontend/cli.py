@@ -209,6 +209,9 @@ def build_parser() -> argparse.ArgumentParser:
                             "(#68), so an opaque splat that stays hidden behind others explores too. Tracks the "
                             "peak, 4 B per splat.")
     parser.add_argument("--scale-reg", type=float, default=RegularizationConfig.scale_weight)
+    parser.add_argument("--flatness-reg", type=float, default=RegularizationConfig.flatness_weight,
+                        help="weight of w * mean(smallest scale): flat splats, each with a normal (its shortest "
+                             "axis), for surfaces and meshes; 0 = off")
     _shared(parser, "anisotropy_reg")
     _shared(parser, "export_cleanup")
     _shared(parser, "max_anisotropy")
@@ -240,6 +243,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--depth-distortion", type=float, default=LossConfig.depth_distortion_weight,
                         help="weight that keeps what each pixel sees at one depth: the spread of ln(depth) along "
                              "the ray, against floaters and haze in front of surfaces; 0 = off")
+    parser.add_argument("--normal-consistency", type=float, default=LossConfig.normal_consistency_weight,
+                        help="weight that holds the rendered normal (each splat's shortest axis) to the normal of "
+                             "the rendered depth, for smooth surfaces and meshes; best with --flatness-reg; 0 = off")
     parser.add_argument("--sky-model", default="", metavar="FILE",
                         help="SkyWater-Seg ONNX file: keep the photos' sky empty instead of learning it")
     _shared(parser, "lambda_ssim")

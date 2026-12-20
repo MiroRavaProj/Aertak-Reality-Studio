@@ -98,7 +98,7 @@ def test_the_fused_step_gives_adam_the_split_chains_gradients(gpu_device, sh_deg
     if reg:
         # Strong enough to clear the int32 quantum at 200 splats, so both paths add it.
         kwargs["regularization_config"] = RegularizationConfig(scale_weight=4.0, anisotropy_weight=0.5,
-                                                               max_anisotropy=2.0)
+                                                               max_anisotropy=2.0, flatness_weight=4.0)
     split_p = _pipeline(gpu_device, False, sh_degree, **kwargs)
     fmt = fixed_point_format(split_p.slang_session)
     split, split_rest = _first_moments(split_p, sh_degree)

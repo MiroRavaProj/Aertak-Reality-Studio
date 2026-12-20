@@ -650,7 +650,8 @@ class TrainingApplication:
                                     getattr(self._config, "view_size", None),
                                     getattr(self._config, "mean_noise", None),
                                     depth_loss=getattr(loss, "depth_points_weight", 0.0) > 0.0,
-                                    depth_distortion=getattr(loss, "depth_distortion_weight", 0.0) > 0.0)
+                                    depth_distortion=getattr(loss, "depth_distortion_weight", 0.0) > 0.0,
+                                    depth_normals=getattr(loss, "normal_consistency_weight", 0.0) > 0.0)
         # The split chain keeps the 3D gradients in buffers; the fused step (#94) does not.
         tracking["geometry_gradients"] = not getattr(self._config, "fused_step", False)
         # The bilateral grid (#76): 147 KiB per training photo.

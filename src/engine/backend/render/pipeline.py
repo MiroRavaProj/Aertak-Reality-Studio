@@ -194,7 +194,8 @@ class TrainingPipeline:
         self._tracking = tracking_buffers(self.dead_splats, self.regularization_config.opacity_weight,
                                           self.view_size_config, self.mean_noise,
                                           depth_loss=self.loss_config.depth_points_weight > 0.0,
-                                          depth_distortion=self.loss_config.depth_distortion_weight > 0.0)
+                                          depth_distortion=self.loss_config.depth_distortion_weight > 0.0,
+                                          depth_normals=self.loss_config.normal_consistency_weight > 0.0)
         self._peak_half_life = peak_half_life
 
         self._loss_target: spy.Texture | None = None
@@ -273,6 +274,7 @@ class TrainingPipeline:
             self.rasterizer.median_slot = b.depth.median_slot
             self.rasterizer.distortion_image = b.depth.distortion_image
             self.rasterizer.distortion_checkpoints = b.depth.distortion_checkpoints
+            self.rasterizer.normals = b.depth.normals
             self.depth_loss = DepthLoss(commands, kernels, resources=b.depth, width=self.width,
                                         height=self.height, config=self.loss_config)
         if b.ppisp is not None:
@@ -456,6 +458,7 @@ class TrainingPipeline:
         if self.depth_loss is not None:
             self.depth_loss.record(camera=self.rasterizer.camera_buffer,
                                    depth_origin=self.rasterizer.depth_origin, target=target,
+                                   rendered=self.buffers.raster.output_image,
                                    stbn_kwargs=self._stbn_kwargs(contextual))
 
     def record_backward(self, contextual: IterationContextualVariables, step: int | None = None) -> None:

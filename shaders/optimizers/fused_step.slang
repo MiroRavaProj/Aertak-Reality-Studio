@@ -25,6 +25,7 @@ struct FusedConfig
     float w_scale;            // regularizers, as addRegularization; both 0 = off
     float w_anisotropy;
     float log_max_anisotropy;
+    float w_flatness;
     float pixels_per_step;
     uint max_splats;
 };
@@ -46,6 +47,11 @@ void fusedBackwardAdam(
     RWStructuredBuffer<fixed_t> grad_amplitude,
 #if RASTER_DEPTH
     RWStructuredBuffer<fixed_t> grad_depth,
+#endif
+#if RASTER_DEPTH && DEPTH_NORMALS
+    RWStructuredBuffer<fixed_t> grad_normal_x,
+    RWStructuredBuffer<fixed_t> grad_normal_y,
+    RWStructuredBuffer<fixed_t> grad_normal_z,
 #endif
     RWStructuredBuffer<fixed_t> grad_opacity,
     RWStructuredBuffer<fixed_t> grad_color_r,
@@ -85,6 +91,12 @@ void fusedBackwardAdam(
 #else
     fixed_t seed_depth = fixed_t(0);
 #endif
+#if RASTER_DEPTH && DEPTH_NORMALS
+    float3 seed_normal = float3(fromFixed(grad_normal_x[idx]), fromFixed(grad_normal_y[idx]),
+                                fromFixed(grad_normal_z[idx]));
+#else
+    float3 seed_normal = float3(0.0);
+#endif
 #ifdef FIXED_POINT_FP32
     bool any_seed = seed_mean_x != fixed_t(0) || seed_mean_y != fixed_t(0)
         || seed_conic_a != fixed_t(0) || seed_conic_b != fixed_t(0)
@@ -93,6 +105,7 @@ void fusedBackwardAdam(
     bool any_seed = (seed_mean_x | seed_mean_y | seed_conic_a | seed_conic_b | seed_conic_c | seed_amplitude
                      | seed_depth) != fixed_t(0);
 #endif
+    any_seed = any_seed || any(seed_normal != float3(0.0));
 
     // Pixel-sum units until the scale by 1 / pixels_per_step, as the split chain.
     float g_op = fromFixed(grad_opacity[idx]);
@@ -111,12 +124,15 @@ void fusedBackwardAdam(
 #if RASTER_DEPTH
         grad_depth[idx] = fixed_t(0);
 #endif
+#if RASTER_DEPTH && DEPTH_NORMALS
+        grad_normal_x[idx] = fixed_t(0); grad_normal_y[idx] = fixed_t(0); grad_normal_z[idx] = fixed_t(0);
+#endif
         float f3d = (fc.mip_enabled != 0u) ? filter_3D[idx] : 0.0;
         ProjectionGrad pg = projectionGradient(
             g, cam, f3d, fc.kernel_size, fc.mip_enabled,
             float2(fromFixed(seed_mean_x), fromFixed(seed_mean_y)),
             float3(fromFixed(seed_conic_a), fromFixed(seed_conic_b), fromFixed(seed_conic_c)),
-            fromFixed(seed_amplitude), seed_amplitude != fixed_t(0), fromFixed(seed_depth));
+            fromFixed(seed_amplitude), seed_amplitude != fixed_t(0), fromFixed(seed_depth), seed_normal);
         g_mean = pg.mean * fc.position_unit;
         g_log_scale = pg.log_scale;
         g_rot = pg.rot;
@@ -145,9 +161,9 @@ void fusedBackwardAdam(
     }
 
     // 4. Regularizers.
-    if (fc.w_scale > 0.0 || fc.w_anisotropy > 0.0)
+    if (fc.w_scale > 0.0 || fc.w_anisotropy > 0.0 || fc.w_flatness > 0.0)
         g_log_scale += regularizationLogScale(g.log_scale, 1.0 / float(max(n, 1u)), fc.w_scale, fc.w_anisotropy,
-                                              fc.log_max_anisotropy);
+                                              fc.log_max_anisotropy, fc.w_flatness);
 
     // 5. Adam, with adamStep's NaN policy: a non-finite gradient skips the splat.
     float nearest = takeViewDistance(idx, view_distance, view_distance_window, this_view, cfg);

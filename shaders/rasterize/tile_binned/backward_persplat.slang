@@ -32,8 +32,8 @@ static const float ALPHA_MIN_TRACK = 1.0 / 255.0;
 #define BACKWARD_BLEND_SCAN_MODE 0
 #endif
 
-#if BACKWARD_BLEND_SCAN_MODE != 0 && DEPTH_DISTORTION
-#error "the depth distortion (#52) needs BACKWARD_BLEND_SCAN_MODE 0"
+#if BACKWARD_BLEND_SCAN_MODE != 0 && (DEPTH_DISTORTION || DEPTH_NORMALS)
+#error "the depth distortion and the normal consistency (#52) need BACKWARD_BLEND_SCAN_MODE 0"
 #endif
 #if BACKWARD_BLEND_SCAN_MODE != 0
 // On a 64-lane wave make the lower bucket contribute the identity to the upper bucket's prefix.
@@ -312,9 +312,9 @@ void backwardRasterizePerSplat(
         GaussianPrimitive prim = splat_valid ? GaussianPrimitive.make(blend_only_data)
                                              : GaussianPrimitive.none();
         float3 c_i = prim.color();
-#if RASTER_DEPTH && DEPTH_DISTORTION
-        float splat_d = splat_valid ? distortion_splats[g_idx].depth_vs : 1.0;
-        float splat_c = distortionValue(splat_d);
+#if DEPTH_TERMS
+        DepthSplat dsplat = DEPTH_SPLAT(splat_valid, g_idx);
+        float3 acc_normal = float3(0.0);   // DEPTH_NORMALS: dL/d(view normal)
 #endif
 
         uint cp_bucket = tile_bucket_base + bucket;
@@ -400,11 +400,9 @@ void backwardRasterizePerSplat(
             float3 dL_dC = gs_dLdC[p].rgb;
             // dL/dw of this splat at this pixel (colour, and the distortion's when it is on).
             float dLdw = dot(dL_dC, c_i);
-#if RASTER_DEPTH && DEPTH_DISTORTION
-            uint2 dist_pixel = min(uint2(pixel_center), frame_dim_px - 1u);
-            DistortionPixel dist = distortionPixel(dL_dDist_texture, distortion_image, dist_pixel,
-                                                   1.0 - gs_Tfinal[p]);
-            dLdw += dist.weightGrad(splat_c);
+#if DEPTH_TERMS
+            DepthTerms dterms = DEPTH_TERMS_AT(min(uint2(pixel_center), frame_dim_px - 1u), 1.0 - gs_Tfinal[p]);
+            dLdw += dterms.weightGrad(dsplat);
 #endif
 
 #if BACKWARD_BLEND_SCAN_MODE == 0
@@ -418,9 +416,8 @@ void backwardRasterizePerSplat(
             float dLdC_contrib = dLdC_weight * T_i;
             // dot(dL_dC, C_in_front_excl(i)) = dot(dL_dC, C_checkpoint) + prefixsum.
             float dLdC_C_in_front = dot(dL_dC, C_checkpoint) + T_checkpoint * dLdC_C_in_front_prefix;   // exclusive
-#if RASTER_DEPTH && DEPTH_DISTORTION
-            dLdC_C_in_front += dist.front(T_checkpoint,
-                distortion_checkpoints[checkpointIndex(cp_bucket, p)]);
+#if DEPTH_TERMS
+            dLdC_C_in_front += DEPTH_TERMS_FRONT(dterms, T_checkpoint, checkpointIndex(cp_bucket, p));
 #endif
 #else
             float T_prefix = bucketPrefixProduct(T_step);
@@ -446,15 +443,16 @@ void backwardRasterizePerSplat(
 #if RASTER_DEPTH
                 acc_depth += medianDepthGrad(median_slot, dL_dM_texture, uint2(pixel_center), local_splat);
 #endif
-#if RASTER_DEPTH && DEPTH_DISTORTION
-                acc_depth += dist.depthGrad(alpha_T, splat_c, splat_d);
+#if DEPTH_TERMS
+                acc_depth += dterms.depthGrad(alpha_T, dsplat);
+                acc_normal += dterms.normalGrad(alpha_T);
 #endif
 
 #if BACKWARD_BLEND_SCAN_MODE == 0
                 // dot(dL_dC, C_behind) with C_behind = C_total - C_in_front(i) - c_i * alpha_i * T_i.
                 float dLdC_total = dot(dL_dC, C_total);
-#if RASTER_DEPTH && DEPTH_DISTORTION
-                dLdC_total += dist.total();
+#if DEPTH_TERMS
+                dLdC_total += dterms.total();
 #endif
                 float dLdC_Cbehind = dLdC_total - dLdC_C_in_front - dLdC_contrib;
                 // The compositor owns the alpha-over vs hardened-extinction math.
@@ -504,6 +502,9 @@ void backwardRasterizePerSplat(
                 acc_absy *= s;
                 acc_weight *= s;
                 acc_depth *= s;
+#if DEPTH_TERMS
+                acc_normal *= s;
+#endif
             }
             if (track_blend_weight != 0u)
             {
@@ -527,6 +528,14 @@ void backwardRasterizePerSplat(
 #if RASTER_DEPTH
             if (acc_depth != 0.0)
                 InterlockedAdd(grad_depth[g_idx], toFixed(acc_depth));
+#endif
+#if DEPTH_TERMS && DEPTH_NORMALS
+            if (any(acc_normal != float3(0.0)))
+            {
+                InterlockedAdd(grad_normal_x[g_idx], toFixed(acc_normal.x));
+                InterlockedAdd(grad_normal_y[g_idx], toFixed(acc_normal.y));
+                InterlockedAdd(grad_normal_z[g_idx], toFixed(acc_normal.z));
+            }
 #endif
 #if SPLAT_KERNEL == 3
             InterlockedAdd(grad_opacity[g_idx], toFixed(acc_opacity));
@@ -690,9 +699,9 @@ void backwardRasterizePerBucket(
     GaussianPrimitive prim = splat_valid ? GaussianPrimitive.make(blend_only_data)
                                          : GaussianPrimitive.none();
     float3 c_i = prim.color();
-#if RASTER_DEPTH && DEPTH_DISTORTION
-    float splat_d = splat_valid ? distortion_splats[g_idx].depth_vs : 1.0;
-    float splat_c = distortionValue(splat_d);
+#if DEPTH_TERMS
+    DepthSplat dsplat = DEPTH_SPLAT(splat_valid, g_idx);
+    float3 acc_normal = float3(0.0);   // DEPTH_NORMALS: dL/d(view normal)
 #endif
 
     // hardness 1 = alpha-over, k > 1 sharpens extinction (core/compositor.slang).
@@ -750,8 +759,8 @@ void backwardRasterizePerBucket(
         float dLdC_c[PIXELS_PER_STEP];
         float dLdC_C_checkpoint[PIXELS_PER_STEP];
         float dLdC_total[PIXELS_PER_STEP];
-#if RASTER_DEPTH && DEPTH_DISTORTION
-        DistortionPixel dist[PIXELS_PER_STEP];
+#if DEPTH_TERMS
+        DepthTerms dterms[PIXELS_PER_STEP];
 #endif
         float4 dLdC4[PIXELS_PER_STEP];
         float4 C_total[PIXELS_PER_STEP];
@@ -774,12 +783,11 @@ void backwardRasterizePerBucket(
             dLdC_c[j] = dot(dLdC4[j].rgb, c_i);
             dLdC_C_checkpoint[j] = dot(dLdC4[j].rgb, C_checkpoint[j]);
             dLdC_total[j] = dot(dLdC4[j].rgb, C_total[j].rgb);
-#if RASTER_DEPTH && DEPTH_DISTORTION
-            dist[j] = distortionPixel(dL_dDist_texture, distortion_image, pixel[j], C_total[j].a);
-            dLdC_c[j] += dist[j].weightGrad(splat_c);
-            dLdC_C_checkpoint[j] += dist[j].front(T_checkpoint[j],
-                distortion_checkpoints[checkpointIndex(cp_bucket, index)]);
-            dLdC_total[j] += dist[j].total();
+#if DEPTH_TERMS
+            dterms[j] = DEPTH_TERMS_AT(pixel[j], C_total[j].a);
+            dLdC_c[j] += dterms[j].weightGrad(dsplat);
+            dLdC_C_checkpoint[j] += DEPTH_TERMS_FRONT(dterms[j], T_checkpoint[j], checkpointIndex(cp_bucket, index));
+            dLdC_total[j] += dterms[j].total();
 #endif
 
             alpha[j] = 0.0;
@@ -832,8 +840,9 @@ void backwardRasterizePerBucket(
 #if RASTER_DEPTH
                 acc_depth += medianDepthGrad(median_slot, dL_dM_texture, pixel[j], local_splat);
 #endif
-#if RASTER_DEPTH && DEPTH_DISTORTION
-                acc_depth += dist[j].depthGrad(alpha_T, splat_c, splat_d);
+#if DEPTH_TERMS
+                acc_depth += dterms[j].depthGrad(alpha_T, dsplat);
+                acc_normal += dterms[j].normalGrad(alpha_T);
 #endif
 
 #if BACKWARD_BLEND_SCAN_MODE == 0
@@ -881,6 +890,9 @@ void backwardRasterizePerBucket(
             acc_absy *= s;
             acc_weight *= s;
             acc_depth *= s;
+#if DEPTH_TERMS
+            acc_normal *= s;
+#endif
         }
         if (track_blend_weight != 0u)
         {
@@ -901,6 +913,14 @@ void backwardRasterizePerBucket(
 #if RASTER_DEPTH
         if (acc_depth != 0.0)
             InterlockedAdd(grad_depth[g_idx], toFixed(acc_depth));
+#endif
+#if DEPTH_TERMS && DEPTH_NORMALS
+        if (any(acc_normal != float3(0.0)))
+        {
+            InterlockedAdd(grad_normal_x[g_idx], toFixed(acc_normal.x));
+            InterlockedAdd(grad_normal_y[g_idx], toFixed(acc_normal.y));
+            InterlockedAdd(grad_normal_z[g_idx], toFixed(acc_normal.z));
+        }
 #endif
 #if SPLAT_KERNEL == 3
         InterlockedAdd(grad_opacity[g_idx], toFixed(acc_opacity));

@@ -125,6 +125,7 @@ class DepthLoss(ComputePass):
         "clear": ("losses/depth_points.slang", "clearDepthGradient"),
         "grad": ("losses/depth_points.slang", "depthPointsGrad"),
         "distortion": ("losses/depth_distortion.slang", "depthDistortionGrad"),
+        "normals": ("losses/depth_normal.slang", "normalConsistencyGrad"),
     }
 
     def __init__(self, commands: CommandRecorder, kernels: KernelLibrary, *,
@@ -151,8 +152,16 @@ class DepthLoss(ComputePass):
     def select(self, view: int | None) -> None:
         self._view = -1 if view is None else int(view)
 
-    def record(self, *, camera: spy.Buffer, depth_origin: float, target: spy.Texture, stbn_kwargs: dict) -> None:
+    def record(self, *, camera: spy.Buffer, depth_origin: float, target: spy.Texture, stbn_kwargs: dict,
+               rendered: spy.Texture | None = None) -> None:
         r = self._r
+        if r.normals is not None:
+            self._dispatch(self._k.normals, "normal_consistency_grad",
+                thread_count=[self._width, self._height, 1],
+                target_image=target, output_image=rendered, depth_image=r.image, normal_image=r.normals.image,
+                camera=camera, normal_grad=r.normals.gradient, normal_aux=r.normals.aux,
+                frame_dim=spy.uint2(self._width, self._height), depth_origin=float(depth_origin),
+                weight=float(self.config.normal_consistency_weight), **stbn_kwargs)
         if r.distortion_gradient is not None:
             self._dispatch(self._k.distortion, "depth_distortion_grad",
                 thread_count=[self._width, self._height, 1],

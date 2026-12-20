@@ -5,6 +5,7 @@
 
 #include "../common/types.slang"
 #include "../common/math.slang"
+#include "regularization_terms.slang"
 
 #include "common/execution.slang"
 
@@ -20,7 +21,8 @@ void addRegularization(
     StructuredBuffer<uint> cluster_visible,
     uniform float w_scale,
     uniform float w_anisotropy,
-    uniform float log_max_anisotropy)
+    uniform float log_max_anisotropy,
+    uniform float w_flatness)
 {
     uint i = dtid.x;
     uint n = num_gaussians_counter[0];
@@ -29,31 +31,9 @@ void addRegularization(
 
     float inv_n = 1.0 / float(max(n, 1u));
 
-    Gaussian3D g = gaussians[i];
-
-    if (w_scale > 0.0)
-    {
-        float3 scale = exp(g.log_scale);
-        float3 d_scale = w_scale * scale * inv_n;
-        InterlockedAdd(grad_log_scale_x[i], toFixed(d_scale.x));
-        InterlockedAdd(grad_log_scale_y[i], toFixed(d_scale.y));
-        InterlockedAdd(grad_log_scale_z[i], toFixed(d_scale.z));
-    }
-
-    if (w_anisotropy > 0.0)
-    {
-        float3 ls = g.log_scale;
-        uint hi = ls.x >= ls.y ? (ls.x >= ls.z ? 0u : 2u) : (ls.y >= ls.z ? 1u : 2u);
-        uint lo = ls.x < ls.y ? (ls.x < ls.z ? 0u : 2u) : (ls.y < ls.z ? 1u : 2u);
-        if (hi != lo && ls[hi] - ls[lo] > log_max_anisotropy)
-        {
-            fixed_t d = toFixed(w_anisotropy * inv_n);
-            if (hi == 0u) InterlockedAdd(grad_log_scale_x[i], d);
-            else if (hi == 1u) InterlockedAdd(grad_log_scale_y[i], d);
-            else InterlockedAdd(grad_log_scale_z[i], d);
-            if (lo == 0u) InterlockedAdd(grad_log_scale_x[i], -d);
-            else if (lo == 1u) InterlockedAdd(grad_log_scale_y[i], -d);
-            else InterlockedAdd(grad_log_scale_z[i], -d);
-        }
-    }
+    float3 d = regularizationLogScale(gaussians[i].log_scale, inv_n, w_scale, w_anisotropy, log_max_anisotropy,
+                                      w_flatness);
+    if (d.x != 0.0) InterlockedAdd(grad_log_scale_x[i], toFixed(d.x));
+    if (d.y != 0.0) InterlockedAdd(grad_log_scale_y[i], toFixed(d.y));
+    if (d.z != 0.0) InterlockedAdd(grad_log_scale_z[i], toFixed(d.z));
 }

@@ -45,6 +45,8 @@ def shader_defines(spec: ShaderSpecialization) -> dict[str, str] | None:
         defines["RASTER_DEPTH"] = "1"
     if spec.depth_distortion:
         defines["DEPTH_DISTORTION"] = "1"
+    if spec.depth_normals:
+        defines["DEPTH_NORMALS"] = "1"
     return defines or None
 
 
