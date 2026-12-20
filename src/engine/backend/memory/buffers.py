@@ -5,7 +5,7 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, field, fields
 
 import numpy as np
 import slangpy as spy
@@ -389,15 +389,24 @@ def _reflect_types(module: spy.Module) -> _ShaderTypes:
 
 @dataclass
 class _Alloc:
-    """Buffer/texture factory bound to the device and frame size."""
+    """Buffer/texture factory bound to the device and frame size.
+
+    New device memory holds whatever was there before, and that differs from one process to the next, so a
+    read before the first write made two runs with the same seed differ (#107). :meth:`complete` clears
+    everything allocated here once, then writes the starting values given to :meth:`fill`.
+    """
     device: spy.Device
     width: int
     height: int
     fixed_dtype: str = FIXED_POINT_INT64.buffer_dtype
+    created: list = field(default_factory=list)
+    starts: list = field(default_factory=list)
 
     def typed_buffer(self, label: str, dtype, *shape) -> spy.Tensor:
-        return _make_labeled_tensor(
+        tensor = _make_labeled_tensor(
             self.device, dtype, shape, label, _DEFAULT_BUFFER_USAGE)
+        self.created.append(tensor.storage)
+        return tensor
 
     def uint_buffer(self, label: str, *shape) -> spy.Tensor:
         return self.typed_buffer(label, "uint", *shape)
@@ -406,9 +415,31 @@ class _Alloc:
         return self.typed_buffer(label, self.fixed_dtype, *shape)
 
     def indirect_buffer(self, label: str, records: int = 1) -> spy.Tensor:
-        return _make_labeled_tensor(
+        tensor = _make_labeled_tensor(
             self.device, "uint", (3 * records,), label,
             _DEFAULT_BUFFER_USAGE | spy.BufferUsage.indirect_argument)
+        self.created.append(tensor.storage)
+        return tensor
+
+    def fill(self, tensor: spy.Tensor, values: np.ndarray) -> None:
+        """Give ``tensor`` its starting ``values``, written after the clear."""
+        self.starts.append((tensor.storage, np.ascontiguousarray(values)))
+
+    def complete(self, commands) -> None:
+        """Clear every buffer to zero, then write the starting values, in one batch on the GPU queue.
+
+        Without ``commands`` (the old callers) only the starting values are written.
+        """
+        if commands is None:
+            for buffer, values in self.starts:
+                buffer.copy_from_numpy(values)
+            return
+        with commands.recording("clear_allocation"):
+            encoder = commands.batch.encoder
+            for buffer in self.created:
+                encoder.clear_buffer(buffer)
+            for buffer, values in self.starts:
+                encoder.upload_buffer_data(buffer, 0, values)
 
     def tex(self, fmt: spy.Format, label: str,
             usage: spy.TextureUsage | None = None) -> spy.Texture:
@@ -501,7 +532,7 @@ def _all_clusters_visible(allocator: _Alloc, max_splats: int) -> spy.Tensor:
     """bin_count reads it every frame; all-ones until a cluster cull overwrites it."""
     max_clusters = ceil_div(max_splats, CLUSTER_SIZE)
     visible = allocator.uint_buffer("cluster_visible", max_clusters)
-    visible.storage.copy_from_numpy(np.ones(max_clusters, dtype=np.uint32))
+    allocator.fill(visible, np.ones(max_clusters, dtype=np.uint32))
     return visible
 
 
@@ -556,8 +587,11 @@ def allocate(
     depth_gradients: bool = False,
     depth_distortion: bool = False,
     depth_normals: bool = False,
+    commands=None,
 ) -> GaussianBuffers:
     """Allocate everything forward, backward, Adam and densification use.
+
+    ``commands``: the pipeline's CommandRecorder, which clears every new buffer (see :class:`_Alloc`).
 
     ``geometry_gradients``: the ten 3D gradient buffers at full size (80 B per splat with int64 accumulators),
     for the split chain (``--fused-step off`` or the per-pixel backward); one element each for the
@@ -698,7 +732,7 @@ def allocate(
         previous_count=allocator.uint_buffer("mip_filter_previous_count", 2),
     )
     # The first recomputation clears the whole dead tail; later ones only the slots that died.
-    mip.previous_count.storage.copy_from_numpy(np.array([max_splats, max_splats], dtype=np.uint32))
+    allocator.fill(mip.previous_count, np.array([max_splats, max_splats], dtype=np.uint32))
 
     eta = structure = None
     if structure_aware:
@@ -752,10 +786,11 @@ def allocate(
         cluster_visible=_all_clusters_visible(allocator, max_splats),
     )
 
-    active_count.storage.copy_from_numpy(np.zeros(1, dtype=np.uint32))
-    sort.stats.storage.copy_from_numpy(np.zeros(2, dtype=np.uint32))
-    raster.depth_sort.stats.storage.copy_from_numpy(np.zeros(2, dtype=np.uint32))
-    raster.visible_stats.storage.copy_from_numpy(np.zeros(2, dtype=np.uint32))
+    allocator.fill(active_count, np.zeros(1, dtype=np.uint32))
+    allocator.fill(sort.stats, np.zeros(2, dtype=np.uint32))
+    allocator.fill(raster.depth_sort.stats, np.zeros(2, dtype=np.uint32))
+    allocator.fill(raster.visible_stats, np.zeros(2, dtype=np.uint32))
+    allocator.complete(commands)
 
     return GaussianBuffers(
         max_splats=max_splats, max_sort_pairs=max_sort_pairs, width=width, height=height,
@@ -776,6 +811,7 @@ def allocate_viewer(
     max_sort_pairs: int = DEFAULT_MAX_SORT_PAIRS,
     sh_rest_floats: int = 0,
     _allocator=None,
+    commands=None,
 ) -> GaussianBuffers:
     """Allocate only what the forward pass reads (several GB less than :func:`allocate`)."""
     types = _reflect_types(shared_data_module)
@@ -832,10 +868,11 @@ def allocate_viewer(
             moment_planes=0,
         )
 
-    active_count.storage.copy_from_numpy(np.zeros(1, dtype=np.uint32))
-    sort.stats.storage.copy_from_numpy(np.zeros(2, dtype=np.uint32))
-    raster.depth_sort.stats.storage.copy_from_numpy(np.zeros(2, dtype=np.uint32))
-    raster.visible_stats.storage.copy_from_numpy(np.zeros(2, dtype=np.uint32))
+    allocator.fill(active_count, np.zeros(1, dtype=np.uint32))
+    allocator.fill(sort.stats, np.zeros(2, dtype=np.uint32))
+    allocator.fill(raster.depth_sort.stats, np.zeros(2, dtype=np.uint32))
+    allocator.fill(raster.visible_stats, np.zeros(2, dtype=np.uint32))
+    allocator.complete(commands)
 
     return GaussianBuffers(
         max_splats=max_splats, max_sort_pairs=max_sort_pairs, width=width, height=height,
@@ -853,27 +890,28 @@ def pair_buffer_bytes(max_sort_pairs: int, num_tiles: int, max_splats: int) -> i
 
 
 def grow_pair_buffers(device: spy.Device, shared_data_module: spy.Module, b: GaussianBuffers,
-                      max_sort_pairs: int) -> None:
+                      max_sort_pairs: int, commands=None) -> None:
     """Give a training pipeline's pair buffers room for ``max_sort_pairs`` pairs, in place (#120).
 
     Every pass reads these buffers from the resource objects when it is recorded, so replacing the tensors inside
     the objects is enough. Their contents do not outlive a step, except the sort's statistics, which are kept.
-    Call it with the GPU idle: the old buffers are released here."""
+    Call it with the GPU idle: the old buffers are released here. ``commands`` clears the new ones (#107)."""
     if max_sort_pairs <= b.max_sort_pairs:
         return
     fixed_dtype = fixed_point_format(shared_data_module or device).buffer_dtype
     allocator = _Alloc(device, b.width, b.height, fixed_dtype)
     old = b.sort
     new = _allocate_sort(allocator, max_sort_pairs, wide_capacity=b.max_splats)
-    new.stats.storage.copy_from_numpy(old.stats.storage.to_numpy())
+    allocator.fill(new.stats, old.stats.storage.to_numpy())
     max_buckets = max_raster_buckets(max_sort_pairs, b.num_tiles)
     arena = b.densification.scratch_arena if b.densification is not None else None
     checkpoints = allocator.typed_buffer("raster_checkpoints", "uint2", _checkpoint_records(
         max_sort_pairs, b.num_tiles, arena.capacity_bytes if arena is not None else 0))
     live_buckets = (allocator.typed_buffer("live_buckets", "uint2", max_buckets)
                     if b.backward is not None else None)
-    for field in fields(SortResources):
-        setattr(old, field.name, getattr(new, field.name))
+    allocator.complete(commands)
+    for resource in fields(SortResources):
+        setattr(old, resource.name, getattr(new, resource.name))
     b.raster.raster_checkpoints = checkpoints
     if arena is not None:
         arena.buffer = checkpoints
@@ -911,6 +949,12 @@ class _AllocationCounter:
 
     def indirect_buffer(self, label, records=1):
         return self.uint_buffer(label, 3 * records)
+
+    def fill(self, tensor, values):
+        pass
+
+    def complete(self, commands):
+        pass
 
     def tex(self, fmt, label, usage=None):
         self.total += self.pixels * {

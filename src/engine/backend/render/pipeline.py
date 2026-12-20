@@ -265,7 +265,8 @@ class TrainingPipeline:
         print(f"[memory] {role} base GPU resources: {planned / 1024**3:.2f} GiB "
               "(sampler resources and driver overhead excluded)")
         allocate = buffers.allocate_viewer if self.viewer_only else buffers.allocate
-        return allocate(device=self.device, shared_data_module=self.shared_data_module, **sizes)
+        return allocate(device=self.device, shared_data_module=self.shared_data_module, commands=self.commands,
+                        **sizes)
 
     def _build_components(self) -> None:
         b, commands, kernels = self.buffers, self.commands, self.kernels
@@ -440,7 +441,7 @@ class TrainingPipeline:
         # Release the old set first so both never coexist in VRAM.
         self.buffers = self.scan = self.sort = self.primitives = self.rasterizer = None
         self.buffers = buffers.allocate_viewer(
-            device=self.device, shared_data_module=self.shared_data_module,
+            device=self.device, shared_data_module=self.shared_data_module, commands=self.commands,
             **self._allocation_sizes())
         self._build_components()
 
@@ -450,7 +451,8 @@ class TrainingPipeline:
         if max_sort_pairs <= self.max_sort_pairs:
             return
         self.runtime.wait_for_idle()  # no recorded pass may still use the buffers released here
-        buffers.grow_pair_buffers(self.device, self.shared_data_module, self.buffers, max_sort_pairs)
+        buffers.grow_pair_buffers(self.device, self.shared_data_module, self.buffers, max_sort_pairs,
+                                  commands=self.commands)
         self.max_sort_pairs = max_sort_pairs
         self.backward.max_sort_pairs = max_sort_pairs
 
