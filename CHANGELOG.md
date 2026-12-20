@@ -2,6 +2,23 @@
 
 Each release's section here is the top of its release page on GitHub.
 
+## 0.5.28
+
+This version is for Windows. The Mac app stays at 0.5.2 for now.
+
+On the benchmark against 0.5.26 the scores are the same to the last digit on Charlie and Paestum, and alignment and training are within 1 %. One run on Papi trains slightly differently, 0.04 dB better, because the photo's exposure and colour corrections now add up their sums in a different order on the graphics card.
+
+**Faster**
+- **Local photo corrections and the calibration warp now cost little to turn on.** Both stay off by default, but they no longer slow training much. On an RTX 4090, Charlie trains at 4.8 ms per step:
+
+| | 0.5.22 | 0.5.28 |
+|---|---|---|
+| Local corrections (`--ppisp-grid`) | +25 % | +4.8 % |
+| Calibration warp (`--calibration-warp`) | +8 % | +2.5 % |
+| Both | +33 % | +9.3 % |
+
+  The local corrections now add each group of 64 pixels up on the chip before writing to the grid, instead of every pixel walking through the grid's cells; the warp spreads its sums over 32 copies, so the whole photo no longer waits on the same 81 points. The results are the same, and so is the graphics memory. When to turn each on is in 0.5.22's notes (#76 #77).
+
 ## 0.5.27
 
 This version is for Windows. The Mac app stays at 0.5.2 for now.
