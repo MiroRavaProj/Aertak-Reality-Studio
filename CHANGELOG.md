@@ -2,10 +2,15 @@
 
 Each release's section here is the top of its release page on GitHub.
 
-## Unreleased
+## 0.5.26
+
+This version is for Windows. The Mac app stays at 0.5.2 for now.
+
+With the settings left as they are, the results are the same as before: on the benchmark against 0.5.24, the same scores to the last digit, and alignment and training within 2 %.
 
 **Changed**
 - A scene whose cameras have different sizes trains each view at its own size, instead of stretching them all to the most common size. `--common-size` keeps the old way (#53).
+- The sharper photos for refining a model are made in one step from each photo, at their full resolution, and kept with full colour resolution (#53).
 
 **New**
 - **Fisheye photos.** Set **Lens** to **Fisheye** in the alignment step: photos taken through a fisheye lens, up to 200 degrees across, a full frame or an image circle, are aligned as they are, the lens's focal length and distortion found from the photos, and trained through that lens on every pixel inside the circle, beside and behind the lens's plane too. On fisheye pictures rendered from panoramas with known poses the photos are placed within 0.1° (#55).
