@@ -73,9 +73,9 @@ def test_hardness_one_specialization_emits_define() -> None:
 
 
 def test_specialization_compiles_hardness_away_only_when_target_le_one() -> None:
-    on = shader_specialization(_parse("--adam-moments", "fp32", "--adam-eps", "1e-8", "--extinction-hardness", "1"))
+    on = shader_specialization(_parse("--adam-moments", "fp32", "--extinction-hardness", "1"))
     assert shader_defines(on) == {"COMPOSITOR_HARDNESS_ONE": "1"}
-    off = shader_specialization(_parse("--adam-moments", "fp32", "--adam-eps", "1e-8", "--extinction-hardness", "2"))
+    off = shader_specialization(_parse("--adam-moments", "fp32", "--extinction-hardness", "2"))
     assert shader_defines(off) is None
 
 
@@ -210,7 +210,6 @@ def test_device_factory_passes_resolved_specialization(monkeypatch) -> None:
             "BACKWARD_PIXEL_STRIDE": "2u",
             "ADAM_MOMENTS_BF16": "1",
             "ADAM_MOMENTS_SH8": "1",
-            "ADAM_EPS": "1e-15",
         },
     }
 

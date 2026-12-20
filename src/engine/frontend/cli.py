@@ -11,7 +11,7 @@ from collections.abc import Sequence
 from engine.backend.compute.device import default_backend
 from engine.common.lens import parse_strength
 from engine.config.config import (
-    TRAIN_ADAM_EPS,
+    ADAM_EPS,
     ALPHA_CAP,
     DENSIFY_GROWTHS,
     MEAN_NOISE_GATES,
@@ -98,9 +98,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--position-lr-max-steps", type=int, default=0,
                     help="horizon for exponential position LR decay. 0 follows the preset schedule "
                          "(--iters, or 100 camera passes with a 3,500-step minimum for Quality+).")
-    parser.add_argument("--scale-lr-final-ratio", type=float, default=0.25,
+    parser.add_argument("--scale-lr-final-ratio", type=float, default=1.0,
                     help="decay the scale learning rate exponentially over the run to this times its start, "
-                         "on top of the --lr-recipe (default 0.25, as 0.02 to 0.005). 1 = off.")
+                         "on top of the --lr-recipe (0.25 goes from 0.02 to 0.005). Default 1, off: the short "
+                         "recipe already cools it, and both together slow the splats' growth.")
     parser.add_argument("--downsample", type=int, default=None,
                     help="downsample factor (1=full res, 2=half, 4=quarter). "
                          "Defaults to 2 for indoor Mip-NeRF 360 scenes and 4 otherwise. "
@@ -451,10 +452,9 @@ def build_parser() -> argparse.ArgumentParser:
                         help="on (default): the projection and SH backward, the regularizers and Adam "
                              "run as one kernel per splat, without the 3D gradient buffers (80 B per splat less, "
                              "#94). off: the separate kernels, as before.")
-    parser.add_argument("--adam-eps", type=float, default=TRAIN_ADAM_EPS,
+    parser.add_argument("--adam-eps", type=float, default=ADAM_EPS,
                         help="Adam's epsilon in every splat Adam step: the split and fused steps and the SH "
-                             "colours (default 1e-15; the shaders' own default is 1e-8). A shader constant: "
-                             "a value other than 1e-8 compiles its own shaders.")
+                             "colours (default 1e-8). A shader constant: a value other than 1e-8 compiles its own shaders.")
     parser.add_argument("--alpha-cap", type=float, default=ALPHA_CAP,
                         help="the largest alpha one splat has at a pixel, in the forward, every backward and "
                              "the removal cost (default 0.999). A shader constant, as --adam-eps.")

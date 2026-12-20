@@ -34,10 +34,10 @@ def _defines(*flags: str) -> dict[str, str]:
 
 # --- --scale-lr-final-ratio ---------------------------------------------------------------------------------------
 
-def test_scale_lr_final_ratio_defaults_to_a_quarter() -> None:
+def test_scale_lr_final_ratio_is_off_by_default() -> None:
     args = _parse()
-    assert args.scale_lr_final_ratio == 0.25
-    assert RunConfig.from_args(args, 1.0).scale_lr_final_ratio == 0.25
+    assert args.scale_lr_final_ratio == 1.0
+    assert RunConfig.from_args(args, 1.0).scale_lr_final_ratio == 1.0
     assert RunConfig.from_args(_parse("--scale-lr-final-ratio", "1"), 1.0).scale_lr_final_ratio == 1.0
     assert RunConfig.from_args(_parse("--scale-lr-final-ratio", "0.25"), 1.0).scale_lr_final_ratio == 0.25
 
@@ -99,12 +99,10 @@ def test_band_interval_one_turns_every_sh_band_on_by_step_degree(degree: int) ->
 
 # --- --adam-eps ---------------------------------------------------------------------------------------------------
 
-def test_adam_eps_defaults_to_1e_15_and_the_shaders_keep_1e_8() -> None:
+def test_adam_eps_defaults_to_1e_8_and_adds_no_define() -> None:
     args = _parse()
-    assert args.adam_eps == 1e-15 and ADAM_EPS == 1e-8
-    assert shader_specialization(args).adam_eps == 1e-15
-    assert _defines()["ADAM_EPS"] == "1e-15"
-    assert "ADAM_EPS" not in _defines("--adam-eps", "1e-8")
+    assert args.adam_eps == ADAM_EPS == 1e-8
+    assert "ADAM_EPS" not in _defines()
     assert shader_defines(ShaderSpecialization()) is None
 
 

@@ -25,8 +25,6 @@ KNN_FLOOR_PER_EXTENT_SQ = 1e-11    # smallest squared k-NN distance of an initia
 # Shader defaults a run can change: Adam's epsilon in every splat Adam step (--adam-eps), and the largest alpha
 # one splat has at a pixel, the same in the forward and every backward (--alpha-cap).
 ADAM_EPS = 1e-8
-# The training default of --adam-eps: Adam's denominator barely damps splats with tiny gradients.
-TRAIN_ADAM_EPS = 1e-15
 ALPHA_CAP = 0.999
 
 

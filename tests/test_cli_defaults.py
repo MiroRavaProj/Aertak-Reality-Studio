@@ -36,7 +36,7 @@ EXPECTED_DEFAULTS = {
     # 0 == follow --iters (app._resolve_position_lr_max_steps). It used to be a
     # hard 3000 that silently disagreed with any other --iters.
     "position_lr_max_steps": 0,
-    "scale_lr_final_ratio": 0.25,
+    "scale_lr_final_ratio": 1.0,
     "downsample": None,
     "width": None,
     "height": None,
@@ -84,7 +84,7 @@ EXPECTED_DEFAULTS = {
     "mean_noise_gate": "opacity",
     "fused_step": "on",
     # Training-core switches for recipe sweeps, each at today's value.
-    "adam_eps": 1e-15,
+    "adam_eps": 1e-8,
     "alpha_cap": 0.999,
     "scale_reg": 0.0,
     "anisotropy_reg": 0.0,
