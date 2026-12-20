@@ -324,6 +324,13 @@ SETTINGS: tuple[Setting, ...] = (
                  "(steps, densification window and splat budget sized to the photo and SfM point "
                  "counts; the quality tiers train on half-resolution photos when they fit in "
                  "RAM). Values set explicitly are kept."),
+    Setting("face_sets", "360° face sets", "perf", int, default=2, minimum=1, maximum=2,
+            about="360° panoramas train on the six faces of a cube. 2 also trains on a second cube, turned so its "
+                  "corners fall on the middles of the first one's faces: no direction is always at a face's "
+                  "edge. Held-out scores use the first cube. Twice the memory for panoramas.",
+            help="360° panoramas whose faces are cut from their files when training reads them (#57): 2 (default) "
+                 "trains on two sets of six faces, the second turned 45 degrees about the vertical and 35.26 "
+                 "about the horizontal; 1 on the cube alone, as before. Held-out scores use the first set."),
     Setting("lr_recipe", "learning-rate recipe", "schedule", str,
             about="The short recipe cools geometry and appearance updates toward the end of training.",
             default=LearningRateRecipe.SHORT.value,

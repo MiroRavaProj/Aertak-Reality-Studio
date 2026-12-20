@@ -109,6 +109,11 @@ def build_parser() -> argparse.ArgumentParser:
                     help="force render width (overrides --downsample)")
     parser.add_argument("--height", type=int, default=None,
                     help="force render height (overrides --downsample)")
+    _shared(parser, "face_sets")
+    parser.add_argument("--eval-face-set", type=int, default=0, choices=(0, 1),
+                        help="360 panoramas held out for evaluation are scored on this set of faces: 0 (default), "
+                             "the cube, as before; 1, the turned cube, whose directions no set of a trained panorama "
+                             "is cut at (to compare --face-sets 1 and 2).")
     parser.add_argument("--common-size", action="store_true",
                     help="train every view at the scene's most common camera size, resampling the others "
                          "as earlier versions did (default: each view at its own camera's size)")

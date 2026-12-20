@@ -55,7 +55,7 @@ def _kept(name: str, shape: tuple) -> np.ndarray:
 
 def _packed(source: Path, spare: SimpleQueue) -> tuple[np.ndarray, tuple[int, int]]:
     """(a word a pixel, (width, height)) of a panorama's file, in an array of ``spare`` if one fits."""
-    picture = cube.read(source)
+    picture = cube.read_sphere(source)
     high, wide = picture.shape[:2]
     try:
         words = spare.get_nowait()
@@ -75,17 +75,23 @@ class GpuCutter(ComputePass):
         super().__init__(gpu.commands, gpu.kernels)
         self.runtime = gpu.commands.runtime
         self.b = {name: _Buffer(self.runtime.device, "uint") for name in ("source", "reduced", "faces")}
+        self.b["turns"] = _Buffer(self.runtime.device, "float")
+        self._sets = 0
         self._stage = None
 
-    def cut(self, panorama: np.ndarray, size: int, focal: float) -> list[np.ndarray]:
-        words = self.words(cv2.cvtColor(panorama, cv2.COLOR_BGR2BGRA), panorama.shape[1::-1], size, focal)
+    def cut(self, panorama: np.ndarray, size: int, focal: float, sets: int = 1) -> list[np.ndarray]:
+        words = self.words(cv2.cvtColor(panorama, cv2.COLOR_BGR2BGRA), panorama.shape[1::-1], size, focal, sets)
         return [cv2.cvtColor(face, cv2.COLOR_BGRA2BGR) for face in words]
 
-    def words(self, source: np.ndarray, at: tuple[int, int], size: int, focal: float) -> np.ndarray:
-        """The faces (6, size, size, 4) of a panorama of ``at`` pixels, 4 bytes each."""
-        b, to = self.b, cube.reduced(*at, focal)
+    def words(self, source: np.ndarray, at: tuple[int, int], size: int, focal: float, sets: int = 1) -> np.ndarray:
+        """The faces (6 * sets, size, size, 4) of :func:`engine.sfm.cube.turns` of a panorama of ``at`` pixels,
+        4 bytes each."""
+        b, to, count = self.b, cube.reduced(*at, focal), 6 * sets
+        if sets != self._sets:
+            b["turns"].write(cube.turns(sets).astype(np.float32).reshape(-1))
+            self._sets = sets
         b["source"].write(source.view(np.uint32).reshape(-1))
-        b["faces"].ensure(6 * size * size)
+        b["faces"].ensure(count * size * size)
         flat = b["source"]
         with self.commands.recording("sfm_panorama"):
             if to != at:
@@ -93,16 +99,17 @@ class GpuCutter(ComputePass):
                 flat.ensure(to[0] * to[1])
                 self.commands.dispatch(self._k.reduce, "sfm_panorama", thread_count=[*to, 1],
                                        source=b["source"].storage, target=flat.storage, **{"from": at, "to": to})
-            self.commands.dispatch(self._k.cut, "sfm_panorama", thread_count=[size, size, 6], source=flat.storage,
-                                   faces=b["faces"].storage, size=size, focal=float(focal), **{"from": to})
-        bytes_ = 24 * size * size
+            self.commands.dispatch(self._k.cut, "sfm_panorama", thread_count=[size, size, count], source=flat.storage,
+                                   faces=b["faces"].storage, turns=b["turns"].storage, size=size, focal=float(focal),
+                                   **{"from": to})
+        bytes_ = 4 * count * size * size
         if self._stage is None or self._stage.size != bytes_:
             self._stage = self.runtime.device.create_buffer(
                 size=bytes_, memory_type=spy.MemoryType.read_back, usage=spy.BufferUsage.copy_destination)
         batch = self.runtime.command_batch("sfm_panorama")
         batch.encoder.copy_buffer(self._stage, 0, b["faces"].storage, 0, bytes_)
         self.runtime.wait_for_submit(self.runtime.submit(batch))
-        return self._stage.to_numpy().view(np.uint8).reshape(6, size, size, 4)
+        return self._stage.to_numpy().view(np.uint8).reshape(count, size, size, 4)
 
 
 def _write(path: Path, picture: np.ndarray, quality: int) -> None:
@@ -168,15 +175,14 @@ def _on_gpu(jobs: list[Cut], gpu, progress, stopped) -> None:
 
 
 def _shape(source: Path) -> tuple[int, int]:
-    from PIL import Image
-    with Image.open(source) as im:
-        return im.size
+    where = cube.place(source)
+    return where.wide, where.high
 
 
 def _with_tables(job: Cut, folder: str, key: tuple) -> None:
     cv2.setNumThreads(1)
     table = np.load(_table(folder, key), mmap_mode="r")
-    _store(job, cube.cut(cube.read(job.source), job.size, job.focal, {key: [(np.asarray(u), np.asarray(v))
+    _store(job, cube.cut(cube.read_sphere(job.source), job.size, job.focal, {key: [(np.asarray(u), np.asarray(v))
                                                                              for u, v in table]}))
 
 

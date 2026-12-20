@@ -24,7 +24,8 @@ def align(job: Job, aligner: str) -> None:
                             keep_lens=str(s.get("training_lens", "remove")) == "keep",
                             pictures=str(s.get("training_pictures", "copies")),
                             panoramas=str(s.get("panoramas", "auto")),
-                            hide_below=float(s.get("hide_below", 0)), sky=sky.wanted(job),
+                            hide_below=float(s.get("hide_below", 0)), face_files=bool(s.get("face_files", False)),
+                            sky=sky.wanted(job),
                             align_quality=str(s.get("align_quality", "balanced")),
                             lens=str(s.get("lens", "ordinary")))
     roots = [Path(f) for f in job["photos"]]

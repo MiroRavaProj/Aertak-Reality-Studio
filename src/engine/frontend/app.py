@@ -82,6 +82,7 @@ from engine.frontend.schedule import (
 )
 from engine.frontend.viewer.session import ResultInfo, TrainingState
 from engine.frontend.viewer.viewer_control import ViewerSession
+from engine.data.panoramas import shown_in
 from engine.sfm.cube import hidden_in, split_name
 
 # t0 for the run report's process_wall_s; trails the true process start by the import cost.
@@ -259,11 +260,16 @@ class TrainingApplication:
                 packed[..., 3] = alpha
         if self.args.w_alpha <= 0:
             entry = self._sceneContext.colmapScene.images[index]
-            face = split_name(entry.image_name)[1]
+            photo, face = split_name(entry.image_name)
             below = None if face is None else hidden_in(self._sceneContext.colmapScene.image_dir, packed.shape[0])
             if below is not None and below[face].any():
                 packed = packed.copy()
                 packed[below[face], 3] = 0
+            shown = None if face is None else shown_in(self._sceneContext.colmapScene.image_dir, photo,
+                                                       packed.shape[0], face)
+            if shown is not None and not shown.all():  # A part-sphere panorama's face (#57).
+                packed = packed.copy()
+                packed[~shown, 3] = 0
         # A fisheye sees only its image circle: the rest of the picture is not the scene (#55).
         camera = getattr(self._sceneContext.colmapScene.images[index], "camera", None)
         circle = (image_circle(camera, packed.shape[1], packed.shape[0])

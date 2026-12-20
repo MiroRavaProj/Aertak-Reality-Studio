@@ -262,11 +262,14 @@ def load_colmap(
     height: int | None = None,
     downsample: int | None = 1,
     init_opacity: float = 0.1,
+    face_sets: int = 1,
     common_size: bool = False,
 ) -> ColmapDataset:
     """The scene in ``scene_dir``. Each view keeps its own camera's size (divided by ``downsample``),
     unless ``width``/``height`` are given or ``common_size`` asks for the old behaviour: every view
-    resampled to the most common size, each axis on its own (#53)."""
+    resampled to the most common size, each axis on its own (#53). ``face_sets``: 2 trains each panorama
+    whose faces are cut from its file (:mod:`engine.data.panoramas`) on a second, turned set of faces as
+    well (#57), added after every other picture."""
     scene_dir = Path(scene_dir)
     if downsample is None:
         # The Mip-NeRF 360 benchmark uses half resolution indoors and quarter outdoors.
@@ -358,6 +361,7 @@ def load_colmap(
               f"training in a frame shifted by that centroid for float32 precision.", flush=True)
 
     image_entries: list[ColmapImageEntry] = []
+    first_face: dict[str, tuple[np.ndarray, np.ndarray]] = {}
     # A camera that kept its lens is drawn through it (#54); normalised coordinates hold at every size.
     seen = _fisheye_angles(sparse_dir)
     lenses = {cam_id: lens_of(cam["model"], cam["params"], cam["width"], cam["height"], seen.get(cam_id))
@@ -391,6 +395,12 @@ def load_colmap(
         image_entries.append(ColmapImageEntry(
             image_id=rec["image_id"], image_name=rec["name"], camera=camera,
         ))
+        if face_sets > 1:
+            first_face.setdefault(rec["name"], (view, proj))
+
+    if face_sets > 1:
+        image_entries += _turned_faces(first_face, img_dir, face_sets, (width, height), len(image_entries),
+                                       1 + max((e.image_id for e in image_entries), default=0))
 
     pts3d = (pts3d - origin).astype(np.float32)
     n = pts3d.shape[0]
@@ -429,6 +439,54 @@ def load_colmap(
     )
 
 
+# Of the RAM free when a scene loads, the share its training pictures may take with the turned faces; past it they
+# are left out. Training keeps every picture decoded (3 bytes a pixel), whether a file or cut.
+TURNED_RAM_SHARE = 0.5
+
+
+def _turned_faces(views: dict[str, tuple[np.ndarray, np.ndarray]], image_dir: Path, sets: int,
+                  size: tuple[int, int], others: int, next_id: int) -> list[ColmapImageEntry]:
+    """The faces of sets 1 and on of the panoramas among ``views`` (each picture's float64 view and its
+    projection) whose faces are cut from their files: the same camera, turned (:func:`engine.sfm.cube.turns`).
+    None when, with the ``others`` pictures of the scene, they would not fit in the RAM free."""
+    from engine.common import ram
+    from engine.data.panoramas import cutter, shown_in
+    from engine.sfm import cube
+    from engine.sfm.undistort import LEAST_FACE
+    cut = cutter(image_dir, sets)
+    turns = cube.turns(sets)
+    out: list[ColmapImageEntry] = []
+    seen: set[str] = set()
+    for name in sorted(views):
+        photo, face = cube.split_name(name)
+        if face is None or face >= 6 or photo in seen or photo not in cut.found:
+            continue
+        seen.add(photo)
+        view, proj = views[name]
+        rotation = cube.ROTATIONS[face].T @ view[:3, :3]  # The panorama's own.
+        for k in range(6, 6 * sets):
+            shown = shown_in(image_dir, photo, 64, k)  # A part-sphere panorama's: as its first set's are chosen.
+            if shown is not None and shown.mean() < LEAST_FACE:
+                continue
+            turned = np.eye(4)
+            turned[:3, :3] = turns[k] @ rotation
+            turned[:3, 3] = turned[:3, :3] @ view[:3, :3].T @ view[:3, 3]
+            out.append(ColmapImageEntry(image_id=next_id, image_name=cube.face_name(photo, k),
+                                        camera=Camera(view_matrix=turned.astype(np.float32),
+                                                      proj_matrix=proj.astype(np.float32), image_size=size)))
+            next_id += 1
+    free = ram.free_ram_bytes()
+    need = (others + len(out)) * size[0] * size[1] * 3
+    if out and free is not None and need > TURNED_RAM_SHARE * free:
+        print(f"[colmap] 360 panoramas train on one set of faces, not {sets}: with the turned ones the pictures "
+              f"would take {need / 2**30:.1f} GB of the {free / 2**30:.1f} GB of RAM free", flush=True)
+        return []
+    if out:
+        print(f"[colmap] {len(seen)} panoramas also train on {sets - 1} turned set of faces "
+              f"({len(out)} pictures)", flush=True)
+    return out
+
+
 def recentre_origin(centroid: np.ndarray, extent: float) -> np.ndarray:
     """The shift that keeps float32 precise: the camera centroid when the scene sits far from
     the origin for its size (float32 spacing at |centroid| above ~1e-5 of the extent), else 0
@@ -461,6 +519,9 @@ def read_colmap_image(entry: ColmapImageEntry, image_dir: Path, width: int, heig
     if array is None and path.exists():
         # cv2.imread uses the ANSI file API on Windows; decode the bytes for non-code-page paths.
         array = cv2.imdecode(np.fromfile(path, dtype=np.uint8), flags)
+    if array is None and not path.exists():
+        from engine.data.panoramas import face
+        array = face(image_dir, entry.image_name)  # A panorama's face, cut from its own file (#57): BGR, as a JPEG.
     if array is None:
         if not path.exists():
             raise FileNotFoundError(f"image not found: {path}")
