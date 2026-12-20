@@ -76,9 +76,12 @@ def test_count_follows_the_budget() -> None:
 
 def test_plan_relocates_first_then_grows_within_limits() -> None:
     churn = rc.to_factor(0.1)                     # 410 / 4096: E = ceil(100.1) = 101 of 1,000
-    # The threshold's growth is not limited by the churn; relocation is.
+    # The threshold's growth is not limited by the churn; relocation is, and the relocations count as growth,
+    # so the count follows the threshold's: never more relocations than splats over the threshold.
     plan = rc.plan_tick(live=1000, dead=500, eligible=500, over=300, capacity=10_000, churn=churn, budget=0)
-    assert (plan.events, plan.relocated, plan.added, plan.sources) == (101, 101, 300, 401)
+    assert (plan.events, plan.relocated, plan.added, plan.sources) == (101, 101, 199, 300)
+    plan = rc.plan_tick(live=1000, dead=500, eligible=500, over=60, capacity=10_000, churn=churn, budget=0)
+    assert (plan.relocated, plan.added) == (60, 0)
     # Never more sources than eligible splats, never past the capacity.
     plan = rc.plan_tick(live=1000, dead=0, eligible=50, over=300, capacity=10_000, churn=churn, budget=0)
     assert plan.added == 50
@@ -202,7 +205,7 @@ def test_flags_are_off_by_default_and_resolve() -> None:
 
 
 @pytest.mark.parametrize("argv, match", [
-    (["--densify-growth", "recycle", "--densify-mode", "structure_aware"], "--densify-mode simple"),
+    (["--densify-growth", "recycle", "--densify-mode", "none"], "--densify-mode none"),
     (["--recycle-churn", "1.5"], "--recycle-churn"),
     (["--budget-factor", "0.9"], "--budget-factor"),
 ])
@@ -213,6 +216,15 @@ def test_bad_recycle_flags_are_rejected(argv, match) -> None:
     args = build_parser().parse_args(["--scene", "x", *argv])
     with pytest.raises(ConfigError, match=match):
         validate_training_config(args, n_cams=8, n_train=7, n_test=1)
+
+
+@pytest.mark.parametrize("mode", ["simple", "structure_aware"])
+def test_recycling_runs_with_either_densify_mode(mode) -> None:
+    from engine.config.validation import validate_training_config
+    from engine.frontend.cli import build_parser
+
+    args = build_parser().parse_args(["--scene", "x", "--densify-growth", "budget", "--densify-mode", mode])
+    validate_training_config(args, n_cams=8, n_train=7, n_test=1)
 
 
 def _controller(cfg: RecycleConfig, ticks, **args):
@@ -227,7 +239,7 @@ def _controller(cfg: RecycleConfig, ticks, **args):
         densify_ticks=ticks, initial_count=38_000, optimization_steps=3000)
 
 
-def test_controller_ticks_compact_only_at_the_end_and_follow_the_budget() -> None:
+def test_controller_ticks_compact_as_their_growth_needs_and_follow_the_budget() -> None:
     ticks = list(range(200, 2000, 100))
     assert len(ticks) == 18
     assert _controller(RecycleConfig(), ticks)._recycle_tick(200, 38_000) is None, "off: today's tick"
@@ -240,6 +252,7 @@ def test_controller_ticks_compact_only_at_the_end_and_follow_the_budget() -> Non
     assert first.split_opacity == pytest.approx(rc.split_opacity(200, 3000))
     recycle = _controller(RecycleConfig(growth="recycle", churn=0.2), ticks)._recycle_tick(300, 1000)
     assert (recycle.churn, recycle.budget, recycle.split_rule) == (rc.to_factor(0.2), 0, 0)
+    assert recycle.compact, "recycle growth prunes the dead left over on every tick, as the threshold does"
     fixed = _controller(RecycleConfig(growth="budget", budget_factor=1.1), ticks)._recycle_tick(300, 1000)
     assert fixed.budget == rc.to_factor(1.1) and fixed.churn == rc.to_factor(0.15)
 
@@ -538,6 +551,11 @@ def _set_statistics(pipeline, grads, views) -> None:
     r.grad_mean_2d_mag.storage.copy_from_numpy(full_grads)
 
 
+# The densifier scales the gradient threshold by W * H * 3: this one puts the gradients 3 and 4 of
+# _recycle_input over it.
+_OVER_2_5 = 2.5 / (SIZE * SIZE * 3.0)
+
+
 def _tick(pipeline, *, growth_budget: int = 0, compact: bool = False, rule: int = 1, step: int = 500,
           grad_thresh: float = 1e9):
     tick = rc.RecycleTick(churn=rc.to_factor(0.5), budget=growth_budget, split_rule=rule, split_opacity=0.5,
@@ -562,9 +580,9 @@ def test_recycle_tick_fills_dead_slots_with_drawn_halves(gpu_device) -> None:
     pipeline = _pipeline(gpu_device)
     _recycle_input(pipeline)
     before = pipeline.primitives.read().copy()
-    plan = _tick(pipeline)
-    # churn 0.5 of 8 = 4 events; 2 dead; threshold growth: nothing over 1e9.
-    assert (plan.dead, plan.relocated, plan.added, plan.eligible) == (2, 2, 0, 5)
+    plan = _tick(pipeline, grad_thresh=_OVER_2_5)
+    # churn 0.5 of 8 = 4 events; 2 dead; threshold growth: 3 and 5 over 2.5, both splits relocate.
+    assert (plan.dead, plan.relocated, plan.added, plan.eligible, plan.over) == (2, 2, 0, 5, 2)
     assert pipeline.primitives.count() == 8, "a tick without growth keeps the count"
     after = pipeline.primitives.read()
     weights = np.array([1.0, 0, 2.0, 3.0, 0, 4.0, 0, 0.5], np.float32)
@@ -582,20 +600,60 @@ def test_last_recycle_tick_compacts_the_dead_left_over(gpu_device) -> None:
     _recycle_input(pipeline)
     tick = rc.RecycleTick(churn=rc.to_factor(0.13), budget=0, split_rule=1, split_opacity=0.5, seed=0, step=500,
                           compact=True)
-    pipeline.simple_densifier.run(DensifyConfig(), grad_thresh=1e9, scale_thresh=0.01, allow_scale_prune=False,
+    pipeline.simple_densifier.run(DensifyConfig(), grad_thresh=_OVER_2_5, scale_thresh=0.01, allow_scale_prune=False,
                                   recycle=tick)
     pipeline.runtime.wait_for_idle()
     plan = pipeline.simple_densifier.read_recycle_plan()
-    assert (plan.events, plan.relocated) == (2, 2)
+    assert (plan.events, plan.relocated) == (2, 2), "two over the threshold, two events"
     assert pipeline.primitives.count() == 8
     tick = rc.RecycleTick(churn=rc.to_factor(0.07), budget=0, split_rule=1, split_opacity=0.5, seed=0, step=600,
                           compact=True)
     _recycle_input(pipeline)
-    pipeline.simple_densifier.run(DensifyConfig(), grad_thresh=1e9, scale_thresh=0.01, allow_scale_prune=False,
+    pipeline.simple_densifier.run(DensifyConfig(), grad_thresh=_OVER_2_5, scale_thresh=0.01, allow_scale_prune=False,
                                   recycle=tick)
     pipeline.runtime.wait_for_idle()
-    # One event: one dead slot reused, the other compacted away.
-    assert pipeline.primitives.count() == 7
+    # One event: one split fills a dead slot, the other goes to the tail, the other dead slot is compacted
+    # away: 8, the threshold's 6 live + 2 splits.
+    assert pipeline.primitives.count() == 8
+
+
+def _eta(pipeline) -> np.ndarray:
+    eta = pipeline.buffers.eta
+    planes = [eta.n_total, *eta.components.values()]
+    return np.stack([p.storage.to_numpy().view(np.uint32)[:pipeline.max_splats] for p in planes])
+
+
+@pytest.mark.parametrize("rule", [0, 1])
+def test_recycling_between_structure_passes_clears_only_the_moved_scores(gpu_device, rule) -> None:
+    """Structure-aware densification keeps its eta scores in their slots: the halves start from none."""
+    pipeline = _pipeline(gpu_device)
+    _recycle_input(pipeline)
+    eta = pipeline.buffers.eta
+    for k, plane in enumerate([eta.n_total, *eta.components.values()]):
+        plane.storage.copy_from_numpy(np.arange(pipeline.max_splats, dtype=np.uint32) + 100 * (k + 1))
+    before_eta, before = _eta(pipeline), pipeline.primitives.read().copy()
+    tick = rc.RecycleTick(churn=rc.to_factor(0.5), budget=rc.to_factor(1.3), split_rule=rule, split_opacity=0.5,
+                          seed=0, step=500, compact=False)
+    # scale_thresh 0.5: with the 3DGS rule, the long splats (x axis 0.49) clone, so their sources keep the scores.
+    pipeline.simple_densifier.run(DensifyConfig(), grad_thresh=1e9, scale_thresh=0.5, allow_scale_prune=False,
+                                  carry_eta=True, recycle=tick)
+    pipeline.runtime.wait_for_idle()
+    plan = pipeline.simple_densifier.read_recycle_plan()
+    assert (plan.relocated, plan.added) == (2, 2)
+    weights = np.array([1.0, 0, 2.0, 3.0, 0, 4.0, 0, 0.5], np.float32)
+    sources = rc.draw(weights, 4, seed=0, step=500)
+    dests = [1, 4, 8, 9]
+    cleared = set(dests) | (set(int(s) for s in sources) if rule == 1 else set())
+    after_eta = _eta(pipeline)
+    for i in range(10):
+        if i in cleared:
+            assert not after_eta[:, i].any(), f"slot {i} was moved: its scores start again"
+        else:
+            np.testing.assert_array_equal(after_eta[:, i], before_eta[:, i])
+    if rule == 0:
+        after = pipeline.primitives.read()
+        for src, dest in zip(sources, dests):
+            np.testing.assert_array_equal(after["mean"][dest], before["mean"][src])   # a clone
 
 
 def test_recycle_budget_grows_at_the_tail(gpu_device) -> None:

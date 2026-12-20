@@ -59,9 +59,11 @@ def test_grid_buffers_are_planned_and_off_by_default(gpu_device) -> None:
     assert r.grid_cells.storage.size == 3 * PPISP_GRID_CELLS * PPISP_GRID_CHANNELS * 4
 
 
+# 29 x 23: each pixel adds its cells directly; 200 x 150: a group's pixels sum in group-shared memory first.
+@pytest.mark.parametrize("size", [(29, 23), (200, 150)], ids=["small", "shared"])
 @pytest.mark.parametrize("force_int32", [False, True], ids=["native", "cas"])
-def test_grid_forward_and_backward_match_the_numpy_port(gpu_device, force_int32) -> None:
-    width, height = 29, 23
+def test_grid_forward_and_backward_match_the_numpy_port(gpu_device, force_int32, size) -> None:
+    width, height = size
     session = get_slang_session(gpu_device, {INT32_DEFINE: "1"} if force_int32 else None)
     pipeline = _pipeline(gpu_device, width, height, (1, 3), IspConfig(grid=True), session)
     r = pipeline.buffers.ppisp
@@ -100,6 +102,9 @@ def test_grid_forward_and_backward_match_the_numpy_port(gpu_device, force_int32)
     sums = _grid_sums(pipeline)
 
     supervised = np.any(seed[..., :3] != 0.0, axis=-1)
+    # Every supervised pixel's trilinear weights sum to one, whichever cells and groups they fall in (the
+    # 64-bit sums cut each group's addition to 1/65536: about a thousand additions on the small frame).
+    assert sums[:, PPISP_GRID_CHANNELS].sum() == pytest.approx(supervised.sum(), rel=1e-5, abs=0.02)
     rgb64 = rgba[..., :3].astype(np.float64)
     for cell in np.flatnonzero(sums[:, PPISP_GRID_CHANNELS] > 0.5)[:4]:
         level, row, col = np.unravel_index(cell, GRID_SHAPE[:3])

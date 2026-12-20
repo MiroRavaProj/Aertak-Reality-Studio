@@ -124,7 +124,7 @@ EXPECTED_DEFAULTS = {
     "stream_every": 10,
     "vram_budget_gib": 0.0,
     "image_residency": "auto",
-    "adam_moments": "bf16",
+    "adam_moments": "sh8",
     "splat_kernel": "gaussian",
     "splat_profile_power": 1.0,
     "splat_profile_onset": 0.0,
