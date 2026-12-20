@@ -176,6 +176,44 @@ float2x3 meiJacobian(float3 p, no_diff LensCoefficients c)
     return float2x3(a * dx0 + b * dx1, b * dx0 + e * dx1);
 }
 
+// The unit view-space ray of distorted normalised coordinates m (#56, for ray evaluation): the distortion undone by
+// Newton's method from m, then the unified projection's closed-form inverse. Past theta_max: the ray at theta_max.
+float3 meiImageRay(float2 m, LensCoefficients c)
+{
+    float xi = c.k_den.z;
+    float2 x = m;
+    for (uint i = 0; i < 8u; ++i)
+    {
+        float r2 = dot(x, x);
+        float grow = 1.0 + r2 * (c.k_num.x + r2 * (c.k_num.y + r2 * (c.k_num.z + r2 * (c.k_den.x + r2 * c.k_den.y))));
+        float slope = c.k_num.x + r2 * (2.0 * c.k_num.y + r2 * (3.0 * c.k_num.z + r2 * (4.0 * c.k_den.x + r2 * 5.0 * c.k_den.y)));
+        float a = grow + 2.0 * x.x * x.x * slope + 2.0 * c.p.x * x.y + 6.0 * c.p.y * x.x;
+        float b = 2.0 * x.x * x.y * slope + 2.0 * c.p.x * x.x + 2.0 * c.p.y * x.y;
+        float e = grow + 2.0 * x.y * x.y * slope + 6.0 * c.p.x * x.y + 2.0 * c.p.y * x.x;
+        float2 f = meiDistort(x, c) - m;
+        float det = a * e - b * b;
+        if (!(abs(det) > 1e-12)) break;
+        x -= float2(e * f.x - b * f.y, a * f.y - b * f.x) / det;
+    }
+    float r2 = dot(x, x);
+    float s = (xi + sqrt(max(1.0 + (1.0 - xi * xi) * r2, 0.0))) / (1.0 + r2);
+    float3 ray = normalize(float3(s * x, s - xi));
+    float rho = length(ray.xy);
+    if (atan2(rho, ray.z) > c.r2_max && rho > 0.0)
+        ray = float3(ray.xy / rho * sin(c.r2_max), cos(c.r2_max));
+    return ray;
+}
+
+// The largest |m| of any direction theta from the axis (rising with theta up to the fold): the radial radius, padded
+// by a bound of the tangential terms, 2 |p1 x y| + |p2| (r^2 + 2 x^2) <= (|p1| + 3 |p2|) r^2 and alike for y.
+float meiRadiusOfAngle(float theta, LensCoefficients c)
+{
+    float r = sin(theta) / (cos(theta) + c.k_den.z);
+    float r2 = r * r;
+    float grow = 1.0 + r2 * (c.k_num.x + r2 * (c.k_num.y + r2 * (c.k_num.z + r2 * (c.k_den.x + r2 * c.k_den.y))));
+    return r * grow + 4.25 * (abs(c.p.x) + abs(c.p.y)) * r2;
+}
+
 struct MeiLens : ILens
 {
     static const bool kIsIdentity = false;

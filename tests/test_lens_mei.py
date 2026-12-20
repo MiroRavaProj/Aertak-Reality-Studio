@@ -193,3 +193,25 @@ def test_a_mei_camera_trains(gpu_device, fused) -> None:
     for name in after.dtype.names:
         assert np.isfinite(after[name][:200]).all(), name
     assert not np.array_equal(after["mean"][:200], before["mean"][:200])
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("name", LENSES)
+def test_the_shaders_mei_ray_is_the_pixels_direction(gpu_device, name) -> None:
+    """For ray evaluation (#55 phase 3): the ray of each point of the picture, and a radius no direction passes."""
+    import slangpy as spy
+    module = spy.Module.load_from_file(gpu_device, str(SHADER))
+    lens = D.mei_lens(_params(_calibrated(name), 1920), 1920, 1920)
+    d = _directions(lens.theta_max, 60, 72)
+    m = D.mei_direction(d, lens.xi, lens.k, lens.p)
+    a, b = _gpu_lens(lens, len(d))
+    ray = module.meiRay(*[spy.Tensor.from_numpy(gpu_device, x) for x in (m.astype(np.float32), a, b)]).to_numpy()
+    assert np.degrees(np.arccos(np.clip((ray * d).sum(1), -1, 1))).max() < 2e-3
+    t, p = np.meshgrid(np.linspace(0.01, lens.theta_max, 40), np.linspace(0, 2 * math.pi, 180, endpoint=False))
+    turned = np.stack([np.sin(t) * np.cos(p), np.sin(t) * np.sin(p), np.cos(t)], -1)
+    most = np.linalg.norm(D.mei_direction(turned, lens.xi, lens.k, lens.p), axis=-1).max(0)
+    a, b = _gpu_lens(lens, 40)
+    bound = module.meiRadius(spy.Tensor.from_numpy(gpu_device, t[0].astype(np.float32)), *[
+        spy.Tensor.from_numpy(gpu_device, x) for x in (a, b)]).to_numpy()
+    assert (bound >= most * (1 - 1e-5)).all() and (bound <= most * 1.01).all()
+    assert (np.diff(bound) > 0).all()

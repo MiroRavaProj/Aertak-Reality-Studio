@@ -92,3 +92,13 @@ float3 meiJacobianRow(float3 p, float4 a, float4 b, uint row)
     float2x3 J = MeiLens.directionJacobian(p, _mei(a, b));
     return row == 0u ? J[0] : J[1];
 }
+
+float3 meiRay(float2 m, float4 a, float4 b)
+{
+    return meiImageRay(m, _mei(a, b));
+}
+
+float meiRadius(float theta, float4 a, float4 b)
+{
+    return meiRadiusOfAngle(theta, _mei(a, b));
+}
