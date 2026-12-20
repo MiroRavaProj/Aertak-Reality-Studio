@@ -2,6 +2,15 @@
 
 Each release's section here is the top of its release page on GitHub.
 
+## 0.5.29
+
+This version is for Windows. The Mac app stays at 0.5.2 for now.
+
+On the benchmark against 0.5.26, training uses about 120 MB less graphics memory, and alignment and training times are within 1 %. The scores are the same within 0.01 dB on Charlie, Paestum and Frana. Papi's held-out PSNR is 0.1 dB lower, but after fitting each render's colour to its photo it is 0.03 dB higher: the change is a slight shift in colour, not lost detail.
+
+**Better**
+- **Training keeps the optimizer state of the colour detail in 8 bits.** The spherical harmonics that give each splat its view-dependent colour are most of a splat's numbers, and Adam keeps two moments for each. These moments are now stored in 8 bits, while every other parameter keeps its moments in 16 bits. Peak memory goes from 4,290 to 4,170 MB on Charlie, from 3,338 to 3,219 MB on Papi, from 4,271 to 4,152 MB on Paestum and from 13,023 to 12,900 MB on Frana. Steps in the Studio and the service train this way from now on; a project in the trainer keeps the precision it was saved with, and `--adam-moments bf16` gives the 16-bit moments back (#98).
+
 ## 0.5.28
 
 This version is for Windows. The Mac app stays at 0.5.2 for now.

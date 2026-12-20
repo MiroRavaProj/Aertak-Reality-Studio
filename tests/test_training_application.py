@@ -195,7 +195,8 @@ def test_device_factory_passes_resolved_specialization(monkeypatch) -> None:
         return sentinel
 
     monkeypatch.setattr("engine.frontend.factory.create_device", fake_create_device)
-    # Hardness > 1 keeps the compositor's runtime path. Balanced uses bf16 moments.
+    # Hardness > 1 keeps the compositor's runtime path. The default moments are sh8:
+    # bf16 with the colour detail's moments in 8 bits.
     args = _parse("--backward-pixel-stride", "2", "--extinction-hardness", "2")
 
     assert create_training_device(args) is sentinel
@@ -205,7 +206,11 @@ def test_device_factory_passes_resolved_specialization(monkeypatch) -> None:
         # --nsight-debug-names defaults to off unless --capture-external.
         "enable_debug": False,
         "shader_debug_info": False,
-        "defines": {"BACKWARD_PIXEL_STRIDE": "2u", "ADAM_MOMENTS_BF16": "1"},
+        "defines": {
+            "BACKWARD_PIXEL_STRIDE": "2u",
+            "ADAM_MOMENTS_BF16": "1",
+            "ADAM_MOMENTS_SH8": "1",
+        },
     }
 
 
