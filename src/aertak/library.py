@@ -416,6 +416,7 @@ class Library:
                     item["files"] = [p.name for paths in made.values() for p in paths]
                     if project.mesh_files(item):
                         item["made"].append("mesh")
+                        item["mesh_folder"] = str(project.mesh_folder(item))
                     item["products"] = str(place)
                 else:
                     item["place"] = str(project.alignment_folder(item))
@@ -455,8 +456,10 @@ class Library:
             elif not model and not coming:
                 why = "train a model first"
             steps[step] = {"why": why, "busy": busy.get(step, "")}
+        under = next((i for i in done if model and i["id"] == model.get("alignment")), aligned)
         return {"steps": steps, "base": {"alignment": aligned["id"] if aligned else "",
-                                         "model": model["id"] if model else ""}}
+                                         "model": model["id"] if model else ""},
+                "looks_down": bool(under and project.looks_down(under))}
 
     def tiles(self, project: Project, chunk_id: str, item_id: str) -> list[dict]:
         return read_report(project, project.item(chunk_id, item_id)).get("tiles") or []
@@ -470,6 +473,7 @@ class Library:
             for products in dict.fromkeys(p.parent for paths in project.rasters(item).values() for p in paths):
                 places += [p for p in sorted(products.iterdir()) if p.is_file() and p.suffix.lower()
                            in (".tif", ".tfw", ".prj", ".vrt", ".png")]
+            places += project.mesh_files(item)
             base = project.folder.resolve()
             for path in places:
                 path = path.resolve()

@@ -35,6 +35,13 @@ BUILT_IN = {
                   ALIGN, ("perfgs", {"quality": "quality+"}),
                   ("refine", {"photos": "full", "quality": "quality"}),
                   ("ortho", {"detail": "full"}), ("dsm", {"detail": "full"})),
+    "fast-mesh": _p("Fast mesh", "A surface mesh of the ground and roofs, quickly.",
+                    ALIGN, ("perfgs", {"quality": "ultrafast"}), ("mesh", {"method": "surface", "detail": "draft"})),
+    "survey-mesh": _p("Survey mesh", "3D model, orthophoto, surface model and the surface mesh.",
+                      ALIGN, ("perfgs", {"quality": "balanced"}), ("ortho", {}), ("dsm", {}),
+                      ("mesh", {"method": "surface", "detail": "standard"})),
+    "3d-mesh": _p("3D mesh", "A mesh with walls and overhangs, for photos taken all around.",
+                  ALIGN, ("perfgs", {"quality": "quality"}), ("mesh", {"method": "volume", "detail": "standard"})),
     "align": _p("Align only", "Finds where every photo was taken from.", ALIGN),
 }
 DEFAULT = "balanced"
@@ -67,7 +74,7 @@ def clean_steps(steps: list[dict]) -> list[dict]:
     order = [STEPS.index(s["step"]) for s in out]
     if not out or order != sorted(set(order)):
         raise ValueError("a pipeline needs steps in the order align, train, refine, orthophoto, "
-                         "surface model, each at most once")
+                         "surface model, mesh, each at most once")
     return out
 
 

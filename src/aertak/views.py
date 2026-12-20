@@ -19,6 +19,7 @@ from aertak.projects import DONE, MODEL, Project, read_report
 ROOT = Path(__file__).resolve().parents[2]
 LOW_PRIORITY = 0x4000 | 0x08000000
 MAPS = {"orthophoto": "Orthophoto", "surface": "Surface model"}
+SIDE_FILES = {"mtl", "jpg", "png", "prj", "json"}  # files of a mesh that are not a mesh format
 
 
 class Views:
@@ -122,6 +123,49 @@ class Views:
     def png(self, project: Project, item: dict, name: str, z: int, x: int, y: int) -> bytes | None:
         return self.tiles.png(self._paths(project, item, name), self._levels(project, item), z, x, y)
 
+    # the meshes
+
+    def meshes(self, project: Project, item: dict, address: str) -> list[dict]:
+        """The meshes of a model from its mesh.json: tiles (with a link to each GLB for the viewer), triangles,
+        formats and file sizes. ``offset`` places them in the 3D scene: both are relative to the site's origin,
+        so it is zero unless the mesh was made against another alignment."""
+        index, folder = project.meshes(item), project.mesh_folder(item)
+        if not index:
+            return []
+        offset = [0.0, 0.0, 0.0]
+        if item.get("alignment") and index.get("origin"):
+            try:
+                site = read_report(project, project.item(item["chunk"], item["alignment"])).get("frame") or {}
+            except ValueError:  # the alignment was deleted
+                site = {}
+            if site.get("origin"):
+                offset = [round(float(a) - float(b), 4) for a, b in zip(index["origin"], site["origin"])]
+        out = []
+        for entry in index.get("meshes") or []:
+            files = [{"name": n, "size": (folder / n).stat().st_size} for n in entry.get("files", [])
+                     if (folder / n).is_file()]
+            tiles = []
+            for tile in entry.get("tiles") or [entry]:
+                glb = next((n for n in tile.get("files", []) if n.lower().endswith(".glb")), "")
+                tiles.append({"name": tile.get("name", ""), "triangles": tile.get("triangles", 0),
+                              "box": tile.get("box"),
+                              "url": f"{address}/mesh/{glb}" if glb and (folder / glb).is_file() else ""})
+            out.append({"name": entry.get("name", ""), "method": index.get("method", ""),
+                        "triangles": entry.get("triangles", 0), "offset": offset,
+                        "formats": sorted({Path(f["name"]).suffix[1:].lower() for f in files} - SIDE_FILES),
+                        "files": files, "tiles": tiles})
+        return out
+
+    def mesh_file(self, project: Project, item: dict, name: str) -> Path:
+        """A GLB listed in the model's mesh.json, from its ``mesh/`` folder only."""
+        folder = project.mesh_folder(item)
+        if not name.lower().endswith(".glb") or name not in project.meshes(item).get("files", []):
+            raise ValueError("no such mesh")
+        path = folder / name
+        if path.parent != folder or not path.is_file():
+            raise ValueError("no such mesh")
+        return path
+
     # everything a viewer page needs
 
     def about(self, project: Project, item: dict, address: str, ground: str) -> dict:
@@ -134,7 +178,7 @@ class Views:
                 print(f"[views] {project.name} {name}: {error}", flush=True)
         out = {"project": project.name, "name": item["name"], "splats": item.get("splats"),
                "scene": {**self.scene(project, item), "url": f"{address}/scene.rad"}, "maps": maps,
-               "basemap": ground}
+               "meshes": self.meshes(project, item, address), "basemap": ground}
         if item.get("alignment"):
             out.update(self._site(project, project.item(item["chunk"], item["alignment"])))
         return out
