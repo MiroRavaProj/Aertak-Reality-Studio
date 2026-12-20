@@ -70,7 +70,7 @@ class _Found:
 
     def __init__(self, empty: set[str]) -> None:
         self.empty = empty
-        self.matcher = type("Matcher", (), {"route": "cpu"})()
+        self.matcher = type("Matcher", (), {"route": "cpu", "probe": None})()
 
     def extract(self, *_a) -> float:
         return 0.0
