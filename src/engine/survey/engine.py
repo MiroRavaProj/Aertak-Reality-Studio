@@ -81,6 +81,13 @@ class SurveyOptions:
     align_quality: str = DEFAULT_QUALITY  # engine.sfm.correspondences.QUALITY: the features' size and number
     pair_poses: str = "opencv"  # photos without GPS: their pairs' poses by "opencv" on the processor, or from "rays" on the GPU (#86)
     pairs_by: str = "content"  # photos without GPS: "content" (#79), or "look-alike" (the window and VLAD before it)
+    keep_lens: bool = False  # cameras keep their lens and training draws through it, instead of undistorting (#54)
+    pictures: str = "copies"  # PICTURES: the training pictures from the reduced "copies" or the "originals" (#53)
+    lens: str = "ordinary"  # LENSES: "fisheye" for photos taken through a fisheye lens, OPENCV_FISHEYE cameras (#55)
+
+
+LENSES = ("ordinary", "fisheye")
+PICTURES = ("copies", "originals")
 
 
 class SurveyEngine(threading.Thread):
@@ -94,6 +101,10 @@ class SurveyEngine(threading.Thread):
         self.work = self.out / "_survey"
         keep = Path(options.cache) if options.cache else self.work
         keep.mkdir(parents=True, exist_ok=True)
+        if options.pictures not in PICTURES:
+            raise ValueError(f"no pictures {options.pictures!r}: one of {', '.join(PICTURES)}")
+        if options.lens not in LENSES:
+            raise ValueError(f"no lens {options.lens!r}: one of {', '.join(LENSES)}")
         if options.align_quality not in QUALITY:
             raise ValueError(f"no alignment quality {options.align_quality!r}: one of {', '.join(QUALITY)}")
         self.quality = QUALITY[options.align_quality]
@@ -104,7 +115,8 @@ class SurveyEngine(threading.Thread):
         self.scene = self.work / "scene"
         quality = "" if options.align_quality == DEFAULT_QUALITY else f"-{options.align_quality}"
         self.database = keep / ("database" + quality + ("-sky" if options.sky else "")
-                                + (f"-below{options.hide_below:g}" if options.hide_below > 0 else "") + ".db")
+                                + (f"-below{options.hide_below:g}" if options.hide_below > 0 else "")
+                                + ("-fisheye" if options.lens == "fisheye" else "") + ".db")
         self.adjuster = K.Aligner(self.work, self.images, self.database, self.log,
                                    options.chunk_photos, options.memory_gb, options.backend,
                                    options.cg_precision)
@@ -216,7 +228,8 @@ class SurveyEngine(threading.Thread):
         found = Correspondences(gpu, self.database, self.images, progress=self._counted,
                                 stopped=self._cancel.is_set, sky=sky,
                                 panoramas={n for n in names if self.photos.photos[n].panorama},
-                                hide_below=self.opts.hide_below, quality=self.quality, log=self.log)
+                                hide_below=self.opts.hide_below, quality=self.quality, log=self.log,
+                                fisheyes=self._fisheyes(names))
         self.log(f"features: {self.quality.describe()} ({self.opts.align_quality})")
         self.log({"dp4a": "nearest neighbours on the GPU (DP4A)",
                   "bytes": "nearest neighbours on the GPU (bytes by hand: faster than DP4A here)",
@@ -361,6 +374,21 @@ class SurveyEngine(threading.Thread):
             self.pair_count += len(more)
             found.match(sorted(more))
 
+    def _fisheyes(self, names: list[str]) -> set[str]:
+        """The photos taken through a fisheye lens: all but the panoramas with the fisheye lens. With the
+        ordinary lens, a hint when the first photos' EXIF names a fisheye lens."""
+        photos = self.photos.photos
+        if self.opts.lens == "fisheye":
+            fisheyes = {n for n in names if not photos[n].panorama}
+            self.log(f"{len(fisheyes):,} photos taken through a fisheye lens")
+            return fisheyes
+        from engine.sfm.fisheye import says_fisheye
+        named = [n for n in names[:20] if not photos[n].panorama and says_fisheye(photos[n].path)]
+        if named:
+            self.log(f"{len(named)} of the first photos name a fisheye lens ({named[0]}): if they were taken "
+                     "through one, align them with the fisheye lens")
+        return set()
+
     def _unlocated(self, names: list[str]) -> set[str]:
         """Those of ``names`` whose GPS is not known or, in a frame of their own, not used."""
         return {n for n in names if self.frame.local or not self.photos.photos[n].located}
@@ -448,7 +476,7 @@ class SurveyEngine(threading.Thread):
             got, rots, centres = self._step("mapping", poses)
             looks = self._looks(got, centres)
             self._step("refining", lambda: self.adjuster.refine(got, rots, centres, looks, sparse))
-            return self._step("placing", lambda: self._place(sparse))
+            return self._held(got, rots, centres, looks, sparse, self._step("placing", lambda: self._place(sparse)))
         except (RuntimeError, OSError, ValueError, KeyError) as error:
             if self._cancel.is_set():
                 raise
@@ -495,7 +523,26 @@ class SurveyEngine(threading.Thread):
         got, rots, centres = self._step("mapping", lambda: self.adjuster.start_from_matches(names, gps, self.frames))
         looks = self._looks(got, centres)
         self._step("refining", lambda: self.adjuster.refine(got, rots, centres, looks, sparse))
-        return self._step("placing", lambda: self._place(sparse))
+        return self._held(got, rots, centres, looks, sparse, self._step("placing", lambda: self._place(sparse)))
+
+    def _held(self, names: list[str], rots, centres, looks, sparse: Path, placed: list[tuple[Path, A.Fit]]):
+        """``placed``, or, when photos of it lie far from their GPS, the photos adjusted again from the same start
+        with each held softly to its GPS (#125). The matches place the photos alone first: a piece they join to
+        the rest only loosely can keep a wrong place there, the GPS of all its photos against it. Held, it is
+        placed by its GPS where the matches let it be; photos still that far off are left out."""
+        off = sum(int(A.off(fit, model.centres, self._gps(model.names)).sum())
+                  for d, fit in placed for model in [io.read_model(d)])
+        if not off:
+            return placed
+        fit = placed[0][1]
+        sigma = A.held_sigma(fit)
+        self.log(f"{off} photo{'s lie' if off > 1 else ' lies'} more than {A.OFF * fit.tolerance:.0f} m from "
+                 f"{'their' if off > 1 else 'its'} GPS: adjusting again with each photo held to its GPS "
+                 f"({sigma:.1f} m)")
+        self._clear()
+        self._step("refining", lambda: self.adjuster.refine(names, rots, centres, looks, sparse,
+                                                            held=(self._gps(names), sigma)))
+        return self._step("placing", lambda: self._place(sparse, leave_off=True))
 
     def _align_local(self, names: list[str], sparse: Path):
         """Photos without GPS: poses from the matches alone, levelled, at a drone-like scale."""
@@ -513,8 +560,9 @@ class SurveyEngine(threading.Thread):
         whole = np.array([self.photos.photos[n].panorama for n in names], bool)
         return np.where(whole[:, None, None], cube.looking_down(rotations), rotations)
 
-    def _place(self, sparse: Path) -> list[tuple[Path, A.Fit]]:
-        """Every sub-model the mapper returned that agrees with its GPS, with its placement."""
+    def _place(self, sparse: Path, leave_off: bool = False) -> list[tuple[Path, A.Fit]]:
+        """Every sub-model the mapper returned that agrees with its GPS, with its placement; ``leave_off``: without
+        the photos still far from their GPS (:func:`engine.survey.align.off`)."""
         placed = []
         dirs = sorted(p for p in sparse.iterdir() if p.is_dir() and (p / "images.bin").exists())
         for d in dirs:
@@ -542,6 +590,11 @@ class SurveyEngine(threading.Thread):
                 self.log(f"{len(model.names)} photos aligned together do not agree with their GPS "
                          f"({fit.summary()}); left out")
                 continue
+            off = A.off(fit, model.centres, gps) if leave_off else np.zeros(len(gps), bool)
+            if off.any():
+                fit.inliers = ~off
+                self.log(f"{int(off.sum())} photos still more than {A.OFF * fit.tolerance:.0f} m from their GPS: "
+                         f"left out ({', '.join(n for n, o in zip(model.names, off) if o)[:200]})")
             self.sites.append({"label": label, "photos": len(model.names), "fit": fit.summary(),
                                "used": fit.used})
             placed.append((d, fit))
@@ -573,13 +626,23 @@ class SurveyEngine(threading.Thread):
         shutil.rmtree(self.scene, ignore_errors=True)
         (self.scene / "images").mkdir(parents=True)
         originals = {n: p.path for n, p in self.photos.photos.items() if p.panorama}
-        parts = []
+        # The training pictures from the photos themselves, not from the reduced copies, when chosen (#53).
+        sources = ({n: p.path for n, p in self.photos.photos.items() if not p.panorama}
+                   if self.opts.pictures == "originals" else None)
+        parts, angles, numbered = [], {}, 0
         for k, (d, fit) in enumerate(models):
             out = self.work / f"undist_{k}"
             shutil.rmtree(out, ignore_errors=True)
             undistort_model(d, self.images, out, self.opts.image_size, self._counted, self._cancel.is_set,
-                            originals, gpu, self.log)
+                            originals, gpu, self.log, sources=sources, keep_lens=self.opts.keep_lens)
             model = io.read_model(out / "sparse")
+            # The fisheyes' widest angles (#55), numbered as io.merge numbers the cameras.
+            own = [c for c, *_ in io.read_cameras(model.cameras_bin)]
+            lenses = out / "sparse" / "fisheye.json"
+            if lenses.is_file():
+                for cid, record in json.loads(lenses.read_text(encoding="utf-8"))["cameras"].items():
+                    angles[str(int(cid) if len(models) == 1 else numbered + own.index(int(cid)) + 1)] = record
+            numbered += len(own)
             inliers = {n for n, ok in zip(io.read_model(d).names, fit.inliers) if ok}
             keep = np.array([cube.split_name(n)[0] in inliers for n in model.names])
             model = io.subset(model, keep)
@@ -590,6 +653,9 @@ class SurveyEngine(threading.Thread):
                 (out / "images" / name).replace(dst)
             shutil.rmtree(out, ignore_errors=True)
         io.write_model(io.merge(parts), self.scene / "sparse" / "0")
+        if angles:
+            (self.scene / "sparse" / "0" / "fisheye.json").write_text(json.dumps({"cameras": angles}, indent=1),
+                                                                      encoding="utf-8")
         if originals and self.opts.hide_below > 0:
             (self.scene / "images" / cube.BELOW_FILE).write_text(json.dumps({"hide_below": self.opts.hide_below}))
 

@@ -255,6 +255,7 @@ class Library:
                     self._adding.discard(threading.current_thread())
             if not self.closing.is_set():
                 self._changed(project, chunk["id"])
+        config.video_decoder()
         thread = threading.Thread(target=work, daemon=True, name="aertak-photos")
         self._adding.add(thread)
         thread.start()
@@ -413,6 +414,8 @@ class Library:
                     made = project.rasters(item)
                     item["made"] = list(made)
                     item["files"] = [p.name for paths in made.values() for p in paths]
+                    if project.mesh_files(item):
+                        item["made"].append("mesh")
                     item["products"] = str(place)
                 else:
                     item["place"] = str(project.alignment_folder(item))

@@ -3,13 +3,20 @@
 #ifndef TRAINER_CAMERA_SLANG
 #define TRAINER_CAMERA_SLANG
 
+static const uint LENS_PINHOLE = 0u;
+static const uint LENS_OPENCV  = 1u;   // k1 k2 p1 p2 k3 k4 k5 k6, rational (FULL_OPENCV; OPENCV = zero tail)
+
+// 192 bytes; packed in Python by engine.backend.render.camera_data.pack_camera (#54).
 struct CameraData
 {
     float4x4 view_matrix;   // world -> view
-    float4x4 proj_matrix;   // view  -> clip
+    float4x4 proj_matrix;   // view  -> clip (the pinhole part: fx, fy, cx, cy)
     float2 image_size;      // width, height in pixels
     float lens_exponent;
-    float padding;
+    uint lens_model;        // LENS_PINHOLE: every lens field below is unread
+    float4 k_radial;        // k1 k2 k3 (numerator), trust radius squared in .w
+    float4 k_rational;      // k4 k5 k6 (denominator), 0 in .w
+    float4 k_tangential;    // p1 p2, then the undistorted half width and height of the picture
 
     // Ideal cos^4 falloff in gamma-2.2 RGB. For learned per-camera vignetting see Deutsch et al., PPISP (2026), sec. 4.2, https://arxiv.org/abs/2601.18336.
     float lensGain(uint2 pixel)

@@ -247,9 +247,9 @@ void backwardRasterize(
             var dp_log_scale = diffPair(g.log_scale);
             var dp_rot_quat  = diffPair(g.rot_quat);
             // Vanilla projection only (filter_3D = 0, kernel_size = 0.3): Mip-Splatting needs the per-splat backward.
-            bwd_diff(projectGaussian3DTo2D)(
+            bwd_diff(projectGaussian3DTo2D<CameraLens>)(
                 dp_mean, dp_log_scale, dp_rot_quat,
-                world_to_view, view_to_clip, frame_dim,
+                world_to_view, view_to_clip, frame_dim, lensOf(camera[0]),
                 0.0, 0.3, 0u,
                 sum_dp_mean_2d, sum_dp_cov2d, 0.0, 0.0, 0.0);
 

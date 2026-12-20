@@ -18,6 +18,7 @@ from engine.backend.compute.memory import free_bytes
 from engine.sfm import survey as S
 from engine.sfm.bundle import MAX_DENSE
 from engine.sfm.gpu import Gpu
+from engine.sfm.reference import FISHEYE
 from engine.sfm.refine import Options, bogus_images, configure, refine, squared_errors
 from engine.sfm.state import SceneState
 from engine.sfm.tracks import Tracks
@@ -71,7 +72,9 @@ class SlangAdjuster:
         if self.stopped():
             raise S.Stopped("stopped")
         params = np.asarray(scene["params"], np.float64)
-        model = {8: "OPENCV", 12: "FULL_OPENCV"}[params.shape[1]]
+        model = scene.get("model", "OPENCV")
+        if model != FISHEYE:
+            model = {8: "OPENCV", 12: "FULL_OPENCV"}[params.shape[1]]
         poses = np.asarray(scene["poses"], np.float64)
         rotations = np.transpose(poses[:, :3, :3], (0, 2, 1))
         translations = -np.einsum("nij,nj->ni", rotations, poses[:, :3, 3])
@@ -102,7 +105,7 @@ class SlangAdjuster:
         return float(np.sqrt(squared_errors(tracks, keypoints, xyz[points])).mean())
 
     def adjust(self, sv: S.Survey, photos, rot, pos, params, stages, share: float, lens: bool = True,
-               priors: dict[int, tuple[float, float]] | None = None):
+               priors: dict[int, tuple[float, float]] | None = None, gps=None):
         photos = np.asarray(photos)
         used, cams = np.unique(sv.cameras[photos], return_inverse=True)
         focal_prior = [(row, *priors[int(c)]) for row, c in enumerate(used) if priors and int(c) in priors]
@@ -117,12 +120,15 @@ class SlangAdjuster:
             size = 6 * len(photos) + k.size
             iterative = self.solver == "iterative" or size > min(self.direct_max, MAX_DENSE)
             self.solved_by = "conjugate gradients" if iterative else "dense Cholesky"
-            if centre and lens and k.shape[1] == 8:
+            fisheye = sv.model == FISHEYE
+            if centre and lens and k.shape[1] == 8 and not fisheye:
                 k = np.hstack([k, np.zeros((len(k), 4))])
             tracks = self.build(sv.scene(photos, chosen, r, p, k, cams), opts)
             lens = lens and not sv.cubes[used].all()  # Panoramas have no lens to refine.
-            if not refine(tracks, lens, lens and centre, lens, self._options(opts), S.RATIONAL_TERMS,
-                          focal_prior if lens else ()):
+            # A fisheye's k3 and k4, as FULL_OPENCV's further terms, only with enough photos to tell them.
+            limit = (S.FISHEYE_TERMS if centre else S.FISHEYE_TERMS - 2) if fisheye else S.RATIONAL_TERMS
+            if not refine(tracks, lens, lens and centre, lens, self._options(opts), limit,
+                          focal_prior if lens else (), None if gps is None else (gps[0][photos], gps[1])):
                 raise RuntimeError("no points left after the adjustment")
             s = tracks.state
             r, k = s.rotations.copy(), s.params.copy()

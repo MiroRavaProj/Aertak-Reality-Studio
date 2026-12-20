@@ -15,6 +15,7 @@ is `src/engine/survey`.
 | cameras, residuals, Jacobians | `shaders/sfm/camera.slang`, `src/engine/sfm/state.py` |
 | triangulation and tracks | `shaders/sfm/triangulate.slang`, `tracks.slang`, `src/engine/sfm/tracks.py` |
 | 360° panoramas | `src/engine/sfm/cube.py`, `cutting.py`, `rays.py`, `shaders/sfm/panorama.slang`, `pose.slang` |
+| fisheye lenses | `src/engine/sfm/fisheye.py`, `shaders/sfm/camera.slang` |
 | bundle adjustment | `shaders/sfm/bundle.slang`, `src/engine/sfm/bundle.py` |
 | sky mask (optional) | `src/engine/data/sky.py` |
 | refinement rounds, large surveys | `src/engine/sfm/refine.py`, `survey.py`, `align.py` |
@@ -93,6 +94,15 @@ When only some photos have GPS, `place_among` places all from the tracks, then m
 onto the GPS there is. Photos that also know their gimbal angles still start from those, and only the
 others take their start from the matches. At the end the model is fitted to the GPS of those that have it.
 
+The adjustment places the photos by their matches alone. A piece the matches join to the rest only loosely (the
+start of a fast flight, frames far apart, the points it shares far away) can then keep a wrong place, its GPS all
+against it. So when the fit leaves photos more than twice its tolerance from their GPS, the photos are adjusted
+again from the same start, each held softly to its GPS: the GPS is brought into the model by the similarity that
+fits it best (the photos that fit it badly set aside), before every adjustment, and each centre is held to it with
+a Huber loss at twice the fit's residual (at least 0.6 of its tolerance). Where the matches hold a photo firmly a
+wrong fix gives way; where they leave it loose the GPS places it. Photos still that far off after that are left
+out. Sets whose photos all agree with their GPS are adjusted once, as before.
+
 Without any GPS the model has no scale of its own. It starts levelled with neighbouring photos 5 units
 apart (the median); the refinement leaves the scale free, and it can drift by orders of magnitude. So
 the placed model is set to one size as the training measures it: 1.1 times the farthest photo from
@@ -159,6 +169,58 @@ RTX 4090, alignment from the matches alone, all panoramas placed:
 TartanAir scenes have exact positions. Big Sur (real photos, CC BY 4.0, by Jamesbass) is compared with its
 COLMAP alignment, in hundredths of a unit; the cameras span 5.4 units.
 
+## Fisheye lenses
+
+With **Lens** set to Fisheye every photo of the set is a fisheye, one photo with one pose and a lens of its own:
+COLMAP's `OPENCV_FISHEYE` camera (Kannala–Brandt: fx, fy, cx, cy and k1 to k4 of the angle θ from the axis,
+r = f θ (1 + k1 θ² + k2 θ⁴ + k3 θ⁶ + k4 θ⁸)), valid past 90° up to 175°. A point is in front of the lens when
+its angle from the axis is, not its depth: a 190° lens sees points slightly behind it.
+
+- **Start.** The focal length is EXIF's (an equidistant lens's focal length is its r / θ), else 180° across the
+  image circle when the corners are dark, else across the diagonal (f = r / (π / 2)), distortion nought. The
+  adjustment finds the lens: matches are verified with a fundamental matrix on the directions, which takes up a
+  wrong focal length, so the start need not be close (a search on the matches of a few pairs, tried, moved it by
+  noise only).
+- **Features** are found on five pinhole faces cut from the photo through the start's lens (the front and the
+  four sides of a cube, 90° each with a margin, as sharp as the photo's middle), where SIFT sees ordinary
+  perspective instead of a picture bent more toward its edge. What the lens does not show is filled smoothly so
+  that the circle's edge gives no features; a feature is kept on the face its direction falls on, and taken back
+  through the same lens to the photo's own pixels, shape and all. That is the exact inverse of the cut however
+  wrong the start's lens: the keypoints are where SIFT found them in the photo, and the adjustment refines the
+  lens from them.
+- **Matches** are verified on directions, as a panorama's.
+- **Adjustment.** Each keypoint keeps the face of its start direction: the triangulation sees the faces as
+  views of their own, in front of which a point must lie, and the residuals are in the photo's pixels. The rough
+  stage refines f, k1 and k2 of each camera; the last, with 20 photos or more per camera, the centre and k3, k4
+  too.
+- Photos the start leaves out are placed by PnP on the keypoints within 70° of the axis.
+- `cameras.bin` has the `OPENCV_FISHEYE` cameras; `fisheye.json` beside it gives, per camera, the widest angle
+  from its axis that its photos show (`theta_max`, radians): where its circle or farthest corner is, or where the
+  lens stops widening outward. Its image circle is in the database (`aertak_circles`).
+
+Measured on fisheye photos rendered from panoramas with known poses (`tests/fisheye_synth.py`), 50 photos each,
+from the matches alone (no EXIF, no GPS), after a similarity fit to the truth:
+
+| Set | Placed | Rotation (median) | Position (median, of the scene's size) | Focal length | Widest angle found |
+|---|---|---|---|---|---|
+| TartanAir Sewerage, 190° equidistant, 1200² | 50 | 0.097° | 0.26 % | +2.0 % | 94.6° (95.0°) |
+| TartanAir Sewerage, 150° Kannala–Brandt, 960×720 | 50 | 0.10° | 0.28 % | +1.1 % | 75.1° (75.0°) |
+| Big Sur (real panoramas; truth: their COLMAP model), 190° equidistant, 1200² | 50 | 0.077° | 1.3 % | +7.2 % | 96.0° (95.0°) |
+| TartanAir Sewerage, ordinary 100° lens, 960×720 (for comparison) | 50 | 0.14° | 0.69 % | +1.4 % | |
+
+The focal length and the distortion trade against each other: the image circle's radius they give is within
+4 to 5 px of the true one on the TartanAir sets, 12 px on Big Sur. Two fisheyes back to back on one panorama
+share only a thin rim: aligned as separate photos they join loosely (about 1.7° between the two halves), which a
+two-lens rig will fix.
+
+Training keeps the fisheye: its pictures are the photos only reduced, and the rasterizer projects every splat
+by its angle from the axis through the same Kannala–Brandt lens, with the footprint from the lens's Jacobian at
+the splat's centre (EWA). Splats are sorted by their distance from the camera, not their depth, so that those
+beside and behind the lens's plane are drawn; splats past `theta_max` are left out, the clusters are culled by a
+cone of that angle, and the pixels outside the image circle are not part of the loss.
+
+Not yet: fisheyes mixed with ordinary photos or panoramas in one set, and two-lens rigs.
+
 ## Refinement
 
 Rounds of triangulation, track completion and merging, filtering and bundle adjustment, on a share
@@ -195,8 +257,18 @@ solve are not affected.
 
 ## Undistortion
 
-The same pinhole camera as COLMAP's undistorter (largest view with no blank pixels), with a remap
-table per camera, run in threads; JPEG quality 98.
+The same pinhole camera as COLMAP's undistorter (largest view with no blank pixels). Each training
+picture is made once from the photo itself: decoded at full resolution, the lens removed there with
+a cubic remap (one table per camera, run in threads), then reduced to the training size with an
+area filter in one step and stored as JPEG quality 95 with full colour resolution (4:4:4). A camera
+with no distortion is only reduced. Photos that are no longer on disk fall back to the working
+copies of the alignment.
+
+With **Lens in training: Keep it** (`--survey-lens keep`) nothing is undistorted: each camera keeps its
+distortion, written as FULL_OPENCV at the picture's size, and its pictures are the photos reduced with
+the area filter. Training projects every splat through the lens: the mean through the distortion, the
+footprint through its Jacobian (EWA), with splats past the radius where the polynomial folds back left
+out. Panorama faces stay pinholes.
 
 ## Appearance
 

@@ -161,7 +161,8 @@ class Trainer:
         apply_setup(self.setup, self.fixed, args, photos, points)
         dead = DeadSplatConfig(weight=float(args.dead_weight), after_epochs=float(args.dead_after_epochs),
                                stats=bool(args.dead_splat_stats))
-        tracking = tracking_buffers(dead, float(args.opacity_reg))
+        tracking = tracking_buffers(dead, float(args.opacity_reg),
+                                    depth_loss=float(args.depth_points) > 0.0)
         tracking["view_size"] = (float(getattr(args, "max_view_size", 0.0)) > 0.0
                                  or bool(getattr(args, "view_size_stats", False)))
         return estimate_pipeline_bytes(_module_for_reflection(self.app.device), structure_aware=True,
@@ -178,43 +179,40 @@ class Trainer:
             self.app.args.stbn_source = stbn_table.SOURCE_WHITE
 
     def train(self, scene: str, photos: int, points: int, seed: dict | None = None,
-              overrides: dict | None = None, region=None) -> dict:
+              overrides: dict | None = None, outside=None) -> dict:
         """The splats trained on ``scene`` in its site frame; ``seed`` continues a model.
 
-        With a ``region``, photos that do not see it are left out, and what they show of the rest
-        is ignored."""
-        from dataclasses import replace
-
-        from aertak.region import TrainingRegion
+        Every photo trains on all it shows, whatever the reconstruction region: the region only cuts the
+        finished model. A model already cut to it has nothing outside, so its refinement starts there from
+        the alignment's points ``outside`` the region, else the splats inside would imitate what the photos
+        show around them."""
         from engine.data.colmap import load_colmap
         from engine.data.stereo import DEFAULT_SEED_LIMIT
         from engine.frontend.hub import _pipeline_model
-        from engine.frontend.refine import overridden
+        from engine.frontend.refine import overridden, with_points
         from engine.survey import products as P
         app = self.app
         with contextlib.ExitStack() as stack:
             prepared = None
             if seed is not None:
-                prepared = load_colmap(scene, init_opacity=app.args.init_opacity)
+                prepared = load_colmap(scene, init_opacity=app.args.init_opacity,
+                                       common_size=getattr(app.args, "common_size", False))
                 seed = P.shifted(seed, -np.asarray(prepared.origin))
+                if outside is not None:
+                    found = prepared.initial_points
+                    away = ~outside.moved(-np.asarray(prepared.origin)).contains(np.asarray(found["means"]))
+                    if away.any():
+                        seed = with_points(seed, {k: np.asarray(v)[away] for k, v in found.items()})
+                        overrides = {**(overrides or {})}
+                        overrides["max_splats"] = int(overrides.get("max_splats", 0)) + int(away.sum())
+                        self.job.log(f"{int(away.sum()):,} points outside the region show around it")
 
             def end() -> None:
-                app.refine_seed = app.refine_cameras = app.region = app.sky = None
+                app.refine_seed = app.refine_cameras = app.sky = None
             stack.callback(end)
             if self.sky is not None:
                 from engine.data.sky import SkyTargets
                 app.sky = SkyTargets(self.sky, self.job.folder("alignment") / "_survey" / "sky")
-            if region is not None:
-                prepared = prepared or load_colmap(scene, init_opacity=app.args.init_opacity)
-                here = TrainingRegion(region.moved(-np.asarray(prepared.origin)))
-                kept = here.photos(prepared.images)
-                if not kept:
-                    raise RuntimeError("no photo sees the reconstruction region")
-                if len(kept) < len(prepared.images):
-                    self.job.log(f"{len(kept)} of {len(prepared.images)} photos see the region")
-                    photos = len(kept)
-                prepared = replace(prepared, images=kept)
-                app.region = here
             if getattr(app.args, "stereo_init", False):
                 points += DEFAULT_SEED_LIMIT
             app._begin_repeat_run()
@@ -367,7 +365,6 @@ def train(job: Job) -> None:
     trainer = Trainer(job)
     tiles, _ = _tiles(job, result, trainer)
     region = job.region
-    wide = region and region.grown(_margin(result))
     jobs = [(k, t) for k, t in enumerate(tiles) if region is None or region.meets(t.lo, t.hi)]
     if not jobs:
         raise RuntimeError("nothing of the survey lies in the reconstruction region")
@@ -379,7 +376,7 @@ def train(job: Job) -> None:
         trainer.link.detail = f"tile {i + 1} of {n}" if n > 1 else "training"
         job.progress(i / n, f"tile {i + 1} of {n}: loading {tile.photos} photos" if n > 1
                      else f"loading {tile.photos} photos")
-        data = trainer.train(tile.scene, tile.photos, tile.points, region=wide)
+        data = trainer.train(tile.scene, tile.photos, tile.points)
         if trainer.run_dir is not None and (trainer.run_dir / "appearance.json").is_file():
             shutil.copyfile(trainer.run_dir / "appearance.json", job.temp / f"tile_{k + 1}.appearance.json")
         return data
@@ -459,7 +456,6 @@ def refine(job: Job) -> None:
         raise
     job.progress(prepared, "reading the model")
     region = job.region
-    wide = region and region.grown(_margin(result))
     data = _crop(load_ply(Path(job["source"])), region)
     if not len(data["means"]):
         raise RuntimeError("the model has nothing in the reconstruction region")
@@ -487,7 +483,7 @@ def refine(job: Job) -> None:
             over["max_splats"] = len(seed["means"]) + int((mine == k).sum() * max(0.0, opts.growth - 1.0))
             over |= {"image_residency": "stream", "sh_degree": sh_degree(data)}
             try:
-                return trainer.train(scene, tile.photos, tile.points, seed, over, wide)
+                return trainer.train(scene, tile.photos, tile.points, seed, over, region)
             except RuntimeError as error:
                 if "Not enough video memory" not in str(error) or reach == margin:
                     raise

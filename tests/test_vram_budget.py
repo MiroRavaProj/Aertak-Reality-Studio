@@ -275,7 +275,8 @@ def test_photos_stay_on_the_gpu_only_with_plenty_of_memory(monkeypatch, free, st
     app = TrainingApplication(build_parser().parse_args(["--no-viewer", "--max-splats", "1000000"]))
     app.device = SimpleNamespace(info=SimpleNamespace(adapter_name="", type=spy.DeviceType.vulkan))
     app.config = SimpleNamespace(ppisp=False, densify_mode=None, view_size=SimpleNamespace(tracked=False))
-    scene = SimpleNamespace(train_indices=range(2), width=1600, height=1200, initial_gaussian_count=10)
+    scene = SimpleNamespace(train_indices=range(2), width=1600, height=1200, initial_gaussian_count=10,
+                            pixels=lambda indices: len(indices) * 1600 * 1200)
     assert app._plan_memory(scene, None) == 1_000_000
     assert app._stream_targets is streamed
 
@@ -297,7 +298,8 @@ def test_photos_in_ram_count_where_the_gpu_shares_it(monkeypatch, capsys) -> Non
     monkeypatch.setattr("engine.frontend.app.query_video_memory", lambda *_: None)
     monkeypatch.setattr("engine.frontend.app.estimate_pipeline_bytes", lambda *_, max_splats, **__: 1000 * max_splats)
     monkeypatch.setattr("engine.frontend.app.estimate_pipeline_largest_buffer", lambda *_, **__: ("", 0))
-    scene = SimpleNamespace(train_indices=range(648), width=1600, height=899, initial_gaussian_count=10)
+    scene = SimpleNamespace(train_indices=range(648), width=1600, height=899, initial_gaussian_count=10,
+                            pixels=lambda indices: len(indices) * 1600 * 899)
     for kind, over in ((spy.DeviceType.vulkan, False), (spy.DeviceType.metal, True)):
         app = TrainingApplication(build_parser().parse_args(["--no-viewer", "--max-splats", "5000000"]))
         app.device = SimpleNamespace(info=SimpleNamespace(adapter_name="", type=kind))
@@ -315,7 +317,8 @@ def test_less_memory_means_fewer_splats_only_where_the_gpu_has_its_own(monkeypat
     monkeypatch.setattr("engine.frontend.app.query_video_memory", lambda *_: None)
     monkeypatch.setattr("engine.frontend.app.estimate_pipeline_bytes", lambda *_, max_splats, **__: 1000 * max_splats)
     monkeypatch.setattr("engine.frontend.app.estimate_pipeline_largest_buffer", lambda *_, **__: ("", 0))
-    scene = SimpleNamespace(train_indices=range(77), width=1600, height=1200, initial_gaussian_count=10)
+    scene = SimpleNamespace(train_indices=range(77), width=1600, height=1200, initial_gaussian_count=10,
+                            pixels=lambda indices: len(indices) * 1600 * 1200)
     app = TrainingApplication(build_parser().parse_args(["--no-viewer", "--max-splats", "2600000"]))
     app.device = SimpleNamespace(info=SimpleNamespace(adapter_name="", type=kind))
     app.config = SimpleNamespace(ppisp=False, densify_mode=None, view_size=SimpleNamespace(tracked=False))

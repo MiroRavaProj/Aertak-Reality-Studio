@@ -41,6 +41,8 @@ def shader_defines(spec: ShaderSpecialization) -> dict[str, str] | None:
         defines["SPLAT_PROFILE_POWER"] = repr(float(spec.splat_profile_power))
     if spec.splat_profile_onset != 0.0:
         defines["SPLAT_PROFILE_ONSET"] = repr(float(spec.splat_profile_onset))
+    if spec.raster_depth:
+        defines["RASTER_DEPTH"] = "1"
     return defines or None
 
 
@@ -104,6 +106,8 @@ def create_pipeline(*, device: spy.Device, gpu_lock: Any, scene: SceneContext,
         stbn_config=config.stbn,
         ppisp_views=scene.train_indices if config.ppisp else (),
         ppisp_config=getattr(config, "isp", None),
+        warp_views=scene.train_indices,
+        warp_config=getattr(config, "warp", None),
         view_size_config=config.view_size,
         initial_state=initial_state,
         densify_mode=config.densify_mode,
@@ -111,6 +115,8 @@ def create_pipeline(*, device: spy.Device, gpu_lock: Any, scene: SceneContext,
         dead_splats=config.dead_splats,
         mean_noise=config.mean_noise,
         fused_step=config.fused_step,
+        # Views of several sizes (#53): thresholds over many views use the mean view.
+        view_pixels=scene.mean_pixels(),
         # The peak's half-life is one epoch: the training photos at batch size 1 (a tile's own, on large scenes).
         peak_half_life=len(scene.train_indices),
         **capacity_override,

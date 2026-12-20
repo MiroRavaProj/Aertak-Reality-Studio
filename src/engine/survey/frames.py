@@ -2,10 +2,12 @@
 
 The decoder gives YUV, and its Y plane is the grey picture that sharpness, edge width and the movement are judged on.
 So :class:`Frames` (PyAV) hands that plane over as it is, and turns a frame into colour only for a photo that is
-written: for a 4K frame that conversion costs about as much as decoding it. The graphics card's video decoder (NVDEC,
-AMD's and Intel's, through Direct3D 11, VAAPI or VideoToolbox) is asked first: it is a separate engine from the one the
-viewer and the training use, reached through FFmpeg's own device, so nothing goes through ``GpuRuntime``'s queue. A
-decoder that refuses the stream falls back to the processor.
+written: for a 4K frame that conversion costs about as much as decoding it. The processor decodes, unless
+``AERTAK_VIDEO_HARDWARE=1`` asks for the graphics card's video decoder (NVDEC, AMD's and Intel's, through Direct3D 11,
+VAAPI or VideoToolbox): a separate engine from the one the viewer and the training use, reached through FFmpeg's own
+device, so nothing goes through ``GpuRuntime``'s queue. Its pictures are exact on an idle card; while other work keeps
+the card busy, an RTX 4090 gave frames whose lower part was wrong, and the frames after them too. A decoder that refuses
+the stream falls back to the processor.
 
 A file PyAV cannot open, and a camera's two-lens recording (:class:`engine.survey.insta360.Two`), are read with OpenCV
 as before (:class:`Captured`): there the colour comes first and the grey is made from it.
@@ -221,9 +223,9 @@ class Captured:
 
 
 def devices() -> tuple[str, ...]:
-    """The graphics card's decoders this computer has, in the order they are asked; none with
-    ``AERTAK_VIDEO_HARDWARE=0``."""
-    if os.environ.get("AERTAK_VIDEO_HARDWARE", "1") == "0":
+    """The graphics card's decoders this computer has, in the order they are asked; none unless
+    ``AERTAK_VIDEO_HARDWARE=1``."""
+    if os.environ.get("AERTAK_VIDEO_HARDWARE") != "1":
         return ()
     try:
         from av.codec.hwaccel import hwdevices_available

@@ -12,6 +12,7 @@
 #include "../../core/compositor.slang"
 #include "../../common/stbn.slang"
 #include "checkpoint.slang"
+#include "median_depth_grad.slang"
 
 #include "common/execution.slang"
 // Pixel-in-tile index is row-major with row stride TILE_WIDTH (tiles may be non-square).
@@ -187,6 +188,7 @@ void backwardRasterizePerSplat(
     uniform uint track_screen_grad,
     // Visited pixel subset in [0, BACKWARD_PIXEL_STRIDE); the host rotates it per iteration.
     uniform uint pixel_phase,
+    MEDIAN_DEPTH_PARAMS   // the depth losses' (median_depth_grad.slang)
 #if STBN_ENABLED
     // stbn_slice is the image's visit count + phase (not the iteration), walking the mask's temporal axis.
     StructuredBuffer<uint> stbn_table,
@@ -301,6 +303,7 @@ void backwardRasterizePerSplat(
         float  acc_absy = 0.0;
         float  acc_weight = 0.0;
         float  acc_peak = 0.0;     // largest alpha * T: a max, never scaled by stride or coverage
+        float  acc_depth = 0.0;   // RASTER_DEPTH: dL/d(view depth)
 
         // Same GaussianPrimitive as the forward; masked lanes get a finite zero prim.
         GaussianPrimitive prim = splat_valid ? GaussianPrimitive.make(blend_only_data)
@@ -421,6 +424,9 @@ void backwardRasterizePerSplat(
                 acc_color += dL_dC * alpha_T;
                 acc_weight += alpha_T;
                 acc_peak = max(acc_peak, alpha_T);
+#if RASTER_DEPTH
+                acc_depth += medianDepthGrad(median_slot, dL_dM_texture, uint2(pixel_center), local_splat);
+#endif
 
 #if BACKWARD_BLEND_SCAN_MODE == 0
                 // dot(dL_dC, C_behind) with C_behind = C_total - C_in_front(i) - c_i * alpha_i * T_i.
@@ -471,6 +477,7 @@ void backwardRasterizePerSplat(
                 acc_absx *= s;
                 acc_absy *= s;
                 acc_weight *= s;
+                acc_depth *= s;
             }
             if (track_blend_weight != 0u)
             {
@@ -491,6 +498,10 @@ void backwardRasterizePerSplat(
             InterlockedAdd(grad_conic_b[g_idx], toFixed(acc_conic.y));
             InterlockedAdd(grad_conic_c[g_idx], toFixed(acc_conic.z));
             InterlockedAdd(grad_amplitude[g_idx], toFixed(acc_amplitude));
+#if RASTER_DEPTH
+            if (acc_depth != 0.0)
+                InterlockedAdd(grad_depth[g_idx], toFixed(acc_depth));
+#endif
 #if SPLAT_KERNEL == 3
             InterlockedAdd(grad_opacity[g_idx], toFixed(acc_opacity));
 #endif
@@ -551,6 +562,7 @@ void backwardRasterizePerBucket(
     uniform uint render_step,
     uniform uint track_screen_grad,
     uniform uint pixel_phase,
+    MEDIAN_DEPTH_PARAMS   // the depth losses' (median_depth_grad.slang)
 #if STBN_ENABLED
     StructuredBuffer<uint> stbn_table,
     uniform uint2 stbn_dims,
@@ -647,6 +659,7 @@ void backwardRasterizePerBucket(
     float  acc_absy = 0.0;
     float  acc_weight = 0.0;
     float  acc_peak = 0.0;     // largest alpha * T: a max, never scaled by stride or coverage
+    float  acc_depth = 0.0;   // RASTER_DEPTH: dL/d(view depth)
 
     GaussianPrimitive prim = splat_valid ? GaussianPrimitive.make(blend_only_data)
                                          : GaussianPrimitive.none();
@@ -774,6 +787,9 @@ void backwardRasterizePerBucket(
                 acc_color += dLdC4[j].rgb * alpha_T;
                 acc_weight += alpha_T;
                 acc_peak = max(acc_peak, alpha_T);
+#if RASTER_DEPTH
+                acc_depth += medianDepthGrad(median_slot, dL_dM_texture, pixel[j], local_splat);
+#endif
 
 #if BACKWARD_BLEND_SCAN_MODE == 0
                 float dLdC_Cbehind = dot(dLdC4[j].rgb, C_total[j].rgb) - dLdC_C_in_front - dLdC_contrib;
@@ -819,6 +835,7 @@ void backwardRasterizePerBucket(
             acc_absx *= s;
             acc_absy *= s;
             acc_weight *= s;
+            acc_depth *= s;
         }
         if (track_blend_weight != 0u)
         {
@@ -836,6 +853,10 @@ void backwardRasterizePerBucket(
         InterlockedAdd(grad_conic_b[g_idx], toFixed(acc_conic.y));
         InterlockedAdd(grad_conic_c[g_idx], toFixed(acc_conic.z));
         InterlockedAdd(grad_amplitude[g_idx], toFixed(acc_amplitude));
+#if RASTER_DEPTH
+        if (acc_depth != 0.0)
+            InterlockedAdd(grad_depth[g_idx], toFixed(acc_depth));
+#endif
 #if SPLAT_KERNEL == 3
         InterlockedAdd(grad_opacity[g_idx], toFixed(acc_opacity));
 #endif

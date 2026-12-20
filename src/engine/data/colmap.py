@@ -10,6 +10,8 @@ import numpy as np
 
 from engine.config.config import KNN_FLOOR_PER_EXTENT_SQ, NEAR_PER_EXTENT
 from engine.data.dataset import Camera
+from engine.data.distortion import FISHEYE_MODELS, LENS_MODELS, lens_of
+from engine.sfm import reference as ref
 
 _SH_C0 = 0.28209479177387814
 
@@ -42,8 +44,39 @@ def _quat_wxyz_to_rotmat(q: np.ndarray) -> np.ndarray:
     ], dtype=np.float64)
 
 
+# COLMAP's binary model ids and their parameter counts.
+_MODEL_NAMES = {0: "SIMPLE_PINHOLE", 1: "PINHOLE", 2: "SIMPLE_RADIAL", 3: "RADIAL", 4: "OPENCV",
+                5: "OPENCV_FISHEYE", 6: "FULL_OPENCV", 7: "FOV", 8: "SIMPLE_RADIAL_FISHEYE",
+                9: "RADIAL_FISHEYE", 10: "THIN_PRISM_FISHEYE", 11: "RAD_TAN_THIN_PRISM_FISHEYE"}
+_MODEL_PARAMS = {0: 3, 1: 4, 2: 4, 3: 5, 4: 8, 5: 8, 6: 12, 7: 5, 8: 4, 9: 5, 10: 12, 11: 16}
+
+
+def _camera_record(model: str, width: int, height: int, params) -> dict:
+    """{model, width, height, fx, fy, cx, cy, params}; the radial and OpenCV models keep their lens (#54)."""
+    params = [float(p) for p in params]
+    if model == "SIMPLE_PINHOLE":
+        f_, cx, cy = params
+        fx = fy = f_
+    elif model == "PINHOLE":
+        fx, fy, cx, cy = params
+    elif model in FISHEYE_MODELS:
+        if len(params) != 8:
+            raise ValueError(f"COLMAP camera model {model} has 8 parameters, not {len(params)}")
+        fx, fy, cx, cy = params[:4]
+    elif model in LENS_MODELS:
+        info = ref.model_info(model)
+        if len(params) != info.num_params:
+            raise ValueError(f"COLMAP camera model {model} has {info.num_params} parameters, not {len(params)}")
+        f, c, _k = ref.full_params(model, np.asarray(params)[None])
+        (fx, fy), (cx, cy) = f[0], c[0]
+    else:
+        raise ValueError(f"unsupported COLMAP camera model {model}")
+    return {"model": model, "width": width, "height": height,
+            "fx": float(fx), "fy": float(fy), "cx": float(cx), "cy": float(cy), "params": params}
+
+
 def _parse_cameras(path: Path) -> dict[int, dict]:
-    """Return dict of camera_id -> {model, width, height, fx, fy, cx, cy}."""
+    """Return dict of camera_id -> {model, width, height, fx, fy, cx, cy, params}."""
     cameras: dict[int, dict] = {}
     with path.open("r") as f:
         for line in f:
@@ -51,22 +84,7 @@ def _parse_cameras(path: Path) -> dict[int, dict]:
             if not line or line.startswith("#"):
                 continue
             parts = line.split()
-            cam_id = int(parts[0])
-            model = parts[1]
-            width = int(parts[2])
-            height = int(parts[3])
-            params = [float(p) for p in parts[4:]]
-            if model == "SIMPLE_PINHOLE":
-                f_, cx, cy = params
-                fx = fy = f_
-            elif model == "PINHOLE":
-                fx, fy, cx, cy = params
-            else:
-                raise ValueError(f"unsupported COLMAP camera model {model}")
-            cameras[cam_id] = {
-                "model": model, "width": width, "height": height,
-                "fx": fx, "fy": fy, "cx": cx, "cy": cy,
-            }
+            cameras[int(parts[0])] = _camera_record(parts[1], int(parts[2]), int(parts[3]), parts[4:])
     return cameras
 
 
@@ -154,31 +172,34 @@ def _find_sparse_dir(scene_dir: Path) -> tuple[Path | None, str]:
     return None, ""
 
 
+def _fisheye_angles(sparse_dir: Path) -> dict[int, float]:
+    """The widest angle each fisheye camera's photos show, from the aligner's ``fisheye.json`` beside the
+    model (#55); empty without one."""
+    path = Path(sparse_dir) / "fisheye.json"
+    if not path.is_file():
+        return {}
+    import json
+    try:
+        cameras = json.loads(path.read_text(encoding="utf-8")).get("cameras", {})
+        return {int(k): float(v["theta_max"]) for k, v in cameras.items()}
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return {}
+
+
 def _parse_cameras_bin(path: Path) -> dict[int, dict]:
+    """As :func:`_parse_cameras`; models that training cannot draw yet are skipped."""
     cameras: dict[int, dict] = {}
     with path.open("rb") as f:
         num_cameras = struct.unpack("<Q", f.read(8))[0]
         for _ in range(num_cameras):
             cam_id, model_id, w, h = struct.unpack("<iIQQ", f.read(24))
-            # Model IDs: 0=SIMPLE_PINHOLE(3), 1=PINHOLE(4), ...
-            if model_id == 0:
-                params = struct.unpack("<3d", f.read(24))
-                fx = fy = params[0]
-                cx, cy = params[1], params[2]
-                model = "SIMPLE_PINHOLE"
-            elif model_id == 1:
-                params = struct.unpack("<4d", f.read(32))
-                fx, fy, cx, cy = params
-                model = "PINHOLE"
-            else:
-                # Skip unknown models - read param count from model table
-                num_params = {2: 4, 3: 5, 4: 5, 5: 12}.get(model_id, 4)
-                f.read(num_params * 8)
-                continue
-            cameras[cam_id] = {
-                "model": model, "width": int(w), "height": int(h),
-                "fx": fx, "fy": fy, "cx": cx, "cy": cy,
-            }
+            count = _MODEL_PARAMS.get(model_id)
+            if count is None:
+                raise ValueError(f"unknown COLMAP camera model id {model_id}")
+            params = struct.unpack(f"<{count}d", f.read(count * 8))
+            model = _MODEL_NAMES[model_id]
+            if model in ("SIMPLE_PINHOLE", "PINHOLE") or model in LENS_MODELS or model in FISHEYE_MODELS:
+                cameras[cam_id] = _camera_record(model, int(w), int(h), params)
     return cameras
 
 
@@ -241,7 +262,11 @@ def load_colmap(
     height: int | None = None,
     downsample: int | None = 1,
     init_opacity: float = 0.1,
+    common_size: bool = False,
 ) -> ColmapDataset:
+    """The scene in ``scene_dir``. Each view keeps its own camera's size (divided by ``downsample``),
+    unless ``width``/``height`` are given or ``common_size`` asks for the old behaviour: every view
+    resampled to the most common size, each axis on its own (#53)."""
     scene_dir = Path(scene_dir)
     if downsample is None:
         # The Mip-NeRF 360 benchmark uses half resolution indoors and quarter outdoors.
@@ -286,14 +311,19 @@ def load_colmap(
     native_w, native_h = max(size_counts,
                              key=lambda s: (size_counts[s], s[0] * s[1]))
     uniform = len(size_counts) == 1
+    own_sizes = not uniform and not common_size and width is None and height is None
     if not uniform:
         spread = ", ".join(f"{w}x{h}x{n}" for (w, h), n in
                            sorted(size_counts.items(), key=lambda kv: -kv[1]))
-        print(f"[colmap] {len(size_counts)} native camera sizes in this model "
-              f"({spread}) - typical of an undistorted reconstruction. Rendering "
-              f"at the most common size ({native_w}x{native_h}); the other "
-              f"{len(imgs) - size_counts[(native_w, native_h)]} views are "
-              f"resampled on load and keep their own intrinsics.")
+        if own_sizes:
+            print(f"[colmap] {len(size_counts)} camera sizes in this model ({spread}): each view "
+                  f"is trained at its own size.")
+        else:
+            print(f"[colmap] {len(size_counts)} native camera sizes in this model "
+                  f"({spread}) - typical of an undistorted reconstruction. Rendering "
+                  f"at the most common size ({native_w}x{native_h}); the other "
+                  f"{len(imgs) - size_counts[(native_w, native_h)]} views are "
+                  f"resampled on load and keep their own intrinsics.")
 
     if width is None or height is None:
         # Prefer images_N's real size (the downsampler rounds); mixed-size models use the records.
@@ -328,11 +358,20 @@ def load_colmap(
               f"training in a frame shifted by that centroid for float32 precision.", flush=True)
 
     image_entries: list[ColmapImageEntry] = []
+    # A camera that kept its lens is drawn through it (#54); normalised coordinates hold at every size.
+    seen = _fisheye_angles(sparse_dir)
+    lenses = {cam_id: lens_of(cam["model"], cam["params"], cam["width"], cam["height"], seen.get(cam_id))
+              for cam_id, cam in cams.items()}
+    if any(lens is not None for lens in lenses.values()):
+        print(f"[colmap] {sum(lens is not None for lens in lenses.values())} of {len(cams)} cameras keep their "
+              f"lens: training draws through it.")
     for rec in imgs:
         cam = cams[rec["camera_id"]]
-        # Per-camera scale: load_colmap_image stretches each view to the target from its own size.
-        sx = width / cam["width"]
-        sy = height / cam["height"]
+        view_w, view_h = ((max(1, cam["width"] // downsample), max(1, cam["height"] // downsample))
+                          if own_sizes else (width, height))
+        # Per-camera scale: load_colmap_image brings each view to its size from the file's.
+        sx = view_w / cam["width"]
+        sy = view_h / cam["height"]
         view = _view_matrix(
             rec["qw"], rec["qx"], rec["qy"], rec["qz"],
             rec["tx"], rec["ty"], rec["tz"],
@@ -341,12 +380,13 @@ def load_colmap(
         proj = _projection_matrix(
             fx=cam["fx"] * sx, fy=cam["fy"] * sy,
             cx=cam["cx"] * sx, cy=cam["cy"] * sy,
-            width=width, height=height, z_near=NEAR_PER_EXTENT * scene_extent, z_far=z_far,
+            width=view_w, height=view_h, z_near=NEAR_PER_EXTENT * scene_extent, z_far=z_far,
         )
         camera = Camera(
             view_matrix=view.astype(np.float32),
             proj_matrix=proj.astype(np.float32),
-            image_size=(width, height),
+            image_size=(view_w, view_h),
+            lens=lenses[rec["camera_id"]],
         )
         image_entries.append(ColmapImageEntry(
             image_id=rec["image_id"], image_name=rec["name"], camera=camera,
@@ -457,3 +497,112 @@ def unit_float(array: np.ndarray) -> np.ndarray:
     else:
         array = array.astype(np.float32)
     return np.ascontiguousarray(array)
+
+
+def load_observations(scene_dir: Path | str, dataset: ColmapDataset, width: int, height: int
+                      ) -> list[np.ndarray | None]:
+    """Where each image of ``dataset``, in its order, sees the alignment's 3D points (#52): (n, 5) float64 rows
+    of pixel x, y at ``width`` x ``height`` (the pixel's corner at 0, as COLMAP) and the point's x, y, z in the
+    dataset's frame (minus its origin); None for an image without any.
+
+    The alignment's own observations where the model keeps them (``points2D``); Aertak's survey writes none,
+    so there the points are projected into each photo and those hidden behind nearer ones left out, as the
+    photos' colours find them (``engine.survey.appearance``)."""
+    scene_dir = Path(scene_dir)
+    sparse_dir, fmt = _find_sparse_dir(scene_dir)
+    if sparse_dir is None:
+        return [None] * len(dataset.images)
+    if fmt == "text":
+        cams = _parse_cameras(sparse_dir / "cameras.txt")
+        records = _parse_images_tracks_text(sparse_dir / "images.txt")
+        ids, xyz = _parse_points3d_ids_text(sparse_dir / "points3D.txt")
+    else:
+        cams = _parse_cameras_bin(sparse_dir / "cameras.bin")
+        records = _parse_images_bin(sparse_dir / "images.bin",
+                                    track_names={entry.image_name for entry in dataset.images})
+        ids, xyz = _parse_points3d_ids_bin(sparse_dir / "points3D.bin")
+    origin = np.asarray(dataset.origin, dtype=np.float64)
+    if not any(len(rec.get("tracks", ())) for rec in records):
+        return [None] * len(dataset.images) if fmt == "text" else \
+            _projected_observations(sparse_dir, dataset, width, height, origin)
+    order = np.argsort(ids)
+    ids, xyz = ids[order], xyz[order] - origin
+    by_name = {rec["name"]: rec for rec in records}
+    out: list[np.ndarray | None] = []
+    for entry in dataset.images:
+        rec = by_name.get(entry.image_name)
+        tracks = None if rec is None else rec.get("tracks")
+        if tracks is None or len(tracks) == 0 or len(ids) == 0 or rec["camera_id"] not in cams:
+            out.append(None)
+            continue
+        cam = cams[rec["camera_id"]]
+        where = np.minimum(np.searchsorted(ids, tracks["id"]), len(ids) - 1)
+        found = ids[where] == tracks["id"]
+        xy = tracks["xy"][found] * np.array([width / cam["width"], height / cam["height"]])
+        out.append(np.hstack([xy, xyz[where[found]]]) if found.any() else None)
+    return out
+
+
+def _projected_observations(sparse_dir: Path, dataset: ColmapDataset, width: int, height: int,
+                            origin: np.ndarray) -> list[np.ndarray | None]:
+    """The points each image shows, for a model without observations (see :func:`load_observations`)."""
+    from engine.survey import colmap_io
+    from engine.survey.appearance import _Sight
+    model = colmap_io.read_model(sparse_dir)
+    cams = {c[0]: c for c in colmap_io.read_cameras(model.cameras_bin)}
+    sight = _Sight(model.points)
+    at = {name: k for k, name in enumerate(model.names)}
+    out: list[np.ndarray | None] = []
+    for entry in dataset.images:
+        k = at.get(entry.image_name)
+        if k is None or model.camera_ids[k] not in cams:
+            out.append(None)
+            continue
+        camera = cams[model.camera_ids[k]]
+        index, u, v = sight(model.rotations[k], model.centres[k], camera)
+        scale = np.array([width / camera[2], height / camera[3]])
+        out.append(np.hstack([np.c_[u, v] * scale, model.points[index] - origin]) if len(index) else None)
+    return out
+
+
+def _parse_images_tracks_text(path: Path) -> list[dict]:
+    """images.txt with each image's observations: ``tracks`` as _parse_images_bin gives them."""
+    records = _parse_images(path)
+    with path.open("r") as f:
+        lines = [ln.strip() for ln in f if ln.strip() and not ln.startswith("#")]
+    dtype = np.dtype([("xy", "<f8", 2), ("id", "<i8")])
+    for rec, points in zip(records, lines[1::2]):
+        values = points.split()
+        n = len(values) // 3
+        features = np.zeros(n, dtype)
+        if n:
+            table = np.array(values[:n * 3], dtype=np.float64).reshape(n, 3)
+            features["xy"] = table[:, :2]
+            features["id"] = table[:, 2].astype(np.int64)
+        rec["tracks"] = features[features["id"] >= 0]
+    return records
+
+
+def _parse_points3d_ids_text(path: Path) -> tuple[np.ndarray, np.ndarray]:
+    ids, pts = [], []
+    with path.open("r") as f:
+        for line in f:
+            parts = line.split()
+            if not parts or parts[0].startswith("#"):
+                continue
+            ids.append(int(parts[0]))
+            pts.append([float(parts[1]), float(parts[2]), float(parts[3])])
+    return np.array(ids, dtype=np.int64), np.array(pts, dtype=np.float64).reshape(-1, 3)
+
+
+def _parse_points3d_ids_bin(path: Path) -> tuple[np.ndarray, np.ndarray]:
+    header = struct.Struct("<Q3d3B8xQ")
+    ids, pts = [], []
+    with path.open("rb") as f:
+        num_points = struct.unpack("<Q", f.read(8))[0]
+        for _ in range(num_points):
+            point_id, x, y, z, _r, _g, _b, track_length = header.unpack(f.read(header.size))
+            f.seek(track_length * 8, 1)
+            ids.append(point_id)
+            pts.append([x, y, z])
+    return np.array(ids, dtype=np.int64), np.array(pts, dtype=np.float64).reshape(-1, 3)

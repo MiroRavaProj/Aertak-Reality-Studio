@@ -45,9 +45,9 @@ class _Pipeline:
         self.runtime = SimpleNamespace(wait_for_idle=lambda: None)
         self.max_splats, self.max_sort_pairs = 7, 64
         self.primitives = SimpleNamespace(count=lambda: 7)
-        self.buffers = SimpleNamespace(sort=SimpleNamespace(
-            stats=SimpleNamespace(storage=SimpleNamespace(
-                to_numpy=lambda: np.array([9, 0], dtype=np.uint32)))))
+        stats = SimpleNamespace(storage=SimpleNamespace(to_numpy=lambda: np.array([9, 0], dtype=np.uint32)))
+        self.buffers = SimpleNamespace(sort=SimpleNamespace(stats=stats),
+                                       raster=SimpleNamespace(visible_stats=stats))
 
     def render(self, camera) -> None:
         self.rendered.append(camera)

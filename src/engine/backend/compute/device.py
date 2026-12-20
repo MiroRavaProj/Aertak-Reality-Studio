@@ -142,6 +142,35 @@ def create_device(
     return device
 
 
+# (id of the base session, defines) -> (base session, derived session): the base is held so its id stays its own.
+_DERIVED: dict[tuple[int, tuple[tuple[str, str], ...]], tuple[spy.SlangSession, spy.SlangSession]] = {}
+
+
+def derived_session(device: spy.Device, session: spy.SlangSession, defines: dict[str, str]) -> spy.SlangSession:
+    """A session compiling like ``session``, with ``defines`` added to its own; made once per session,
+    so its kernels compile once for every pipeline that shares the base session."""
+    key = (id(session), tuple(sorted(defines.items())))
+    if key in _DERIVED:
+        return _DERIVED[key][1]
+    own = session.desc.compiler_options
+    options = {
+        "include_paths": own.include_paths,
+        "defines": {**dict(own.defines), **defines},
+        "shader_model": own.shader_model,
+        "matrix_layout": own.matrix_layout,
+        "enable_warnings": own.enable_warnings,
+        "disable_warnings": own.disable_warnings,
+        "warnings_as_errors": own.warnings_as_errors,
+        "floating_point_mode": own.floating_point_mode,
+        "debug_info": own.debug_info,
+        "optimization": own.optimization,
+        "downstream_args": own.downstream_args,
+    }
+    derived = device.create_slang_session(compiler_options=spy.SlangCompilerOptions(options))
+    _DERIVED[key] = (session, derived)
+    return derived
+
+
 def create_slang_session(device: spy.Device, defines: dict[str, str] | None,
                          floating_point_mode: spy.SlangFloatingPointMode | None = None) -> spy.SlangSession:
     """A session compiling like the device's own, preserving the device's own defines.

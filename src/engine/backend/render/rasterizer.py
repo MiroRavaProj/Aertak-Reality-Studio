@@ -19,9 +19,8 @@ from engine.backend.memory.buffers import (
 )
 from engine.common.lens import COS4_SRGB_EXPONENT
 from engine.config.config import IterationContextualVariables, RasterConfig
+from engine.backend.render.camera_data import CAMERA_BYTES, lens_kind, pack_camera
 from engine.data.dataset import Camera
-
-_CAMERA_BYTES = 144   # CameraData: two 4x4 matrices + image size, padded to 16 bytes
 
 
 class Rasterizer(ComputePass):
@@ -45,6 +44,8 @@ class Rasterizer(ComputePass):
     }
     SH_KERNELS = {"sh_forward": ("rasterize/tile_binned/sh_forward.slang", "shForward")}
     SIZE_KERNELS = {"sample_splat_sizes": ("rasterize/splat_sizes.slang", "sampleSplatSizes")}
+    DEPTH_KERNELS = {"forward_depth": ("rasterize/tile_binned/forward_depth.slang", "forwardRasterizeDepth")}
+    LENS_KERNELS = frozenset({"bin_count", "cull_clusters_frustum"})
     CULL_KERNELS = {
         "build_cluster_aabb": ("rasterize/cluster_cull.slang", "buildClusterAABB"),
         "cull_clusters_frustum": ("rasterize/cluster_cull.slang", "cullClustersFrustum"),
@@ -62,6 +63,16 @@ class Rasterizer(ComputePass):
         if config.cluster_cull:
             extra.append(self.CULL_KERNELS)
         super().__init__(commands, kernels, extra_kernels=extra)
+        # #50: with depth set, the next frames also render depth (forward_depth.slang) into depth_image:
+        # (sum of w_i (d_i - depth_origin), median depth - depth_origin or NO_SURFACE). Off, the colour-only
+        # kernel runs as before and nothing is allocated.
+        self.depth = False
+        self.depth_origin = 0.0
+        self.depth_level = 0.5   # the transmittance at which the "median" depth is taken
+        self.depth_image: spy.Texture | None = None
+        # The median's splat per pixel (its place in the tile's list + 1), for the depth losses' backward.
+        self.median_slot: spy.Texture | None = None
+        self._depth_kernels = None
         self._primitive = primitive
         self.raster = raster
         self._sh = sh
@@ -69,6 +80,7 @@ class Rasterizer(ComputePass):
         self._sort = sort
         self._depth_sort = RadixSort(commands, kernels, raster.depth_sort)
         self.config = config
+        self.lens = 0   # the uploaded camera's lens kind (camera_data.lens_kind; 0 the pinhole)
         self.natural_vignetting: float = 0.0  # Existing False/True map to flat/full strength.
         self.clip_box: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None
         self.max_log_scale: float | None = None  # The viewer hides splats larger than this.
@@ -80,7 +92,7 @@ class Rasterizer(ComputePass):
         self.alloc_height = height
         self._capacity = capacity
         self.camera_buffer = device.create_buffer(
-            size=_CAMERA_BYTES,
+            size=CAMERA_BYTES,
             usage=spy.BufferUsage.shader_resource | spy.BufferUsage.unordered_access,
             label="camera_data",
         )
@@ -148,16 +160,14 @@ class Rasterizer(ComputePass):
             raise ValueError(
                 f"camera resolution {camera.image_size} does not match pipeline "
                 f"resolution {(self.width, self.height)}")
-        data = np.empty(36, dtype=np.float32)
-        data[0:16] = camera.view_matrix.flatten()
-        data[16:32] = camera.proj_matrix.flatten()
-        data[32:34] = np.array([self.width, self.height], dtype=np.float32)
-        data[34:36] = COS4_SRGB_EXPONENT * self.natural_vignetting, 0.0
+        data = pack_camera(camera, COS4_SRGB_EXPONENT * self.natural_vignetting)
         self.camera_buffer.copy_from_numpy(np.ascontiguousarray(data.view(np.uint8)))
+        # A camera that keeps its lens runs the lens kernels (#54).
+        self.lens = lens_kind(camera)
 
     def record(self, camera: Camera, contextual: IterationContextualVariables) -> None:
         self.upload_camera(camera)
-        k, r = self._k, self.raster
+        k, r = self._kernels(self.lens), self.raster
         primitive, config = self._primitive, self.config
         num_tiles, capacity = self.num_tiles, self._capacity
 
@@ -204,6 +214,7 @@ class Rasterizer(ComputePass):
                 depth_keys=r.depth_sort.keys_lo.storage,
                 depth_ids=r.depth_sort.values.storage,
                 depth_count=r.depth_count.storage,
+                visible_stats=r.visible_stats.storage,
                 cluster_visible=r.cluster_visible.storage,
                 filter_3D=primitive.filter_3d.storage,
                 mip_enabled=1 if config.mip_enabled else 0,
@@ -235,6 +246,7 @@ class Rasterizer(ComputePass):
                 depth_count=r.depth_count.storage,
                 tile_count_per_gaussian=r.tile_count_per_gaussian.storage,
                 tile_count_by_depth=r.tile_count_by_depth.storage,
+                visible_stats=r.visible_stats.storage,
                 max_splats=capacity)
 
         with self._marker_group("scan_tile_offsets"):
@@ -283,6 +295,9 @@ class Rasterizer(ComputePass):
             self._scan.scan(n=num_tiles, in_buf=r.bucket_count,
                             out_buf=r.bucket_offsets, total_buf=r.bucket_offset_total)
 
+        if self.depth:
+            self._record_depth(contextual)
+            return
         with self._marker_group("rasterize"):
             # One warp per tile, two pixels per lane, two vertically adjacent tiles per workgroup.
             self._dispatch(k.forward, "forward",
@@ -298,3 +313,52 @@ class Rasterizer(ComputePass):
                 output_image=r.output_image,
                 gaussian_count_per_pixel=r.gaussian_count_per_pixel,
                 extinction_hardness=contextual.hardness_value)
+
+    def _record_depth(self, contextual: IterationContextualVariables) -> None:
+        """The forward with depth: forward_depth.slang in place of forward.slang (#50)."""
+        if self._depth_kernels is None:
+            self._depth_kernels = self._library.load(self.DEPTH_KERNELS)
+        if self.depth_image is None:
+            self.depth_image = self.camera_buffer.device.create_texture(
+                format=spy.Format.rg32_float, width=self.alloc_width, height=self.alloc_height,
+                usage=spy.TextureUsage.shader_resource | spy.TextureUsage.unordered_access,
+                label="depth_image")
+        if self.median_slot is None:
+            self.median_slot = self.camera_buffer.device.create_texture(
+                format=spy.Format.r32_uint, width=self.alloc_width, height=self.alloc_height,
+                usage=spy.TextureUsage.shader_resource | spy.TextureUsage.unordered_access,
+                label="median_slot")
+        r = self.raster
+        with self._marker_group("rasterize_depth"):
+            self._dispatch(self._depth_kernels.forward_depth, "forward_depth",
+                thread_count=[self.num_tiles_x * TILE_WIDTH,
+                              (self.num_tiles_y + 1) // 2 * TILE_HEIGHT, 1],
+                blend_data=r.blend_data.storage,
+                projected_2d=r.projected_2d.storage,
+                tile_start=r.tile_start.storage,
+                tile_end=r.tile_end.storage,
+                sorted_gaussian_ids=self.sorted_values.storage,
+                camera=self.camera_buffer,
+                bucket_offsets=r.bucket_offsets.storage,
+                raster_checkpoints=r.raster_checkpoints.storage,
+                output_image=r.output_image,
+                gaussian_count_per_pixel=r.gaussian_count_per_pixel,
+                depth_image=self.depth_image,
+                median_slot=self.median_slot,
+                extinction_hardness=contextual.hardness_value,
+                depth_origin=float(self.depth_origin), depth_level=float(self.depth_level))
+
+    def read_depth(self, alpha: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """(expected, median) view depth of the last depth frame, float64, NaN where nothing was drawn
+        (expected: alpha under 1e-6) or nothing hid half the light (median). ``alpha`` is the frame's
+        coverage (the output image's .a)."""
+        if self.depth_image is None:
+            raise RuntimeError("no depth frame was rendered")
+        raw = self.depth_image.to_numpy().reshape(self.alloc_height, self.alloc_width, 2)
+        raw = raw[:self.height, :self.width].astype(np.float64)
+        alpha = np.asarray(alpha, np.float64)[:self.height, :self.width]
+        drawn = alpha > 1e-6
+        expected = np.full(alpha.shape, np.nan)
+        expected[drawn] = raw[..., 0][drawn] / alpha[drawn] + self.depth_origin
+        median = np.where(raw[..., 1] > -1.0e38, raw[..., 1] + self.depth_origin, np.nan)
+        return expected, median
