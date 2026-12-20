@@ -98,6 +98,8 @@ EXPECTED_DEFAULTS = {
     "profile_every": 0,
     "morton_every": 0,
     "cluster_cull": True,
+    # Fisheyes wider than this draw ray-evaluated splats (#55); 360 keeps every one projected.
+    "ray_lens_fov": 360.0,
     "densify_mode": "structure_aware",
     "sad_tau_split": 0.64,
     "sad_tau_prune": 0.8,
