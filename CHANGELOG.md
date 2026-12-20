@@ -2,6 +2,22 @@
 
 Each release's section here is the top of its release page on GitHub.
 
+## 0.5.19
+
+This version is for Windows. The Mac app stays at 0.5.2 for now.
+
+**Changed**
+- Training is faster and needs less graphics memory: each splat's backward pass, its regularizers and its optimizer step now run as one step, without the intermediate gradient buffers. That is 80 bytes per splat less (#94). Against 0.5.17, with the same quality and the same number of splats:
+
+  | Dataset | PSNR | Training time | Peak VRAM |
+  |---|---|---|---|
+  | Charlie | +0.019 dB | −6.1% | −199 MB |
+  | Papi | +0.033 dB | −5.4% | −198 MB |
+  | Paestum | +0.012 dB | −8.4% | −205 MB |
+  | Frana | +0.013 dB | −7.6% | −200 MB |
+
+- `--fused-step off` keeps the separate steps of before.
+
 ## 0.5.18
 
 This version is for Windows. The Mac app stays at 0.5.2 for now.
