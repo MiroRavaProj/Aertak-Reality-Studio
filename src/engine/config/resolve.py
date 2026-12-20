@@ -24,6 +24,7 @@ from engine.config.config import (
     StbnConfig,
     StructureConfig,
     ViewSizeConfig,
+    WarpConfig,
 )
 from engine.config.config_types import DensificationMode, LearningRateRecipe, SplatKernel
 
@@ -44,6 +45,7 @@ def shader_specialization(args: argparse.Namespace) -> ShaderSpecialization:
     return ShaderSpecialization(
         backward_pixel_stride=args.backward_pixel_stride,
         hardness_is_one=float(args.extinction_hardness) <= 1.0,
+        raster_depth=float(args.depth_points) > 0.0,
         stbn_enabled=enabled,
         stbn_staged_fraction=(max(staged, fraction) if enabled and staged else 0.0),
         adam_bf16=args.adam_moments in ("bf16", "sh8"),
@@ -73,11 +75,12 @@ class RunConfig:
     scale_rotation_lr_decay: tuple[float, float]
     ppisp: bool = False
     isp: IspConfig = IspConfig()
+    warp: WarpConfig = WarpConfig()
     view_size: ViewSizeConfig = ViewSizeConfig()
     dead_splats: DeadSplatConfig = DeadSplatConfig()
     recycle: RecycleConfig = RecycleConfig()
     mean_noise: MeanNoiseConfig = MeanNoiseConfig()
-    # The fused per-splat step (#94); arguments without it read as off.
+    # The fused per-splat step (#94), on by default on the command line; arguments without it read as off.
     fused_step: bool = False
 
     @classmethod
@@ -137,6 +140,7 @@ class RunConfig:
             scale_rotation_lr_decay=scale_rotation_lr_decay,
             ppisp=args.ppisp,
             isp=_isp(args),
+            warp=_warp(args),
             view_size=_view_size(args),
             dead_splats=_dead_splats(args),
             recycle=_recycle(args),
@@ -152,7 +156,21 @@ def _isp(args: argparse.Namespace) -> IspConfig:
                      colour=str(getattr(args, "ppisp_colour", d.colour)),
                      response=bool(getattr(args, "ppisp_response", d.response)),
                      chroma_lr=float(getattr(args, "ppisp_chroma_lr", d.chroma_lr)),
-                     optimizer=str(getattr(args, "ppisp_optimizer", d.optimizer)))
+                     optimizer=str(getattr(args, "ppisp_optimizer", d.optimizer)),
+                     grid=bool(getattr(args, "ppisp_grid", d.grid)),
+                     grid_tv=float(getattr(args, "ppisp_grid_tv", d.grid_tv)),
+                     grid_lr=float(getattr(args, "ppisp_grid_lr", d.grid_lr)),
+                     grid_start=int(getattr(args, "ppisp_grid_start", d.grid_start)))
+
+
+def _warp(args: argparse.Namespace) -> WarpConfig:
+    """The calibration warp (#77); arguments a caller does not have read as the defaults (off)."""
+    d = WarpConfig()
+    return WarpConfig(enabled=bool(getattr(args, "calibration_warp", d.enabled)),
+                      grid=int(getattr(args, "calibration_warp_grid", d.grid)),
+                      start=int(getattr(args, "calibration_warp_start", d.start)),
+                      step=float(getattr(args, "calibration_warp_step", d.step)),
+                      smooth=float(getattr(args, "calibration_warp_smooth", d.smooth)))
 
 
 def _view_size(args: argparse.Namespace) -> ViewSizeConfig:
@@ -209,10 +227,12 @@ def _loss_and_lrs(args: argparse.Namespace,
               f"lambda_ssim={args.lambda_ssim}, scale_lr=0.01, rot_lr=0.002, "
               f"opacity_lr=0.05, sh0_lr=0.0025")
         return (LossConfig(alpha_weight=args.w_alpha, ssim_weight=args.lambda_ssim,
-                           l2_weight=args.sad_lambda_l2, solid_weight=args.w_solid),
+                           l2_weight=args.sad_lambda_l2, solid_weight=args.w_solid,
+                           depth_points_weight=float(args.depth_points)),
                 AdamLRs(scale=0.01, rot=0.002, opacity=0.05, color=0.0025))
     return (LossConfig(alpha_weight=args.w_alpha, ssim_weight=args.lambda_ssim,
-                       l2_weight=args.lambda_l2, solid_weight=args.w_solid),
+                       l2_weight=args.lambda_l2, solid_weight=args.w_solid,
+                       depth_points_weight=float(args.depth_points)),
             AdamLRs())
 
 

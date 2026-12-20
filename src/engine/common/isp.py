@@ -76,15 +76,43 @@ def apply_chroma(linear: np.ndarray, h: np.ndarray) -> np.ndarray:
     return q[..., (0, 1, 3)] * scale[..., None] + (linear - light)
 
 
-def apply_isp(rgb: np.ndarray, params: np.ndarray, model: str = CHROMA_MODEL) -> np.ndarray:
-    """A render in display sRGB (..., 3) as the photo with these parameters would show it."""
+def apply_isp(rgb: np.ndarray, params: np.ndarray, model: str = CHROMA_MODEL,
+              grid: np.ndarray | None = None) -> np.ndarray:
+    """A render in display sRGB (..., 3) as the photo with these parameters would show it; with a bilateral
+    ``grid`` (#76) the render is an image (H, W, 3) and each pixel takes its local exposure and chroma too."""
     p = np.asarray(params, np.float64)
     linear = decode_srgb(np.asarray(rgb, np.float64)) * np.exp2(p[EXPOSURE])
     if model == CHROMA_MODEL:
         linear = apply_chroma(linear, chroma_homography(p[CHROMA]))
     else:
         linear = linear * np.exp2(np.array([p[1], -p[1] - p[2], p[2]]))
+    if grid is not None:
+        local = slice_grid(grid, rgb)
+        linear = linear * np.exp2(local[..., 0:1])
+        flat, cells = linear.reshape(-1, 3), local.reshape(-1, local.shape[-1])
+        linear = np.stack([apply_chroma(flat[i], chroma_homography(cells[i, 1:]))
+                           for i in range(len(flat))]).reshape(linear.shape)
     return encode_srgb(camera_response(linear, p[RESPONSE]))
+
+
+def slice_grid(grid: np.ndarray, rgb: np.ndarray) -> np.ndarray:
+    """Each pixel's trilinear blend of a bilateral grid (L, H, W, C) over its position, corner to corner, and
+    the luma of the render ``rgb`` (H, W, 3) itself: (H, W, C)."""
+    g = np.asarray(grid, np.float64)
+    levels, rows, cols = g.shape[:3]
+    height, width = rgb.shape[:2]
+    luma = np.clip(np.asarray(rgb, np.float64) @ np.array([0.299, 0.587, 0.114]), 0.0, 1.0)
+    y, x = np.meshgrid(np.arange(height) / max(height - 1, 1), np.arange(width) / max(width - 1, 1),
+                       indexing="ij")
+    out = np.zeros((height, width, g.shape[3]))
+    coords = [luma * (levels - 1), y * (rows - 1), x * (cols - 1)]
+    base = [np.minimum(np.floor(c).astype(int), n - 2) for c, n in zip(coords, (levels, rows, cols))]
+    frac = [c - b for c, b in zip(coords, base)]
+    for corner in range(8):
+        o = ((corner >> 2) & 1, (corner >> 1) & 1, corner & 1)
+        w = np.prod([f if k else 1.0 - f for f, k in zip(frac, o)], axis=0)
+        out += w[..., None] * g[base[0] + o[0], base[1] + o[1], base[2] + o[2]]
+    return out
 
 
 def latents_for_gains(stops: np.ndarray) -> np.ndarray:

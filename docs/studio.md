@@ -76,7 +76,10 @@ stretches, and the sharpest frame of each becomes a photo.
   along a plain wall still gives its photos. It is off because on a slow walk round a building the steady stretches
   it left out cost the model a seventh of its photos and a decibel of quality; tick it for a video that stands still
   for long.
-- Only the photos kept are written. A video larger than 1080p is decoded by the graphics card where it can.
+- Only the photos kept are written. The processor decodes the video. **Video on the graphics card** (Settings) decodes
+  a video larger than 1080p with the graphics card's decoder instead, which leaves the processor free; with a 16-core
+  processor it is no faster. Its pictures are exact only while nothing else uses the graphics card, so leave it off
+  while a model trains.
 - If parts of a walk are left out of the alignment, film it again more slowly, or take more photos.
 - The photos are saved in the project, also with **Leave the photos where they are**. The video is only read.
 - A folder of videos adds them all, each with a lens of its own. In a folder that also holds photos the videos are
@@ -199,8 +202,8 @@ as usual, but **not georeferenced**:
 
 ## Reconstruction region
 
-Each alignment has a region: a turned box that training, refining, the orthophoto and the surface model
-keep to, so that no time goes on what lies outside, and that the views show. At first it is the smallest
+Each alignment has a region: a turned box that the finished model, the orthophoto, the surface model and the
+views are cut to. At first it is the smallest
 box around all the cameras, with its four sides moved out until it holds 90 % of the aligned points (**File > Preferences** in Studio,
 **Preferences** in the browser, or the API sets
 how many, for new alignments: the regions there are already stay as they are). It has
@@ -213,8 +216,10 @@ starts. **Automatic** makes it anew, with the percentage set now. **Hide everyth
 A smaller region needs no training: make the orthophoto and the surface model again. A larger one needs a
 new model, as nothing was trained out there.
 
-Photos also show what is behind the region. Training and refining model that roughly too, and leave it out of the
-result: without it, splats in the region would imitate the walls behind a person, for example.
+Training does not keep to the region: every photo trains on all it shows, so that what lies around and behind
+the region is modelled too. Kept out of training, it was imitated by splats inside the region: floaters, and the
+walls behind a person painted onto the air in front of them. Only the tiles of a large survey that miss the region
+are not trained. Refining starts outside the region from the aligned points, as the model was cut to it.
 
 ## Photo colours
 
@@ -257,6 +262,8 @@ quality apart from how well it guesses that.
 .\aertak add "Golf" "E:\videos" --video-photos 400 --video-spacing view
 .\aertak run "Golf" --preset balanced --wait
 .\aertak run "Golf" --step perfgs:quality=quality --step ortho --step dsm
+.\aertak run "Golf" --step mesh                       # 2.5D, textured by the orthophoto
+.\aertak run "Golf" --step mesh:method=volume         # 3D, see docs/meshes.md
 .\aertak queue | list | show "Golf" | logs "Golf" -f | stop "Golf" | resume "Golf"
 .\aertak export "Golf" D:\out
 .\aertak presets | tools

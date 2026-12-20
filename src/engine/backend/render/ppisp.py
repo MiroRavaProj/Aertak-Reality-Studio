@@ -13,7 +13,13 @@ from engine.backend.compute.fixed_point import fixed_point_format
 from engine.backend.compute.gpu import CommandRecorder
 from engine.backend.compute.kernels import KernelLibrary
 from engine.backend.compute.passes import ComputePass
-from engine.backend.memory.buffers import PPISP_PARAMS, PpispResources
+from engine.backend.memory.buffers import (
+    PPISP_GRID_CELLS,
+    PPISP_GRID_CHANNELS,
+    PPISP_GRID_SUMS,
+    PPISP_PARAMS,
+    PpispResources,
+)
 from engine.config.config import IspConfig
 
 _START_STEP = 100
@@ -22,6 +28,8 @@ _WARMUP_STEPS = 100
 _RECENTRE_EVERY = 256
 _WHITE_BALANCE_LR = 0.02
 _RESPONSE_LR = 0.002
+# The bilateral grid's rate ramps up over this many steps from its start (#76).
+_GRID_RAMP_STEPS = 500
 
 
 def gauge_code(config: IspConfig) -> int:
@@ -50,6 +58,9 @@ class Ppisp(ComputePass):
         "backward": ("losses/ppisp.slang", "ppispBackward"),
         "adam": ("losses/ppisp.slang", "ppispAdamStep"),
         "recentre": ("losses/ppisp.slang", "ppispRecentre"),
+        "grid_gradient": ("losses/ppisp.slang", "gridGradient"),
+        "grid_adagrad": ("losses/ppisp.slang", "gridAdagradStep"),
+        "grid_gauge": ("losses/ppisp.slang", "gridGauge"),
     }
 
     def __init__(self, commands: CommandRecorder, kernels: KernelLibrary, *,
@@ -66,6 +77,7 @@ class Ppisp(ComputePass):
         self.set_frame(width, height)
         self._start = np.zeros((len(views), PPISP_PARAMS), np.float32)
         self._anchor = np.zeros(PPISP_PARAMS, np.float32)
+        self._grid = self.config.grid
 
     def set_frame(self, width: int, height: int) -> None:
         """Fit frames of this size from now on (at most the allocated one)."""
@@ -99,7 +111,9 @@ class Ppisp(ComputePass):
     def reset(self) -> None:
         r = self._r
         r.params.storage.copy_from_numpy(self.initial_params().ravel())
-        for buffer, dtype in ((r.moments, np.float32), (r.gradients, self._gradient_dtype)):
+        for buffer, dtype in ((r.moments, np.float32), (r.gradients, self._gradient_dtype),
+                              (r.grid_cells, np.float32), (r.grid_accumulator, np.float32),
+                              (r.grid_gradients, self._gradient_dtype)):
             buffer.storage.copy_from_numpy(np.zeros(tuple(buffer.shape), dtype=dtype))
         self._visits = [0] * len(self._slots)
 
@@ -109,22 +123,31 @@ class Ppisp(ComputePass):
             raise ValueError(f"PPISP requires a training view index, got {view_index}")
         return slot if step >= _START_STEP else None
 
-    def record_forward(self, output: spy.Texture, slot: int) -> spy.Texture:
+    def grid_active(self, step: int) -> bool:
+        """Whether the bilateral grid takes part in this step (#76): from its start, once the global ISP has
+        settled and the splats have a first geometry. Before it the grid is zero, the identity."""
+        return self._grid and step >= self.config.grid_start
+
+    def record_forward(self, output: spy.Texture, slot: int, step: int | None = None) -> spy.Texture:
         r = self._r
         self._dispatch(self._k.forward, "ppisp_forward",
             thread_count=self._threads,
             output_image=output, ppisp_image=r.image, params=r.params.storage,
             frame_dim=self._frame_dim, view_slot=slot, num_views=len(self._slots),
-            gauge=self._gauge, colour_model=self._colour)
+            gauge=self._gauge, colour_model=self._colour,
+            grid_cells=r.grid_cells.storage, use_grid=int(step is not None and self.grid_active(step)))
         return r.image
 
-    def record_backward(self, output: spy.Texture, gradient: spy.Texture, slot: int) -> None:
+    def record_backward(self, output: spy.Texture, gradient: spy.Texture, slot: int,
+                        step: int | None = None) -> None:
         r = self._r
         self._dispatch(self._k.backward, "ppisp_backward",
             thread_count=self._threads,
             output_image=output, image_gradient=gradient, params=r.params.storage,
             gradients=r.gradients.storage, frame_dim=self._frame_dim,
-            view_slot=slot, num_views=len(self._slots), gauge=self._gauge, colour_model=self._colour)
+            view_slot=slot, num_views=len(self._slots), gauge=self._gauge, colour_model=self._colour,
+            grid_cells=r.grid_cells.storage, grid_gradients=r.grid_gradients.storage,
+            use_grid=int(step is not None and self.grid_active(step)))
 
     def record_step(self, slot: int, step: int, *, update: bool) -> None:
         r, c = self._r, self.config
@@ -139,6 +162,8 @@ class Ppisp(ComputePass):
             lr_chroma=c.chroma_lr if c.colour == "chroma" else _WHITE_BALANCE_LR,
             lr_response=_RESPONSE_LR if c.response else 0.0,
             adagrad=int(c.optimizer == "adagrad"), colour_model=self._colour)
+        if self.grid_active(step):
+            self._record_grid_step(slot, step, update)
         if update and step % _RECENTRE_EVERY == 0:
             self._dispatch(self._k.recentre, "ppisp_recentre", thread_count=[PPISP_PARAMS, 1, 1],
                            params=r.params.storage, num_views=len(self._slots), gauge=self._gauge)
@@ -146,6 +171,30 @@ class Ppisp(ComputePass):
             def commit() -> None:
                 self._visits[slot] = visits
             self.commands.after_submit(commit)
+
+    def _record_grid_step(self, slot: int, step: int, update: bool) -> None:
+        """The active view's grid: gradient and smoothness, AdaGrad, then the gauge that moves its weighted
+        mean into the view's global ISP (after the ISP's own step, so both act on this visit)."""
+        r, c = self._r, self.config
+        ramp = min(1.0, (step - c.grid_start + 1) / _GRID_RAMP_STEPS) if update else 0.0
+        self._dispatch(self._k.grid_gradient, "ppisp_grid_gradient",
+            thread_count=[PPISP_GRID_CELLS * PPISP_GRID_SUMS, 1, 1],
+            grid_cells=r.grid_cells.storage, grid_gradients=r.grid_gradients.storage,
+            grid_step=r.grid_step.storage, view_slot=slot, inv_pixels=self._inv_pixels, tv_weight=c.grid_tv)
+        self._dispatch(self._k.grid_adagrad, "ppisp_grid_adagrad",
+            thread_count=[PPISP_GRID_CELLS * PPISP_GRID_CHANNELS, 1, 1],
+            grid_cells=r.grid_cells.storage, grid_accumulator=r.grid_accumulator.storage,
+            grid_step=r.grid_step.storage, view_slot=slot, lr=c.grid_lr * ramp)
+        self._dispatch(self._k.grid_gauge, "ppisp_grid_gauge", thread_count=[256, 1, 1],
+            grid_cells=r.grid_cells.storage, grid_step=r.grid_step.storage, params=r.params.storage,
+            view_slot=slot, num_views=len(self._slots), gauge=self._gauge, colour_model=self._colour)
+
+    def read_grid(self) -> np.ndarray:
+        """Every view's grid cells (views, 8, 16, 16, 9): luma bin, y, x, channel. Waits for the GPU."""
+        if not self._grid:
+            return np.zeros((len(self._slots), 8, 16, 16, PPISP_GRID_CHANNELS), np.float32)
+        return self._r.grid_cells.storage.to_numpy().view(np.float32).reshape(
+            len(self._slots), 8, 16, 16, PPISP_GRID_CHANNELS).copy()
 
     def read_params(self) -> np.ndarray:
         """The raw parameter rows (views + 2, 12): views, running mean, anchor. Waits for the GPU."""

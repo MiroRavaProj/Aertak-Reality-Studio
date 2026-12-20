@@ -17,6 +17,96 @@ Each release's section here is the top of its release page on GitHub.
 **Fixed**
 - A COLMAP model in binary form with OPENCV or fisheye cameras was read wrong from the first such camera on. Scenes with SIMPLE_RADIAL, RADIAL, OPENCV and FULL_OPENCV cameras now load, text or binary, and train through their lens (#54).
 
+## 0.5.24
+
+This version is for Windows. The Mac app stays at 0.5.2 for now.
+
+**New**
+- **Training can hold the surface to the alignment's points.** The trainer's `--depth-points WEIGHT` pulls the depth each photo renders toward the 3D points the alignment saw in that photo (#52). It is off by default, and with it off training is the same as in 0.5.23. The weight that does something is 1000. On Charlie it keeps the colour of the held-out photos the same (23.91 dB) and brings their rendered depth closer to the alignment's points: the median error goes from 0.38% to 0.23% of the distance. The surface model and the mesh get only slightly closer to the reference survey's points (median 0.41 m to 0.40 m), so it tightens surfaces that were already close and does not remove large errors. See [meshes](docs/meshes.md).
+- The rendered depth now has a gradient, the groundwork for more geometry losses (#50).
+
+## 0.5.23
+
+This version is for Windows. The Mac app stays at 0.5.2 for now.
+
+**Better**
+- **Training sees the whole scene.** The reconstruction region no longer limits training. Photos that missed it were dropped, the start points were cut to it, the photos were masked outside it and only splats inside it could grow. Kept out of training, the surroundings were imitated by splats inside the region, as floaters. Now every photo and every point train, and the region cuts only what comes out: the finished model, the orthophoto, the surface model and the views. Survey tiles that miss the region are still not trained, and refining a cut model starts its surroundings from the aligned points. Old projects and their regions open as before.
+
+  PSNR on the held-out photos inside the region, as Studio draws it by default and with a region half its size, against 0.5.16:
+
+  | Dataset | Default region | Half the size |
+  |---|---|---|
+  | Charlie | +0.08 dB | +2.25 dB |
+  | Paestum | +3.26 dB | +3.49 dB |
+  | Frana | +0.41 dB | +0.79 dB |
+
+  The smaller the region, the more it gains. Studio's interactive refine of a region, with its clip box, is unchanged.
+- Without a region, alignment, training and their results are unchanged from 0.5.22.
+
+## 0.5.22
+
+This version is for Windows. The Mac app stays at 0.5.2 for now.
+
+**New**, both off by default:
+- **Local photo corrections** (`--ppisp-grid`, in Settings). Each photo gets a small grid of corrections over its own area and brightness, on top of its exposure and colour: a sky exposed differently from the ground, a cloud shadow on one photo and not the next, a camera that treats shadows and highlights differently from photo to photo. The model no longer has to explain those with floaters or view-dependent colour (#76).
+- **Calibration warp** (`--calibration-warp`). Each photo may move onto the render by a small smooth warp, at most 3 pixels: rolling shutter, gimbal motion, a camera that the alignment left half a pixel off. Edges stay sharp instead of splitting the difference between photos. A larger shift is a pose error and stays visible in the run's report (#77).
+- **Held-out scores with each photo aligned** (`--eval-align`): each test photo is first warped onto its render, so a run with the calibration warp is not judged on misalignment that the training photos no longer have. On by itself when the warp trained.
+
+**When to turn them on.** On the balanced preset, 3000 steps, against both off (mean of two seeds):
+
+| Dataset | Local corrections | Calibration warp | Both |
+|---|---|---|---|
+| Charlie | −0.01 dB | +0.07 dB | +0.05 dB |
+| Papi | +0.20 dB | +0.29 dB | +0.47 dB |
+| Paestum | −0.07 dB | −0.15 dB | −0.23 dB |
+
+The warp helps where photos disagree with the calibration by a fraction of a pixel, drone flights like Charlie and Papi; with each test photo aligned it gains on all three (+0.30, +0.41, +0.16 dB). The local corrections helped on Papi only; try them where the light changes across a photo, and check the held-out scores. Neither helps everywhere yet, so both stay off.
+
+**Cost.** On an RTX 4090, Charlie trains at 4.8 ms per step; the local corrections add 25% to that, the warp 8%, and a few tens of MB of graphics memory. With both off, training and its results are the same as 0.5.21.
+
+## 0.5.21
+
+This version is for Windows. The Mac app stays at 0.5.2 for now.
+
+**New**
+- **Meshes.** A new step, **Mesh**, makes a triangle mesh of a trained model, as GLB, OBJ and PLY, placed like the orthophoto when the photos have GPS (a `.prj` beside it), in the model's own units when they have none. See [Meshes](docs/meshes.md).
+  - *Surface* (the default) is the surface model as an adaptive mesh, with the orthophoto as its texture, for surveys seen from above. No point of it is further from the heights than its tolerance, and tiles join without cracks (#59). **Heights from** takes the splat centres, as the surface model does, or the rendered model, which covers more ground with fewer holes.
+  - *Volume* fuses the model's depth from every training camera into a 3D mesh with walls and overhangs, in bricks of bounded memory that join without seams, then cleans and simplifies it: small pieces, holes, non-manifold edges and vertices, and a simplification that keeps the joins (#60, #61).
+  - On Charlie (88 photos): a surface mesh in 18 to 27 s (556,000 triangles from the splat centres, 385,000 from the rendered model), a volume mesh of 1.29 million triangles in 13 minutes on an RTX 4090. Every mesh passes its own check: no non-manifold edges, no flipped faces, no triangles of no area.
+- Alignment, training and their results are unchanged from 0.5.20.
+
+## 0.5.20
+
+This version is for Windows. The Mac app stays at 0.5.2 for now.
+
+**Changed**
+- Videos are decoded on the processor again. While other work kept the graphics card busy, a training for example, its video decoder gave frames whose lower part was wrong, and the frames after them too, which also changed which photos were kept. On an idle card it is exact.
+- The processor is as fast: two 4K drone videos took 11.0 s and 13.6 s on the processor against 11.6 s and 14.7 s on an RTX 4090, with the same photos.
+- **Video on the graphics card** in Settings still decodes videos larger than 1080p on the card, which leaves a slow processor free. Leave it off while a model trains or a game runs.
+
+## 0.5.19
+
+This version is for Windows. The Mac app stays at 0.5.2 for now.
+
+**Changed**
+- Training is faster and needs less graphics memory: each splat's backward pass, its regularizers and its optimizer step now run as one step, without the intermediate gradient buffers. That is 80 bytes per splat less (#94). Against 0.5.17, with the same quality and the same number of splats:
+
+  | Dataset | PSNR | Training time | Peak VRAM |
+  |---|---|---|---|
+  | Charlie | +0.019 dB | −6.1% | −199 MB |
+  | Papi | +0.033 dB | −5.4% | −198 MB |
+  | Paestum | +0.012 dB | −8.4% | −205 MB |
+  | Frana | +0.013 dB | −7.6% | −200 MB |
+
+- `--fused-step off` keeps the separate steps of before.
+
+## 0.5.18
+
+This version is for Windows. The Mac app stays at 0.5.2 for now.
+
+**Fixed**
+- The surface model (DSM) no longer has cells far under the ground. Floaters below the surface, or a rendered height taken far behind it, gave some cells heights hundreds of metres too low: on Charlie up to 2.7 km under the ground with *Heights from: The rendered model*, and a few hundred cells with the splat centres too. A cell whose height lies far outside the heights the alignment saw is now left empty, for both height sources, and the job's log says how many there were (#51).
+
 ## 0.5.17
 
 This version is for Windows. The Mac app stays at 0.5.2 for now.

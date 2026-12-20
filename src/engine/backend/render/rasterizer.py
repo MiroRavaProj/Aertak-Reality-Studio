@@ -70,6 +70,8 @@ class Rasterizer(ComputePass):
         self.depth_origin = 0.0
         self.depth_level = 0.5   # the transmittance at which the "median" depth is taken
         self.depth_image: spy.Texture | None = None
+        # The median's splat per pixel (its place in the tile's list + 1), for the depth losses' backward.
+        self.median_slot: spy.Texture | None = None
         self._depth_kernels = None
         self._primitive = primitive
         self.raster = raster
@@ -319,6 +321,11 @@ class Rasterizer(ComputePass):
                 format=spy.Format.rg32_float, width=self.alloc_width, height=self.alloc_height,
                 usage=spy.TextureUsage.shader_resource | spy.TextureUsage.unordered_access,
                 label="depth_image")
+        if self.median_slot is None:
+            self.median_slot = self.camera_buffer.device.create_texture(
+                format=spy.Format.r32_uint, width=self.alloc_width, height=self.alloc_height,
+                usage=spy.TextureUsage.shader_resource | spy.TextureUsage.unordered_access,
+                label="median_slot")
         r = self.raster
         with self._marker_group("rasterize_depth"):
             self._dispatch(self._depth_kernels.forward_depth, "forward_depth",
@@ -335,6 +342,7 @@ class Rasterizer(ComputePass):
                 output_image=r.output_image,
                 gaussian_count_per_pixel=r.gaussian_count_per_pixel,
                 depth_image=self.depth_image,
+                median_slot=self.median_slot,
                 extinction_hardness=contextual.hardness_value,
                 depth_origin=float(self.depth_origin), depth_level=float(self.depth_level))
 

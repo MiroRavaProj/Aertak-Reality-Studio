@@ -12,6 +12,7 @@
 #include "../../core/compositor.slang"
 #include "../../common/stbn.slang"
 #include "checkpoint.slang"
+#include "median_depth_grad.slang"
 
 #include "common/execution.slang"
 
@@ -81,6 +82,7 @@ void backwardRasterizePerBucket(
     uniform uint render_step,
     uniform uint track_screen_grad,
     uniform uint pixel_phase,
+    MEDIAN_DEPTH_PARAMS   // the depth losses' (median_depth_grad.slang)
 #if STBN_ENABLED
     StructuredBuffer<uint> stbn_table,
     uniform uint2 stbn_dims,
@@ -161,6 +163,7 @@ void backwardRasterizePerBucket(
     float  acc_absy = 0.0;
     float  acc_weight = 0.0;
     float  acc_peak = 0.0;     // largest alpha * T: a max, never scaled by stride or coverage
+    float  acc_depth = 0.0;   // RASTER_DEPTH: dL/d(view depth)
 
     [loop]
     for (uint first = 0u; first < max_slots; first += SCAN_PIXELS)
@@ -249,6 +252,9 @@ void backwardRasterizePerBucket(
             acc_color += dLdC4[j].rgb * alpha_T;
             acc_weight += alpha_T;
             acc_peak = max(acc_peak, alpha_T);
+#if RASTER_DEPTH
+            acc_depth += medianDepthGrad(median_slot, dL_dM_texture, pixel[j], local_splat);
+#endif
 
             var dp_prim = diffPair(prim);
             bwd_diff(primitiveCoverage<GaussianPrimitive>)(
@@ -292,6 +298,10 @@ void backwardRasterizePerBucket(
     InterlockedAdd(grad_conic_b[g_idx], toFixed(acc_conic.y));
     InterlockedAdd(grad_conic_c[g_idx], toFixed(acc_conic.z));
     InterlockedAdd(grad_amplitude[g_idx], toFixed(acc_amplitude * s));
+#if RASTER_DEPTH
+    if (acc_depth != 0.0)
+        InterlockedAdd(grad_depth[g_idx], toFixed(acc_depth * s));
+#endif
 #if SPLAT_KERNEL == 3
     InterlockedAdd(grad_opacity[g_idx], toFixed(acc_opacity * s));
 #endif
