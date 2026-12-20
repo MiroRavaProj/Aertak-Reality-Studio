@@ -408,9 +408,9 @@ void ppispBackward(
 }
 
 // The grid's sums of one group of 8 x 8 pixels (#76). Each pixel puts its 10 values and its place in
-// group-shared memory; then each thread sums one (value, cell column and row) pair over the 64 pixels into the
-// 8 brightness levels, in pixel order (the same result every run), and adds each sum once. A cell is wider
-// than 8 pixels from frames of 121 pixels on, so a group touches at most 3 x 3 columns and rows: 90 pairs.
+// group-shared memory; then each thread sums one (value, brightness level) pair over the 64 pixels, in pixel
+// order (the same result every run), and adds each cell's sum once. A cell is wider than 8 pixels from frames
+// of 121 pixels on, so a group touches at most 3 x 3 cell columns and rows.
 static const uint GRID_GROUP = 64u;
 groupshared float grid_shared_values[GRID_SUMS][GRID_GROUP + 1u];   // + 1: the 10 rows fall in different banks
 groupshared float4 grid_shared_place[GRID_GROUP];                     // fx, fy, fz, then dx, dy, z packed
@@ -492,37 +492,48 @@ void ppispBackwardGrid(
         z_low = min(z_low, z);
         z_high = max(z_high, z + 1u);
     }
+    // Each thread owns one (value, level) pair and sums the pixels on that level into the cell columns and rows
+    // the group touches, 2 x 2 at a time: one block for most groups, more where it spans a cell's edge.
     uint2 positions = span + 2u;
-    uint pairs = z_low <= z_high ? GRID_SUMS * positions.x * positions.y : 0u;
-    for (uint q = index; q < pairs; q += GRID_GROUP)
+    for (uint q = index; q < GRID_SUMS * GRID_LEVELS; q += GRID_GROUP)
     {
-        uint c = q % GRID_SUMS, at = q / GRID_SUMS;
-        uint2 position = uint2(at % positions.x, at / positions.x);
-        float level[GRID_LEVELS];
-        [unroll]
-        for (uint l = 0u; l < GRID_LEVELS; ++l)
-            level[l] = 0.0;
-        for (uint j = 0u; j < GRID_GROUP; ++j)
-        {
-            float4 place = grid_shared_place[j];
-            uint packed = asuint(place.w);
-            uint2 pd = uint2(packed & 15u, (packed >> 4u) & 15u);
-            uint z = packed >> 8u;
-            float wx = pd.x == position.x ? 1.0 - place.x : (pd.x + 1u == position.x ? place.x : 0.0);
-            float wy = pd.y == position.y ? 1.0 - place.y : (pd.y + 1u == position.y ? place.y : 0.0);
-            float value = wx * wy * grid_shared_values[c][j];
-            [unroll]
-            for (uint l = 0u; l < GRID_LEVELS; ++l)
-                if (l >= z_low && l <= z_high)                     // the same for the whole group
-                    level[l] += l == z ? value * (1.0 - place.z) : (l == z + 1u ? value * place.z : 0.0);
-        }
-        uint2 cell_xy = first.xy + position;
-        if (any(cell_xy >= GRID.xy)) continue;
-        [unroll]
-        for (uint l = 0u; l < GRID_LEVELS; ++l)
-            if (level[l] != 0.0)
-                accumulateGradient(grid_gradients, shard_base + ((l * GRID.y + cell_xy.y) * GRID.x + cell_xy.x) * GRID_SUMS + c,
-                                   level[l]);
+        uint c = q % GRID_SUMS, l = q / GRID_SUMS;
+        if (l < z_low || l > z_high) continue;
+        for (uint block_y = 0u; block_y < positions.y; block_y += 2u)
+            for (uint block_x = 0u; block_x < positions.x; block_x += 2u)
+            {
+                float sums[4];
+                [unroll]
+                for (uint i = 0u; i < 4u; ++i)
+                    sums[i] = 0.0;
+                for (uint j = 0u; j < GRID_GROUP; ++j)
+                {
+                    float4 place = grid_shared_place[j];
+                    uint packed = asuint(place.w);
+                    uint z = packed >> 8u;
+                    float wz = l == z ? 1.0 - place.z : (l == z + 1u ? place.z : 0.0);
+                    if (wz == 0.0) continue;
+                    float value = wz * grid_shared_values[c][j];
+                    int2 d = int2(packed & 15u, (packed >> 4u) & 15u) - int2(block_x, block_y);
+                    [unroll]
+                    for (int y = 0; y < 2; ++y)
+                    {
+                        float wy = d.y == y ? 1.0 - place.y : (d.y + 1 == y ? place.y : 0.0);
+                        [unroll]
+                        for (int x = 0; x < 2; ++x)
+                            sums[y * 2 + x] += value * wy * (d.x == x ? 1.0 - place.x : (d.x + 1 == x ? place.x : 0.0));
+                    }
+                }
+                [unroll]
+                for (uint i = 0u; i < 4u; ++i)
+                {
+                    uint2 cell_xy = first.xy + uint2(block_x + i % 2u, block_y + i / 2u);
+                    if (sums[i] != 0.0 && all(cell_xy < GRID.xy))
+                        accumulateGradient(grid_gradients,
+                                           shard_base + ((l * GRID.y + cell_xy.y) * GRID.x + cell_xy.x) * GRID_SUMS + c,
+                                           sums[i]);
+                }
+            }
     }
 }
 

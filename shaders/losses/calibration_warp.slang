@@ -13,6 +13,9 @@
 static const uint WARP_MAX_POINTS = 256;    // n up to 16
 // Per control point: the gradient (2), then the lumped Hessian's 2 x 2 block (3).
 static const uint WARP_SUMS = 5;
+// Copies of the sums, one per group in turn: every group of the frame adds to the same 81 points, and atomics
+// on so few addresses would queue behind each other. Python: engine/backend/memory/buffers.py.
+static const uint WARP_SHARDS = 32;
 // Robust (Charbonnier) scale of a residual in sRGB.
 static const float WARP_ROBUST_EPS = 0.03;
 // The solve is invariant to a common scale of the sums; this keeps small sums above the fixed-point step.
@@ -156,6 +159,7 @@ void accumulateWarpSum(RWStructuredBuffer<fixed_t> sums, uint index, float value
 [numthreads(8, 8, 1)]
 void warpAccumulate(
     uint3 dtid: SV_DispatchThreadID,
+    uint3 gid: SV_GroupID,
     Texture2D<float4> warped,
     Texture2D<float4> rendered,
     Texture2D<float4> image_gradient,
@@ -195,6 +199,7 @@ void warpAccumulate(
     // The lanes of a wave that share a cell sum first: a cell is over 100 pixels wide, so a wave adds once or
     // twice per control point, not once per pixel.
     uint key = cell.base.y * n + cell.base.x;
+    uint shard = (gid.x + gid.y * ((frame_dim.x + 7u) / 8u)) % WARP_SHARDS;
     float4 w = warpWeights(cell);
     bool pending = true;
     while (pending)
@@ -210,7 +215,7 @@ void warpAccumulate(
                 {
                     float sum = WaveActiveSum(w[k] * values[q] * WARP_SUM_SCALE);
                     if (WaveIsFirstLane())
-                        accumulateWarpSum(sums, point * WARP_SUMS + q, sum);
+                        accumulateWarpSum(sums, (shard * n * n + point) * WARP_SUMS + q, sum);
                 }
             }
             pending = false;
@@ -218,13 +223,21 @@ void warpAccumulate(
     }
 }
 
-float readWarpSum(RWStructuredBuffer<fixed_t> sums, uint index)
+// One sum over the shards, which it clears for the next visit.
+float readWarpSum(RWStructuredBuffer<fixed_t> sums, uint points, uint index)
 {
+    float total = 0.0;
+    for (uint shard = 0u; shard < WARP_SHARDS; ++shard)
+    {
+        uint at = shard * points * WARP_SUMS + index;
 #ifdef FIXED_POINT_INT32
-    return asfloat(sums[index]);
+        total += asfloat(sums[at]);
 #else
-    return fromFixed(sums[index]);
+        total += fromFixed(sums[at]);
 #endif
+        sums[at] = fixed_t(0);
+    }
+    return total;
 }
 
 groupshared float warp_trace[WARP_MAX_POINTS];
@@ -257,9 +270,9 @@ void warpSolve(
     float3 h = 0.0;
     if (active)
     {
-        g = float2(readWarpSum(sums, k * WARP_SUMS), readWarpSum(sums, k * WARP_SUMS + 1u));
-        h = float3(readWarpSum(sums, k * WARP_SUMS + 2u), readWarpSum(sums, k * WARP_SUMS + 3u),
-                   readWarpSum(sums, k * WARP_SUMS + 4u));
+        g = float2(readWarpSum(sums, points, k * WARP_SUMS), readWarpSum(sums, points, k * WARP_SUMS + 1u));
+        h = float3(readWarpSum(sums, points, k * WARP_SUMS + 2u), readWarpSum(sums, points, k * WARP_SUMS + 3u),
+                   readWarpSum(sums, points, k * WARP_SUMS + 4u));
     }
     warp_trace[k] = active ? h.x + h.z : 0.0;
     GroupMemoryBarrierWithGroupSync();
@@ -306,10 +319,5 @@ void warpSolve(
     }
     GroupMemoryBarrierWithGroupSync();      // every neighbour read above happens before any write
     if (active)
-    {
         table[base + k] = next;
-        [unroll]
-        for (uint q = 0u; q < WARP_SUMS; ++q)
-            sums[k * WARP_SUMS + q] = fixed_t(0);
-    }
 }

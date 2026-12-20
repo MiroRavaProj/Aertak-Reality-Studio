@@ -49,6 +49,7 @@ PPISP_GRID_SUMS = PPISP_GRID_CHANNELS + 1
 PPISP_GRID_SHARDS = 4
 # The calibration warp (#77), as shaders/losses/calibration_warp.slang has it: 5 sums per control point.
 WARP_SUMS = 5
+WARP_SHARDS = 32  # shaders/losses/calibration_warp.slang
 # A view distance no camera has set yet (common/view_size.slang).
 VIEW_DISTANCE_UNSEEN = 0xFFFFFFFF
 DEAD_RULES = 3   # the dead-splat counters: peak weight, not rendered, not finite
@@ -480,7 +481,7 @@ def _allocate_warp(allocator, view_count: int, grid: int) -> WarpResources:
     # 8 B per pixel for the warped photo, 8 B per control point and view (648 B at 9 x 9).
     return WarpResources(
         table=allocator.typed_buffer("warp.table", "float2", view_count * grid * grid),
-        sums=allocator.fixed_buffer("warp.sums", grid * grid * WARP_SUMS),
+        sums=allocator.fixed_buffer("warp.sums", WARP_SHARDS * grid * grid * WARP_SUMS),
         warped=allocator.tex(spy.Format.rgba16_float, "warp.warped"),
     )
 
