@@ -22,6 +22,7 @@ def align(job: Job, aligner: str) -> None:
                             clips=bool(s.get("clips", False)), pairs_by=str(s.get("pairs_by", "content")),
                             pair_poses=str(s.get("pair_poses", "opencv")),
                             keep_lens=str(s.get("training_lens", "remove")) == "keep",
+                            pictures=str(s.get("training_pictures", "copies")),
                             panoramas=str(s.get("panoramas", "auto")),
                             hide_below=float(s.get("hide_below", 0)), sky=sky.wanted(job),
                             align_quality=str(s.get("align_quality", "balanced")),

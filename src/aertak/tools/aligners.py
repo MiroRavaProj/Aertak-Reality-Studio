@@ -41,6 +41,12 @@ SETTINGS = (
             about="Remove it: the photos are undistorted to a pinhole camera, cropped to the largest "
                   "rectangle without blank pixels. Keep it: each camera keeps the distortion the alignment "
                   "measured and training draws every splat through it, on every pixel the photo has."),
+    Setting("training_pictures", "Training pictures", "copies", choices=("copies", "originals"), advanced=True,
+            names=("From the working copies", "From the original photos"),
+            about="From the working copies: the reduced copies the alignment works on are undistorted to the "
+                  "training size. From the original photos: each picture is made once from the photo at its "
+                  "full resolution, sharper and closer to the photo, but the alignment takes about a fifth "
+                  "longer, as every photo is read again."),
     Setting("panoramas", "360° panoramas", "auto", choices=("auto", "all", "never"), advanced=True,
             names=("Recognize them", "Every 2:1 photo", "None"),
             about="Photos from 360° cameras, stitched to one picture twice as wide as high "

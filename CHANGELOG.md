@@ -5,13 +5,13 @@ Each release's section here is the top of its release page on GitHub.
 ## Unreleased
 
 **Changed**
-- Training pictures are made once from the photos themselves, at their full resolution: the lens is removed there with a sharper filter, the picture is reduced to the training size in one step, and stored with full colour resolution. Before, a copy reduced to 2000 pixels was reduced again and stored twice. A lossless photo, such as a frame of a video, gives a lossless picture. On Charlie the training pictures are 7.8 dB closer to an exact reduction of the photos and a little smaller on disk; the alignment takes 16 to 25 % longer on the benchmark (1 to 5 s), as each photo is read again at its full resolution (#53).
 - A scene whose cameras have different sizes trains each view at its own size, instead of stretching them all to the most common size. `--common-size` keeps the old way (#53).
 
 **New**
 - **Fisheye photos.** Set **Lens** to **Fisheye** in the alignment step: photos taken through a fisheye lens, up to 200 degrees across, a full frame or an image circle, are aligned as they are, the lens's focal length and distortion found from the photos, and trained through that lens on every pixel inside the circle, beside and behind the lens's plane too. On fisheye pictures rendered from panoramas with known poses the photos are placed within 0.1° (#55).
 
 **New, off by default**
+- **Training pictures: From the original photos** in the alignment's advanced settings (`--survey-pictures originals`): each training picture is made once from the photo itself, at its full resolution: the lens is removed there with a sharper filter, the picture is reduced to the training size in one step and stored with full colour resolution, a lossless photo losslessly. On Charlie the pictures are 7.8 dB closer to an exact reduction of the photos; the alignment takes 16 to 25 % longer on the benchmark (1 to 5 s), as every photo is read again at its full resolution. The default, From the working copies, makes the same pictures as before (#53).
 - **Lens in training** in the alignment's advanced settings (`--survey-lens keep`): each camera keeps the distortion the alignment measured, and training draws every splat through it, on every pixel the photo has, with no undistortion and no crop. Pinhole cameras train exactly as before. On Charlie the held-out pictures come 0.07 dB closer, and training takes 4 % longer (#54).
 
 **Fixed**

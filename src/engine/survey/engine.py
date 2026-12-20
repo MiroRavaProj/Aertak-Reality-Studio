@@ -82,10 +82,12 @@ class SurveyOptions:
     pair_poses: str = "opencv"  # photos without GPS: their pairs' poses by "opencv" on the processor, or from "rays" on the GPU (#86)
     pairs_by: str = "content"  # photos without GPS: "content" (#79), or "look-alike" (the window and VLAD before it)
     keep_lens: bool = False  # cameras keep their lens and training draws through it, instead of undistorting (#54)
+    pictures: str = "copies"  # PICTURES: the training pictures from the reduced "copies" or the "originals" (#53)
     lens: str = "ordinary"  # LENSES: "fisheye" for photos taken through a fisheye lens, OPENCV_FISHEYE cameras (#55)
 
 
 LENSES = ("ordinary", "fisheye")
+PICTURES = ("copies", "originals")
 
 
 class SurveyEngine(threading.Thread):
@@ -99,6 +101,8 @@ class SurveyEngine(threading.Thread):
         self.work = self.out / "_survey"
         keep = Path(options.cache) if options.cache else self.work
         keep.mkdir(parents=True, exist_ok=True)
+        if options.pictures not in PICTURES:
+            raise ValueError(f"no pictures {options.pictures!r}: one of {', '.join(PICTURES)}")
         if options.lens not in LENSES:
             raise ValueError(f"no lens {options.lens!r}: one of {', '.join(LENSES)}")
         if options.align_quality not in QUALITY:
@@ -622,8 +626,9 @@ class SurveyEngine(threading.Thread):
         shutil.rmtree(self.scene, ignore_errors=True)
         (self.scene / "images").mkdir(parents=True)
         originals = {n: p.path for n, p in self.photos.photos.items() if p.panorama}
-        # The training pictures come from the photos themselves, not from the reduced copies (#53).
-        sources = {n: p.path for n, p in self.photos.photos.items() if not p.panorama}
+        # The training pictures from the photos themselves, not from the reduced copies, when chosen (#53).
+        sources = ({n: p.path for n, p in self.photos.photos.items() if not p.panorama}
+                   if self.opts.pictures == "originals" else None)
         parts, angles, numbered = [], {}, 0
         for k, (d, fit) in enumerate(models):
             out = self.work / f"undist_{k}"

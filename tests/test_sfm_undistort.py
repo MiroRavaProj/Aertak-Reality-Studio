@@ -4,6 +4,8 @@
 warp that samples each pixel where the lens put it."""
 from __future__ import annotations
 
+from pathlib import Path
+
 import cv2
 import numpy as np
 
@@ -25,6 +27,7 @@ from engine.survey import colmap_io as io
 LENS = (1390.9083057160935, 1392.8995686636463, 1007.0500641795204, 748.550730105943,
         0.1130078064193955, -0.19693739440205169, 1.2961564680561973e-06, 0.0004302266506475139,
         0.13412780446668277, 0.0, 0.0, 0.0)
+LENS_SMALL = tuple(p * 0.1 if i < 4 else p for i, p in enumerate(LENS))
 COLMAP = (1600, 1200, 1148.324710601522, 1150.364406329233, 805.6400513436163, 598.8405840847544)
 
 
@@ -114,6 +117,27 @@ def test_pictures_are_stored_once_with_full_colour_resolution(tmp_path) -> None:
     write_training_picture(tmp_path / "a.jpg", rng.integers(0, 255, (64, 96, 3), dtype=np.uint8))
     with Image.open(tmp_path / "a.jpg") as im:
         assert JpegImagePlugin.get_sampling(im) == 0  # 4:4:4
+
+
+def test_without_the_originals_the_pictures_are_those_before_53(tmp_path) -> None:
+    """Training pictures from the copies (the default): the copies remapped bilinearly straight to the
+    training size and written at JPEG quality 98, PNG for a PNG, byte for byte as before #53."""
+    images = tmp_path / "images"
+    images.mkdir()
+    rng = np.random.default_rng(7)
+    names = ("a.jpg", "b.png")
+    for name in names:
+        cv2.imwrite(str(images / name), cv2.GaussianBlur(rng.integers(0, 255, (150, 200, 3), dtype=np.uint8), (0, 0), 1.5))
+    _model(tmp_path, (200, 150), LENS_SMALL, names=names)
+    undistort_model(tmp_path / "sparse", images, tmp_path / "out", 120)
+    target = undistorted_camera("FULL_OPENCV", LENS_SMALL, 200, 150, 120)
+    (_, kind, w, h, params), = io.read_cameras(io.read_model(tmp_path / "out" / "sparse").cameras_bin)
+    assert (kind, w, h, params) == (PINHOLE, target.width, target.height, (target.fx, target.fy, target.cx, target.cy))
+    table = remap_table("FULL_OPENCV", LENS_SMALL, target)
+    for name in names:
+        before = cv2.remap(cv2.imread(str(images / name)), *table, cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT)
+        cv2.imwrite(str(tmp_path / ("want" + Path(name).suffix)), before, [cv2.IMWRITE_JPEG_QUALITY, 98])
+        assert (tmp_path / "out" / "images" / name).read_bytes() == (tmp_path / ("want" + Path(name).suffix)).read_bytes()
 
 
 def test_a_lossless_photo_keeps_a_lossless_picture(tmp_path) -> None:

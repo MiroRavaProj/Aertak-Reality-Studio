@@ -372,6 +372,9 @@ def build_parser() -> argparse.ArgumentParser:
     survey.add_argument("--survey-lens", choices=("remove", "keep"), default="remove",
                         help="remove: undistort the photos to pinhole cameras (default); keep: each camera "
                              "keeps its lens and training draws through it, on every pixel of the photo")
+    survey.add_argument("--survey-pictures", choices=("copies", "originals"), default="copies",
+                        help="the training pictures from the reduced working copies (default) or from the "
+                             "original photos at full resolution: sharper, the alignment slower")
     survey.add_argument("--survey-hide-below", type=float, default=0.0, metavar="DEGREES",
                         help="leave out this much around straight down in panoramas: who or what "
                              "carries the camera (default 0: nothing)")

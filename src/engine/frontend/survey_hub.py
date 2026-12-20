@@ -99,7 +99,7 @@ class SurveyController:
                              aligner=(ws.survey_aligner if ws is not None else "") or a.survey_aligner,
                              exclude=tuple(a.survey_exclude), backend=a.backend,
                              panoramas=a.survey_panoramas, hide_below=a.survey_hide_below,
-                             keep_lens=a.survey_lens == "keep")
+                             keep_lens=a.survey_lens == "keep", pictures=a.survey_pictures)
 
     def run(self, folders: list[Path], out: Path, setup, steps=STEPS) -> None:
         """The chosen steps in order; a step that fails stops the ones after it."""

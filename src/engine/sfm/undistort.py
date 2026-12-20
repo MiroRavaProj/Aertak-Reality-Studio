@@ -33,6 +33,7 @@ PINHOLE = 1
 OPENCV_FISHEYE = 5
 FULL_OPENCV = 6
 JPEG_QUALITY = 95
+COPY_QUALITY = 98  # The pictures from the reduced copies, as before #53: COLMAP's quantisation tables (4:2:0).
 # Full colour resolution: a 4:2:0 file halves it, and the splats would learn the loss (#53).
 JPEG_SAMPLING = cv2.IMWRITE_JPEG_SAMPLING_FACTOR_444
 THREADS = 8
@@ -204,8 +205,10 @@ def undistort_model(model_dir: Path, images: Path, out: Path, max_size: int,
     with a lens keeps it, written as FULL_OPENCV, and its pictures are only reduced: training draws
     through the lens on every pixel the photo has (#54). A fisheye always keeps its lens, past 90
     degrees no pinhole holds it (#55), with the aligner's ``fisheye.json`` beside the model. Panorama
-    faces stay pinholes."""
+    faces stay pinholes. Without ``sources`` a camera whose lens is removed gets the pictures it got
+    before #53: its reduced copies remapped bilinearly straight to the training size, JPEG quality 98."""
     model = io.read_model(model_dir)
+    copies = sources is None  # The pictures as before #53 (see above).
     sources = sources or {}
     cameras, faces, plans = [], {}, {}
     names_of: dict[int, list[str]] = {}
@@ -241,6 +244,11 @@ def undistort_model(model_dir: Path, images: Path, out: Path, max_size: int,
             plans[cid] = (name, params, None, (target.width, target.height), files)
             cameras.append((cid, kept_model, target.width, target.height, kept))
             continue
+        if copies:
+            target = undistorted_camera(name, params, w, h, max_size)
+            plans[cid] = (name, params, target, None, files)
+            cameras.append((cid, PINHOLE, target.width, target.height, (target.fx, target.fy, target.cx, target.cy)))
+            continue
         # The full view at the photo's resolution; the training camera is it reduced to the training
         # size, so that the picture is one area filter of the full-resolution remap.
         full = (undistorted_camera(name, params, w, h) if lens
@@ -253,16 +261,25 @@ def undistort_model(model_dir: Path, images: Path, out: Path, max_size: int,
     total = len(model.names)
     done = 0
     for cid, (name, params, full, size, files) in plans.items():
-        table = None if full is None else fast_table(remap_table(name, params, full))
+        copy = size is None
+        table = None if full is None else (remap_table(name, params, full) if copy
+                                           else fast_table(remap_table(name, params, full)))
 
-        def make(item: tuple[str, Path], table=table, size=size) -> None:
+        def make(item: tuple[str, Path], table=table, size=size, copy=copy) -> None:
             photo_name, path = item
             if stopped():
                 raise RuntimeError("stopped")
-            picture = training_picture(read_photo(path), table, size)
             target = out / "images" / photo_name
             target.parent.mkdir(parents=True, exist_ok=True)
-            write_training_picture(target, picture)
+            if copy:
+                picture = cv2.remap(read_photo(path), *table, cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT)
+                how = [cv2.IMWRITE_JPEG_QUALITY, COPY_QUALITY] if target.suffix.lower() in (".jpg", ".jpeg") else []
+                ok, data = cv2.imencode(target.suffix or ".png", picture, how)
+                if not ok:
+                    raise OSError(f"cannot write {target}")
+                data.tofile(str(target))
+                return
+            write_training_picture(target, training_picture(read_photo(path), table, size))
 
         pixels = (full.width * full.height) if full is not None else max(1, size[0] * size[1])
         threads = max(1, min(THREADS, THREAD_PIXELS // max(1, pixels)))
