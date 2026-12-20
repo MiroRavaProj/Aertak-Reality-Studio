@@ -1,8 +1,9 @@
 # Copyright (c) 2026 Electronic Arts Inc. All rights reserved.
 
-"""Mesh files: binary PLY, OBJ with its MTL and texture, and GLB (#59; the full set and the georeference
-sidecars grow in #63). Positions are written as float32 relative to the site origin, like the splat model; the
-offset and the coordinate system go in a sidecar, never into the vertices.
+"""Mesh files (#59, #63): binary PLY, OBJ with its MTL and texture, GLB, and binary STL. Positions are written as
+float32 relative to the site origin, like the splat model; the offset and the coordinate system go in sidecars,
+never into the vertices. Only on request (``offset``) do OBJ and PLY hold absolute coordinates: OBJ in text to the
+millimetre, PLY as float64, for tools that shift big coordinates themselves.
 
 The site frame is east, north, up. PLY and OBJ keep it (CloudCompare, QGIS and Blender's OBJ import with Z up
 read it as it is); glTF is Y up by definition, so GLB stores (east, up, -north) and opens upright everywhere."""
@@ -28,11 +29,13 @@ def _texture_jpeg(texture: np.ndarray) -> bytes:
     return out.getvalue()
 
 
-def write_ply(path: Path, mesh: Mesh) -> Path:
-    """Binary little-endian PLY: float32 x y z, optional normals, colours (uchar) and texture coordinates."""
+def write_ply(path: Path, mesh: Mesh, offset=None) -> Path:
+    """Binary little-endian PLY: x y z (float32, or float64 with ``offset`` added), optional normals, colours
+    (uchar) and texture coordinates."""
     path = Path(path)
     n = mesh.vertex_count
-    fields = [("x", "<f4"), ("y", "<f4"), ("z", "<f4")]
+    kind = "<f4" if offset is None else "<f8"
+    fields = [("x", kind), ("y", kind), ("z", kind)]
     if mesh.normals is not None:
         fields += [("nx", "<f4"), ("ny", "<f4"), ("nz", "<f4")]
     if mesh.colors is not None:
@@ -40,7 +43,8 @@ def write_ply(path: Path, mesh: Mesh) -> Path:
     if mesh.uv is not None:
         fields += [("s", "<f4"), ("t", "<f4")]
     vert = np.empty(n, dtype=fields)
-    vert["x"], vert["y"], vert["z"] = mesh.vertices.T.astype(np.float32)
+    xyz = mesh.vertices if offset is None else mesh.vertices + np.asarray(offset, np.float64)
+    vert["x"], vert["y"], vert["z"] = xyz.T
     if mesh.normals is not None:
         vert["nx"], vert["ny"], vert["nz"] = np.asarray(mesh.normals, np.float32).T
     if mesh.colors is not None:
@@ -50,7 +54,7 @@ def write_ply(path: Path, mesh: Mesh) -> Path:
     faces = np.empty(mesh.face_count, dtype=[("n", "u1"), ("v", "<i4", (3,))])
     faces["n"] = 3
     faces["v"] = mesh.faces.astype(np.int32)
-    kinds = {"<f4": "float", "u1": "uchar"}
+    kinds = {"<f4": "float", "<f8": "double", "u1": "uchar"}
     header = ["ply", "format binary_little_endian 1.0", "comment Aertak Reality Studio mesh",
               f"element vertex {n}"] + [f"property {kinds[t]} {name}" for name, t in fields] + \
         [f"element face {mesh.face_count}", "property list uchar int vertex_indices", "end_header"]
@@ -61,11 +65,12 @@ def write_ply(path: Path, mesh: Mesh) -> Path:
     return path
 
 
-def write_obj(path: Path, mesh: Mesh) -> list[Path]:
-    """OBJ, with an MTL and a JPEG next to it when the mesh has a texture. Returns the files written."""
+def write_obj(path: Path, mesh: Mesh, offset=None, comment: str = "") -> list[Path]:
+    """OBJ, with an MTL and a JPEG next to it when the mesh has a texture; Z up. Positions to the micrometre
+    relative to the site origin, or to the millimetre with ``offset`` added. Returns the files written."""
     path = Path(path)
     written = [path]
-    lines = ["# Aertak Reality Studio mesh"]
+    lines = ["# Aertak Reality Studio mesh, Z up"] + [f"# {line}" for line in comment.splitlines() if line]
     textured = mesh.texture is not None and mesh.uv is not None
     if textured:
         mtl, jpg = path.with_suffix(".mtl"), path.with_suffix(".jpg")
@@ -75,12 +80,13 @@ def write_obj(path: Path, mesh: Mesh) -> list[Path]:
         lines += [f"mtllib {mtl.name}", "usemtl surface"]
     buf = io.StringIO()
     buf.write("\n".join(lines) + "\n")
-    v = mesh.vertices
+    v = mesh.vertices if offset is None else mesh.vertices + np.asarray(offset, np.float64)
+    digits = "%.6f" if offset is None else "%.3f"
     if mesh.colors is not None:
         c = np.asarray(mesh.colors, np.float64) / 255.0
-        np.savetxt(buf, np.c_[v, c], fmt="v %.6f %.6f %.6f %.4f %.4f %.4f")
+        np.savetxt(buf, np.c_[v, c], fmt=f"v {digits} {digits} {digits} %.4f %.4f %.4f")
     else:
-        np.savetxt(buf, v, fmt="v %.6f %.6f %.6f")
+        np.savetxt(buf, v, fmt=f"v {digits} {digits} {digits}")
     if textured:
         np.savetxt(buf, mesh.uv, fmt="vt %.6f %.6f")
     if mesh.normals is not None:
@@ -98,15 +104,23 @@ def write_obj(path: Path, mesh: Mesh) -> list[Path]:
     return written
 
 
+def srgb_to_linear(colors: np.ndarray) -> np.ndarray:
+    """sRGB bytes to linear values in [0, 1]."""
+    c = np.asarray(colors, np.float64) / 255.0
+    return np.where(c <= 0.04045, c / 12.92, ((c + 0.055) / 1.055) ** 2.4)
+
+
 def to_gltf_axes(p: np.ndarray) -> np.ndarray:
     """(east, north, up) to glTF's (x, y up, z towards the viewer): (east, up, -north)."""
     p = np.asarray(p)
     return np.stack([p[..., 0], p[..., 2], -p[..., 1]], axis=-1)
 
 
-def write_glb(path: Path, mesh: Mesh, extras: dict | None = None) -> Path:
+def write_glb(path: Path, mesh: Mesh, extras: dict | None = None, double_sided: bool = False) -> Path:
     """A binary glTF 2.0 file: one mesh, float32 positions (Y up), optional normals, vertex colours or a JPEG
-    texture embedded. ``extras`` (the origin and the coordinate system) go into the asset's extras."""
+    texture embedded. ``extras`` (the origin and the coordinate system) go into the asset's extras. The material
+    is unlit (the colours are baked light), with a plain matte material for viewers without the extension;
+    ``double_sided`` for a surface seen from below too."""
     path = Path(path)
     chunks: list[bytes] = []
     views, accessors = [], []
@@ -129,7 +143,7 @@ def write_glb(path: Path, mesh: Mesh, extras: dict | None = None) -> Path:
         accessors.append(acc)
         return len(accessors) - 1
 
-    FLOAT, UBYTE, UINT = 5126, 5121, 5125
+    FLOAT, USHORT, UINT = 5126, 5123, 5125
     ARRAY, ELEMENTS = 34962, 34963
     attributes = {"POSITION": add(to_gltf_axes(mesh.vertices).astype(np.float32), FLOAT, "VEC3", ARRAY, True)}
     if mesh.normals is not None:
@@ -137,6 +151,8 @@ def write_glb(path: Path, mesh: Mesh, extras: dict | None = None) -> Path:
                                    "VEC3", ARRAY)
     material: dict = {"pbrMetallicRoughness": {"metallicFactor": 0.0, "roughnessFactor": 1.0},
                       "extensions": {"KHR_materials_unlit": {}}}
+    if double_sided:
+        material["doubleSided"] = True
     images, textures, samplers = [], [], []
     if mesh.texture is not None and mesh.uv is not None:
         uv = np.asarray(mesh.uv, np.float32).copy()
@@ -151,9 +167,10 @@ def write_glb(path: Path, mesh: Mesh, extras: dict | None = None) -> Path:
         textures.append({"source": 0, "sampler": 0})
         material["pbrMetallicRoughness"]["baseColorTexture"] = {"index": 0}
     elif mesh.colors is not None:
-        attributes["COLOR_0"] = add(np.c_[np.asarray(mesh.colors, np.uint8), np.full(mesh.vertex_count, 255,
-                                                                                    np.uint8)],
-                                    UBYTE, "VEC4", ARRAY, normalized=True)
+        # glTF's vertex colours are linear, the photos' bytes sRGB; 16 bits keep the dark tones from banding.
+        linear = np.round(srgb_to_linear(np.asarray(mesh.colors, np.uint8)) * 65535).astype(np.uint16)
+        attributes["COLOR_0"] = add(np.c_[linear, np.full(mesh.vertex_count, 65535, np.uint16)], USHORT, "VEC4",
+                                    ARRAY, normalized=True)
     indices = add(mesh.faces.astype(np.uint32).ravel(), UINT, "SCALAR", ELEMENTS)
     gltf = {
         "asset": {"version": "2.0", "generator": "Aertak Reality Studio", **({"extras": extras} if extras else {})},
@@ -176,6 +193,28 @@ def write_glb(path: Path, mesh: Mesh, extras: dict | None = None) -> Path:
     return path
 
 
+def write_stl(path: Path, mesh: Mesh) -> Path:
+    """Binary STL (for 3D printing): triangles with their normals, no colour, Z up, float32."""
+    path = Path(path)
+    rows = np.zeros(mesh.face_count, dtype=[("n", "<f4", (3,)), ("v", "<f4", (3, 3)), ("attr", "<u2")])
+    rows["n"] = mesh.face_normals()
+    rows["v"] = mesh.vertices[mesh.faces]
+    with open(path, "wb") as out:
+        out.write(b"Aertak Reality Studio mesh, Z up".ljust(80, b" "))
+        out.write(struct.pack("<I", mesh.face_count))
+        out.write(rows.tobytes())
+    return path
+
+
+def read_stl(path: Path) -> tuple[np.ndarray, np.ndarray]:
+    """The triangles (m, 3, 3) and normals (m, 3) of a binary STL."""
+    data = Path(path).read_bytes()
+    count = struct.unpack_from("<I", data, 80)[0]
+    rows = np.frombuffer(data, dtype=[("n", "<f4", (3,)), ("v", "<f4", (3, 3)), ("attr", "<u2")], count=count,
+                         offset=84)
+    return rows["v"].astype(np.float64), rows["n"].astype(np.float64)
+
+
 def read_glb(path: Path) -> tuple[dict, bytes]:
     """The JSON and binary chunk of a GLB file (for the tests and the checker)."""
     data = Path(path).read_bytes()
@@ -193,7 +232,7 @@ def read_ply(path: Path) -> Mesh:
     from plyfile import PlyData
     ply = PlyData.read(str(path))
     v = ply["vertex"].data
-    mesh = Mesh(np.c_[v["x"], v["y"], v["z"]], np.vstack(ply["face"].data["vertex_indices"]))
+    mesh = Mesh(np.c_[v["x"], v["y"], v["z"]].astype(np.float64), np.vstack(ply["face"].data["vertex_indices"]))
     names = v.dtype.names
     if "nx" in names:
         mesh.normals = np.c_[v["nx"], v["ny"], v["nz"]]

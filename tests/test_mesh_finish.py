@@ -183,3 +183,73 @@ def test_decimation_joins_no_two_locked_vertices_by_a_new_edge() -> None:
     assert out.face_count < mesh.face_count
     assert _side_edges(out) <= _side_edges(mesh)
     assert check(out).ok()
+
+
+def _fan_with_cap() -> Mesh:
+    """A flat square cut by a diagonal that leaves two thin caps (angles under 2 degrees)."""
+    v = np.array([[0.0, 0, 0], [10, 0, 0], [10, 0.1, 0], [0, 0.1, 0], [5, 0.05, 0], [5, -3, 0], [5, 3, 0]])
+    # Caps: (0, 1, 4) and (1, 2, 4) are nearly flat triangles along the long edges.
+    f = np.array([[0, 1, 4], [1, 2, 4], [2, 3, 4], [3, 0, 4], [0, 5, 1], [2, 6, 3]])
+    return Mesh(v, f)
+
+
+def test_flips_raise_the_smallest_angle_of_flat_caps() -> None:
+    from engine.mesh.finish import face_angles, remove_slivers
+    mesh = _fan_with_cap()
+    before = np.degrees(face_angles(mesh.vertices, mesh.faces).min())
+    out, flipped, _ = remove_slivers(mesh, 2.0)
+    after = np.degrees(face_angles(out.vertices, out.faces).min())
+    assert flipped >= 1 and after > before
+    assert check(out).ok() and out.face_count == mesh.face_count
+    assert np.allclose(out.face_areas().sum(), mesh.face_areas().sum())
+
+
+def test_a_flip_never_bends_a_ridge() -> None:
+    from engine.mesh.finish import remove_slivers
+    # Two faces meeting at 90 degrees along a long edge: however thin, the diagonal stays.
+    v = np.array([[0.0, 0, 0], [10, 0, 0], [5, 0.1, 0], [5, 0, 0.1]])
+    mesh = Mesh(v, [[0, 1, 2], [1, 0, 3]])
+    out, flipped, _ = remove_slivers(mesh, 2.0)
+    assert flipped == 0 and np.array_equal(out.faces, mesh.faces)
+
+
+def test_locked_vertices_gain_no_edge_by_a_flip() -> None:
+    from engine.mesh.finish import remove_slivers
+    mesh = _fan_with_cap()
+    mesh.locked = np.zeros(mesh.vertex_count, bool)
+    mesh.locked[[4, 5, 6]] = True
+    out, _, _ = remove_slivers(mesh, 2.0)
+    before = {tuple(sorted(e)) for f in mesh.faces for e in zip(f, np.roll(f, -1))}
+    after = {tuple(sorted(e)) for f in out.faces for e in zip(f, np.roll(f, -1))}
+    assert all(not (mesh.locked[a] and mesh.locked[b]) for a, b in after - before)
+
+
+def test_a_needle_collapses_within_the_tolerance_and_not_beyond() -> None:
+    from engine.mesh.finish import face_angles, remove_slivers
+    g = grid(6)
+    v = g.vertices.copy()
+    v[14] = v[15] + [-0.001, 0.0, 0.0]          # one vertex almost on its neighbour: needles around them
+    g = Mesh(v, g.faces)
+    thin = np.degrees(face_angles(g.vertices, g.faces).min())
+    kept, _, collapsed = remove_slivers(g, 2.0, tolerance=1e-5)
+    assert thin < 2.0 and collapsed == 0
+    out, _, collapsed = remove_slivers(g, 2.0, tolerance=0.01)
+    assert collapsed >= 1 and np.degrees(face_angles(out.vertices, out.faces).min()) > thin
+    assert check(out).ok()
+
+
+def test_the_tolerance_follows_the_footprint() -> None:
+    mesh = grid(4)
+    mesh.footprint = np.array([0.1, 0.2, 0.05, 10.0, np.inf] + [0.2] * (mesh.vertex_count - 5))
+    tol = FinishSettings(tolerance=1.0, footprint=0.2).tolerances(mesh)
+    assert np.allclose(tol[:5], [0.5, 1.0, 0.5, 4.0, 4.0])
+    assert FinishSettings(tolerance=1.0).tolerances(mesh) == 1.0
+
+
+def test_vertices_seen_coarsely_decimate_further() -> None:
+    rng = np.random.default_rng(1)
+    mesh = grid(24, height=lambda x, y: 0.002 * rng.standard_normal(x.shape))
+    fine = finish(mesh, FinishSettings(tolerance=0.0005, min_faces=1, slivers_deg=0))
+    mesh.footprint = np.full(mesh.vertex_count, 4.0)
+    coarse = finish(mesh, FinishSettings(tolerance=0.0005, footprint=1.0, min_faces=1, slivers_deg=0))
+    assert coarse.face_count < fine.face_count and check(coarse).ok()

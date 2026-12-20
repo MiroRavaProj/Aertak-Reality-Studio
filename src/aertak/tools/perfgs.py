@@ -30,4 +30,7 @@ TOOL = Tool(
                 about="How splats that are not needed fade and get removed. Automatic: what the "
                       "presets choose, the opacity resets. The regularizer gave fewer floaters on a drone survey, "
                       "but less detail on a video."),
+        Setting("face_sets", "360° face sets", 2, minimum=1, maximum=2, advanced=True,
+                about="Only for 360° panoramas: 2 trains on the cube's six faces and on six more, turned so that "
+                      "no direction is always at a face's edge. 1 trains on the cube alone, as before."),
     ))

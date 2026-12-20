@@ -179,10 +179,15 @@ def photo_size(path: Path) -> tuple[int, int]:
         return im.size
 
 
-def _into_faces(model: io.Model, cameras: set[int]) -> io.Model:
-    """``model`` with every photo of these cameras replaced by its six faces."""
+LEAST_FACE = 0.05  # A face of a part-sphere panorama that shows less of it than this is left out.
+
+
+def _into_faces(model: io.Model, cameras: set[int], left_out: dict[str, set[int]] | None = None) -> io.Model:
+    """``model`` with every photo of these cameras replaced by its six faces, but those ``left_out``."""
+    left_out = left_out or {}
     rows = [(i, k) for i, c in enumerate(model.camera_ids)
-            for k in (range(len(cube.FACES)) if c in cameras else (None,))]
+            for k in (range(len(cube.FACES)) if c in cameras else (None,))
+            if k is None or k not in left_out.get(model.names[i], ())]
     photo = np.array([i for i, _ in rows])
     turn = np.array([np.eye(3) if k is None else cube.ROTATIONS[k] for _, k in rows])
     return io.Model(names=[model.names[i] if k is None else cube.face_name(model.names[i], k) for i, k in rows],
@@ -195,11 +200,13 @@ def undistort_model(model_dir: Path, images: Path, out: Path, max_size: int,
                     progress: Callable[[int, int], None] = lambda done, total: None,
                     stopped: Callable[[], bool] = lambda: False,
                     originals: dict[str, Path] | None = None, gpu=None,
-                    say: Callable[[str], None] = print,
+                    say: Callable[[str], None] = print, face_files: bool = False,
                     sources: dict[str, Path] | None = None, keep_lens: bool = False) -> io.Model:
     """``out/images`` and ``out/sparse`` from the model in ``model_dir`` and its photos.
-    ``originals``: the panoramas' own files, by name, cut on ``gpu`` when there is one
-    (:func:`engine.sfm.cutting.cut_all`). ``sources``: the photos' own files, by name; a camera
+    ``originals``: the panoramas' own files, by name. Their faces are cut when training reads them
+    (:mod:`engine.data.panoramas`, listed in ``out/images/panoramas.json``); with ``face_files`` they are
+    written as pictures, cut on ``gpu`` when there is one (:func:`engine.sfm.cutting.cut_all`).
+    ``sources``: the photos' own files, by name; a camera
     whose photos all have one is made from them at their resolution, the model's intrinsics
     scaled to it, instead of from the reduced copies in ``images`` (#53). ``keep_lens``: a camera
     with a lens keeps it, written as FULL_OPENCV, and its pictures are only reduced: training draws
@@ -289,15 +296,29 @@ def undistort_model(model_dir: Path, images: Path, out: Path, max_size: int,
                 progress(done, total)
         del table
     ordinary = done
-    jobs = [Cut(originals[name], faces[cid], faces[cid] / 2,
-                tuple(out / "images" / cube.face_name(name, k) for k in range(len(cube.FACES))))
-            for name, cid in zip(model.names, model.camera_ids) if cid in faces]
-    cut_all(jobs, gpu, lambda done: progress(ordinary + done, total), stopped, say)
+    panoramas = [(name, cid) for name, cid in zip(model.names, model.camera_ids) if cid in faces]
+    places = {name: cube.place(originals[name]) for name, _ in panoramas}
+    left_out = {}
+    for name, cid in panoramas:
+        if not places[name].whole:
+            shows = cube.covered(places[name], faces[cid], faces[cid] / 2, cube.ROTATIONS).mean(axis=(1, 2))
+            left_out[name] = {k for k in range(len(cube.FACES)) if shows[k] < LEAST_FACE}
+    if face_files:
+        jobs = [Cut(originals[name], faces[cid], faces[cid] / 2,
+                    tuple(out / "images" / cube.face_name(name, k) for k in range(len(cube.FACES))))
+                for name, cid in panoramas]
+        cut_all(jobs, gpu, lambda done: progress(ordinary + done, total), stopped, say)
+    if panoramas:
+        from engine.data import panoramas as P
+        P.write(out / "images", places=places, add=None if face_files else {
+            name: P.Source(Path(originals[name]).resolve(), faces[cid]) for name, cid in panoramas})
+        if not face_files:  # Nothing cut now: the faces are done.
+            progress(total, total)
     if stopped():
         raise RuntimeError("stopped")
     model.cameras_bin = io.write_cameras(cameras)
     if faces:
-        model = _into_faces(model, set(faces))
+        model = _into_faces(model, set(faces), left_out)
     io.write_model(model, out / "sparse")
     if (Path(model_dir) / "fisheye.json").is_file():
         # Angles from the axis: the same at any picture size.

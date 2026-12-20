@@ -130,6 +130,52 @@ def test_names_tell_the_photo_and_the_face():
     assert cube.photo_groups(names) == [[0, 2], [1]]
 
 
+def test_the_turned_set_is_named_apart_and_kept_with_its_panorama():
+    name = cube.photo_name("trip/a.jpg")
+    assert cube.face_name(name, 6) == "trip/a.360.jpg/s1/front.jpg"
+    assert [cube.split_name(cube.face_name(name, k)) for k in range(12)] == [(name, k) for k in range(12)]
+    assert cube.split_name("trip/a.360.jpg/s0/front.jpg") == ("trip/a.360.jpg/s0/front.jpg", None)
+    assert cube.photo_groups([cube.face_name(name, 7), "x.jpg", cube.face_name(name, 0)]) == [[0, 2], [1]]
+
+
+def test_the_second_set_turns_the_cube_so_no_direction_is_near_an_edge_in_both():
+    turns = cube.turns(2)
+    np.testing.assert_array_equal(cube.turns(1), cube.ROTATIONS)
+    np.testing.assert_array_equal(turns[:6], cube.ROTATIONS)
+    np.testing.assert_allclose(np.einsum("kij,klj->kil", turns, turns), np.broadcast_to(np.eye(3), (12, 3, 3)),
+                               atol=1e-12)
+    np.testing.assert_allclose(np.linalg.det(turns), 1.0)
+    d = np.random.default_rng(1).normal(size=(50000, 3))
+    d /= np.linalg.norm(d, axis=1, keepdims=True)
+
+    def middle(t):  # The cosine to the nearest face's middle: 1 there, 0.577 at a corner.
+        return np.abs(d @ t[:, 2].T).max(1)
+    assert middle(turns[:6]).min() < 0.58
+    assert np.maximum(middle(turns[:6]), middle(turns[6:])).min() > 0.67  # Within 48 degrees, not 55.
+    with pytest.raises(ValueError):
+        cube.turns(3)
+
+
+def test_the_turned_faces_show_what_the_panorama_shows():
+    def colour(d):
+        return 127.5 + 100 * d
+
+    width, height = 1024, 512
+    across = ((np.arange(width) + 0.5) / width - 0.5) * 2 * np.pi
+    down = ((np.arange(height) + 0.5) / height - 0.5) * np.pi
+    a, b = np.meshgrid(across, down)
+    d = np.stack([np.sin(a) * np.cos(b), np.sin(b), np.cos(a) * np.cos(b)], -1)
+    panorama = np.rint(colour(d)).astype(np.uint8)
+    size, turns = cube.face_size(width, 4000), cube.turns(2)
+    v, u = np.mgrid[0:size, 0:size].reshape(2, -1) + 0.5
+    faces = cube.cut(panorama, size, size / 2, sets=2)
+    assert len(faces) == 12
+    for face, got in enumerate(faces):
+        ray = np.column_stack([(np.column_stack([u, v]) - size / 2) / (size / 2), np.ones(len(u))]) @ turns[face]
+        want = colour(ray / np.linalg.norm(ray, axis=1, keepdims=True))
+        assert np.abs(got.reshape(-1, 3).astype(float) - want).max() < 2.0, face
+
+
 def test_the_part_below_is_a_cone_around_the_feet():
     hidden = cube.hidden_below(100, 50.0, 30.0)
     assert cube.hidden_below(100, 50.0, 0.0) is None
@@ -334,9 +380,9 @@ def soft_panorama(width: int) -> np.ndarray:
     return cv2.resize(noise, (width, width // 2), interpolation=cv2.INTER_CUBIC)
 
 
-@pytest.mark.parametrize("width, size", [(1024, 400), (2048, 300)])
-def test_the_gpu_cuts_the_faces_the_processor_cuts(gpu_device, width, size):
-    """At the panorama's own sharpness, and reduced first."""
+@pytest.mark.parametrize("width, size, sets", [(1024, 400, 1), (2048, 300, 1), (1024, 300, 2)])
+def test_the_gpu_cuts_the_faces_the_processor_cuts(gpu_device, width, size, sets):
+    """At the panorama's own sharpness, and reduced first; the turned set too."""
     from types import SimpleNamespace
 
     from engine.backend.compute.gpu import CommandRecorder, GpuRuntime
@@ -345,9 +391,11 @@ def test_the_gpu_cuts_the_faces_the_processor_cuts(gpu_device, width, size):
 
     panorama = soft_panorama(width)
     gpu = SimpleNamespace(commands=CommandRecorder(GpuRuntime(gpu_device)), kernels=KernelLibrary(gpu_device))
-    for k, (a, b) in enumerate(zip(GpuCutter(gpu).cut(panorama, size, size / 2), cube.cut(panorama, size, size / 2))):
+    got, want = GpuCutter(gpu).cut(panorama, size, size / 2, sets), cube.cut(panorama, size, size / 2, sets=sets)
+    assert len(got) == len(want) == 6 * sets
+    for k, (a, b) in enumerate(zip(got, want)):
         off = np.abs(a.astype(int) - b.astype(int))  # OpenCV samples at whole 32nds of a pixel.
-        assert off.mean() < 0.6 and np.percentile(off, 99.9) <= 4, (cube.FACES[k], off.mean(), off.max())
+        assert off.mean() < 0.6 and np.percentile(off, 99.9) <= 4, (k, off.mean(), off.max())
 
 
 def test_panoramas_are_cut_in_processes_without_a_gpu(tmp_path):

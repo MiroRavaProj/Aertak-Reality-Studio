@@ -13,7 +13,7 @@ import numpy as np
 from engine.backend.densify.morton import morton_bounds
 from engine.data.colmap import ColmapDataset, ColmapImageEntry, load_colmap
 from engine.data.dataset import Camera
-from engine.sfm.cube import photo_groups
+from engine.sfm.cube import photo_groups, split_name
 
 
 @dataclass(frozen=True)
@@ -66,15 +66,20 @@ def split_camera_sets(images: Sequence[ColmapImageEntry], test_indices: Sequence
 
 
 def holdout_split(camera_count: int, stride: int, holdout: bool,
-                  names: Sequence[str] | None = None) -> tuple[list[int], list[int]]:
+                  names: Sequence[str] | None = None, train_sets: int = 2,
+                  test_set: int = 0) -> tuple[list[int], list[int]]:
     """``(test, train)`` indices: every ``stride``-th photo is held out (3DGS
     llffhold), a panorama with all its faces (known by ``names``); without holdout every camera is both trained and
-    evaluated."""
+    evaluated. A held-out panorama is scored on its faces of set ``test_set`` alone (the first, as with one set;
+    the turned one shows it in directions no set of a trained panorama is cut at), a trained one trains on its
+    first ``train_sets`` sets (#57)."""
+    face_set = (lambda i: 0) if names is None else (lambda i: (split_name(names[i])[1] or 0) // 6)
     if not holdout:
-        return list(range(camera_count)), list(range(camera_count))
+        every = [i for i in range(camera_count) if face_set(i) < train_sets]
+        return every, every
     groups = [[i] for i in range(camera_count)] if names is None else photo_groups(names)
-    return (sorted(i for k, g in enumerate(groups) if k % stride == 0 for i in g),
-            sorted(i for k, g in enumerate(groups) if k % stride != 0 for i in g))
+    return (sorted(i for k, g in enumerate(groups) if k % stride == 0 for i in g if face_set(i) == test_set),
+            sorted(i for k, g in enumerate(groups) if k % stride != 0 for i in g if face_set(i) < train_sets))
 
 
 def largest_frame(images: Sequence[ColmapImageEntry]) -> tuple[int, int]:
@@ -86,6 +91,8 @@ def load_scene_context(args: argparse.Namespace, prepared: ColmapDataset | None 
     if prepared is None:
         colmap_scene = load_colmap(args.scene, width=args.width, height=args.height,
                                   downsample=args.downsample, init_opacity=args.init_opacity,
+                                  face_sets=max(int(getattr(args, "face_sets", 1)),
+                                                1 + int(getattr(args, "eval_face_set", 0))),
                                   common_size=getattr(args, "common_size", False))
     else:
         # Stereo appends by replacing arrays in this dictionary. Each run starts from the imported cloud.
@@ -98,7 +105,9 @@ def load_scene_context(args: argparse.Namespace, prepared: ColmapDataset | None 
 
     stride = max(args.eval_holdout_stride, 1)
     test_indices, train_indices = holdout_split(camera_count, stride, bool(args.eval_holdout),
-                                                [im.image_name for im in colmap_scene.images])
+                                                [im.image_name for im in colmap_scene.images],
+                                                int(getattr(args, "face_sets", 1)),
+                                                int(getattr(args, "eval_face_set", 0)))
     if getattr(args, "stereo_init", False) and initial_count < args.max_splats:
         from engine.data.stereo import DEFAULT_SEED_LIMIT, seed_from_stereo
         limit = min(DEFAULT_SEED_LIMIT, args.max_splats - initial_count)

@@ -10,12 +10,13 @@ from __future__ import annotations
 import os
 from collections.abc import Callable, Sequence
 from concurrent.futures import Future, ProcessPoolExecutor
+from dataclasses import dataclass
 
 import numpy as np
 
-from engine.mesh.finish import FinishLog, FinishSettings, finish
+from engine.mesh.finish import FinishLog, FinishSettings, finish, remove_slivers
 from engine.mesh.mesh import Mesh, concatenate
-from engine.mesh.tsdf import BLOCK, Brick, DepthView, RawBrick, key_coordinates, weld
+from engine.mesh.tsdf import BLOCK, Brick, DepthView, RawBrick, key_coordinates, view_sees_box, weld
 
 BRICK_BYTES = 2 * 1024 ** 3   # RAM to finish one brick: 1.9 GiB traced on a Charlie brick of 1.57 M faces (32^2 blocks)
 
@@ -55,8 +56,55 @@ def join_finished(meshes: Sequence[Mesh]) -> Mesh:
     return out
 
 
-def _finish_brick(mesh: Mesh, settings: FinishSettings) -> tuple[Mesh, list]:
+@dataclass
+class Sight:
+    """What the training views saw, in a form worker processes can take: each view's camera (world to view,
+    fx, fy, cx, cy, width, height) and where its depth starts in one float32 ``.npy`` file on disk."""
+
+    views: list[tuple]
+    offsets: list[int]
+    depth_file: str
+    near: float                 # a point is seen when within this of the view's depth there
+
+    def footprint(self, points: np.ndarray) -> np.ndarray:
+        """For each point, the size of one pixel (depth / focal) of the closest view that sees it unhidden;
+        inf where no view does."""
+        depth = np.load(self.depth_file, mmap_mode="r")
+        points = np.asarray(points, np.float64)
+        out = np.full(len(points), np.inf)
+        if not len(points):
+            return out
+        lo, hi = points.min(axis=0), points.max(axis=0)
+        for (m, fx, fy, cx, cy, w, h), offset in zip(self.views, self.offsets):
+            if not view_sees_box(DepthView(m, fx, fy, cx, cy, w, h, None), lo, hi):
+                continue
+            idx, px, py, z = project(m, fx, fy, cx, cy, w, h, points)
+            if not len(idx):
+                continue
+            d = depth[offset + py * w + px]
+            seen = np.abs(d - z) <= self.near
+            np.minimum.at(out, idx[seen], z[seen] / fx)
+        return out
+
+
+def project(m: np.ndarray, fx: float, fy: float, cx: float, cy: float, w: int, h: int,
+            points: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """The points in front of a view and inside its image: (ids, pixel x, pixel y, view depth)."""
+    m = np.asarray(m, np.float64)
+    q = points @ m[:3, :3].T + m[:3, 3]
+    z = q[:, 2]
+    idx = np.flatnonzero(z > 1e-9)
+    px = q[idx, 0] / z[idx] * fx + cx
+    py = q[idx, 1] / z[idx] * fy + cy
+    inside = (px >= 0) & (py >= 0) & (px < w) & (py < h)
+    idx = idx[inside]
+    return idx, px[inside].astype(np.int64), py[inside].astype(np.int64), z[idx]
+
+
+def _finish_brick(mesh: Mesh, settings: FinishSettings, sight: Sight | None = None) -> tuple[Mesh, list]:
     log = FinishLog()
+    if sight is not None:
+        mesh.footprint = sight.footprint(mesh.vertices)
     out = finish(mesh, settings, log)
     return out, log.steps
 
@@ -95,8 +143,9 @@ def finish_workers(free_bytes: int | None = None) -> int:
 class BrickFinisher:
     """Finishes bricks in worker processes as they come from the graphics card; one process means here."""
 
-    def __init__(self, settings: FinishSettings, workers: int | None = None) -> None:
+    def __init__(self, settings: FinishSettings, workers: int | None = None, sight: Sight | None = None) -> None:
         self.settings = settings
+        self.sight = sight
         self.workers = finish_workers() if workers is None else workers
         self._pool = ProcessPoolExecutor(self.workers) if self.workers > 1 else None
         self._pending: list[Future | tuple] = []
@@ -107,9 +156,9 @@ class BrickFinisher:
         if not mesh.face_count:
             return
         if self._pool is None:
-            self._pending.append(_finish_brick(mesh, self.settings))
+            self._pending.append(_finish_brick(mesh, self.settings, self.sight))
         else:
-            self._pending.append(self._pool.submit(_finish_brick, mesh, self.settings))
+            self._pending.append(self._pool.submit(_finish_brick, mesh, self.settings, self.sight))
 
     def results(self, cancelled: Callable[[], bool] = lambda: False) -> list[Mesh]:
         out = []
@@ -130,53 +179,17 @@ class BrickFinisher:
             self._pool = None
 
 
-def color_vertices(mesh: Mesh, views: Sequence[DepthView], colours: Callable[[int], np.ndarray],
-                   depths: Callable[[int], np.ndarray], near: float) -> np.ndarray:
-    """A colour for each vertex from the view that sees it most squarely and closest, among the views where it
-    is not hidden (its depth within ``near`` of the view's depth there). Vertices no view sees are grey."""
-    v = mesh.vertices
-    normals = mesh.normals if mesh.normals is not None else np.zeros_like(v)
-    best = np.full(len(v), -np.inf)
-    out = np.full((len(v), 3), 128, np.uint8)
-    for i, view in enumerate(views):
-        m = np.asarray(view.world_to_view, np.float64)
-        q = v @ m[:3, :3].T + m[:3, 3]
-        z = q[:, 2]
-        front = z > 1e-9
-        px = np.full(len(v), -1.0)
-        py = np.full(len(v), -1.0)
-        px[front] = q[front, 0] / z[front] * view.fx + view.cx
-        py[front] = q[front, 1] / z[front] * view.fy + view.cy
-        inside = front & (px >= 0) & (py >= 0) & (px < view.width) & (py < view.height)
-        if not inside.any():
-            continue
-        idx = np.flatnonzero(inside)
-        ix, iy = px[idx].astype(np.int64), py[idx].astype(np.int64)
-        d = depths(i)[iy, ix]
-        seen = np.abs(d - z[idx]) <= near
-        idx, ix, iy = idx[seen], ix[seen], iy[seen]
-        if not len(idx):
-            continue
-        to_eye = view.eye() - v[idx]
-        dist = np.linalg.norm(to_eye, axis=1)
-        facing = np.einsum("ij,ij->i", normals[idx], to_eye) / np.maximum(dist, 1e-12)
-        score = facing / np.maximum(dist, 1e-12)
-        better = score > best[idx]
-        idx, ix, iy = idx[better], ix[better], iy[better]
-        best[idx] = score[better]
-        out[idx] = colours(i)[iy, ix]
-    return out
-
-
-def decimate_seams(mesh: Mesh, tolerance: float, rings: int = 2, max_flip_deg: float = 60.0) -> Mesh:
+def decimate_seams(mesh: Mesh, tolerance: float | np.ndarray, rings: int = 2, max_flip_deg: float = 60.0,
+                   slivers_deg: float = 2.0) -> Mesh:
     """After the join: decimate the band around the vertices that were locked on brick sides (``mesh.locked``),
     which each brick had to leave dense. Only the band's faces are worked on, with the vertices they share with
     the rest of the mesh held still, so the rest is untouched and the cost follows the band, not the mesh.
-    Returns the mesh unlocked."""
+    ``tolerance``: one, or one per vertex. Returns the mesh unlocked."""
     from engine.mesh.finish import decimate
     out = mesh.with_faces(mesh.faces)
     out.locked = None
-    if mesh.locked is None or not mesh.locked.any() or tolerance <= 0:
+    tolerance = np.broadcast_to(np.asarray(tolerance, np.float64), (mesh.vertex_count,))
+    if mesh.locked is None or not mesh.locked.any() or not (tolerance > 0).any():
         return out
     band = mesh.locked.copy()
     for _ in range(rings):
@@ -196,7 +209,9 @@ def decimate_seams(mesh: Mesh, tolerance: float, rings: int = 2, max_flip_deg: f
     locked[mesh.faces[context].ravel()] = True
     part.locked = locked[used]
     part.keys = used.astype(np.int64)                    # which vertex of the mesh each one was
-    done = decimate(part, tolerance, max_flip_deg=max_flip_deg)
+    done = decimate(part, tolerance[used], max_flip_deg=max_flip_deg)
+    if slivers_deg > 0:
+        done, _, _ = remove_slivers(done, slivers_deg, tolerance[done.keys], max_flip_deg)
     # Splice: the band's new faces on the old vertices it kept (held ones never move), the rest as it was.
     vertices = mesh.vertices.copy()
     vertices[done.keys] = done.vertices
