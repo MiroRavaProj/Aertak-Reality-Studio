@@ -250,6 +250,8 @@ quality apart from how well it guesses that.
 .\aertak add "Golf" "E:\videos" --video-photos 400 --video-spacing view
 .\aertak run "Golf" --preset balanced --wait
 .\aertak run "Golf" --step perfgs:quality=quality --step ortho --step dsm
+.\aertak run "Golf" --step mesh                       # 2.5D, textured by the orthophoto
+.\aertak run "Golf" --step mesh:method=volume         # 3D, see docs/meshes.md
 .\aertak queue | list | show "Golf" | logs "Golf" -f | stop "Golf" | resume "Golf"
 .\aertak export "Golf" D:\out
 .\aertak presets | tools

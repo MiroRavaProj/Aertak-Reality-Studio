@@ -6,10 +6,10 @@ import importlib
 import importlib.util
 import pkgutil
 
-from aertak.tools.base import (ALIGN, DSM, ORTHO, PRODUCTS, REFINE, STEP_TITLES, STEPS, TRAIN, Setting,
+from aertak.tools.base import (ALIGN, DSM, MESH, ORTHO, PRODUCTS, REFINE, STEP_TITLES, STEPS, TRAIN, Setting,
                                Tool)
 
-__all__ = ["ALIGN", "DSM", "ORTHO", "PRODUCTS", "REFINE", "STEPS", "STEP_TITLES", "TRAIN", "Setting",
+__all__ = ["ALIGN", "DSM", "MESH", "ORTHO", "PRODUCTS", "REFINE", "STEPS", "STEP_TITLES", "TRAIN", "Setting",
            "Tool", "all_tools", "tool", "tools_for"]
 
 _found: dict[str, Tool] = {}
