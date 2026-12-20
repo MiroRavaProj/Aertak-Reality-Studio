@@ -938,7 +938,7 @@ class StudioPanels:
             self._tip("A camera's own two-lens recording (Insta360, Antigravity) gives the two lens pictures of each "
                       "moment instead of a panorama stitched from them. Training then sees each lens from where it "
                       "sits, with no seam: what is near the camera is not cut or doubled. Other 360° videos stay "
-                      "panoramas.")
+                      "panoramas. Experimental: for now panoramas still train better.")
             st._dim("360°: its photos are panoramas. To leave out who or what carries the camera, set Hide below a 360° "
                     "camera in the alignment step's advanced settings.")
         if d["how"] == 2:

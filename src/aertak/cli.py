@@ -62,7 +62,7 @@ def build() -> argparse.ArgumentParser:
                         "file says: HLG and PQ are said, log curves seldom are)")
     c.add_argument("--video-lenses", action="store_true",
                    help="a two-lens 360° recording (.insv) gives each lens's own picture, trained without a stitch, "
-                        "instead of panoramas")
+                        "instead of panoramas (experimental: panoramas still train better)")
     c = command("run", "Process one or more projects.")
     c.add_argument("projects", nargs="+", metavar="project")
     c.add_argument("--preset", default="", help="see 'aertak presets'")

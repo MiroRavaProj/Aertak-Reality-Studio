@@ -121,7 +121,9 @@ camera goes, not where it looks.
   The alignment finds its features on a panorama stitched from them in memory; training then sees each lens as a
   camera of its own, through the lens's own model and from where the lens sits (3 to 7 cm from the other, in metres
   when the video has GPS), so nothing is cut or doubled where the lenses meet. A calibration whose lenses training
-  cannot draw yet (with thin-prism terms) gives panoramas, and the log says so.
+  cannot draw yet (with thin-prism terms) gives panoramas, and the log says so. This is experimental: on the one long
+  A1 clip tried, the model trained on the lens pictures is still well below the one trained on panoramas, so keep
+  panoramas for real work until it catches up.
 - **GoPro `.360` files** (MAX, 5.6K and 3K) are read as the camera wrote them: the two tracks of the cube are put
   together into a panorama, after a check that the faces agree where they meet; otherwise Aertak asks for an export
   with GoPro Player. No `.360` file was at hand when this was written, so the layout is checked on a real file only by
