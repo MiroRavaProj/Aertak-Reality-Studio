@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import contextlib
+import math
 from collections.abc import Sequence
 from dataclasses import replace
 
@@ -29,7 +30,8 @@ from engine.backend.optimize.adam import AdamOptimizer
 from engine.backend.optimize.colour_stats import colour_gradient_statistics
 from engine.backend.optimize.regularization import Regularizer
 from engine.backend.render.backward import RasterBackward
-from engine.backend.render.losses import ImageLoss
+from engine.backend.render.calibration_warp import CalibrationWarp
+from engine.backend.render.losses import DepthPointLoss, ImageLoss
 from engine.backend.render.mip_filter import MipFilter
 from engine.backend.render.ppisp import Ppisp
 from engine.backend.render.rasterizer import Rasterizer
@@ -49,6 +51,7 @@ from engine.config.config import (
     RegularizationConfig,
     StbnConfig,
     ViewSizeConfig,
+    WarpConfig,
     tracking_buffers,
 )
 from engine.config.config_types import DensificationMode
@@ -69,6 +72,26 @@ def default_sort_pairs(max_splats: int, viewer_only: bool = False) -> int:
     # A splat may overlap many tiles even when the population fits its growth budget; the sort never takes more
     # than MAX_SORT_PAIRS, so a larger buffer would only hold pairs it drops (#99).
     return min(MAX_SORT_PAIRS, max(buffers.DEFAULT_MAX_SORT_PAIRS, max_splats * 6))
+
+
+SORT_STATS_RING = 16  # steps of sort statistics kept readable on the host (more than the queue depth)
+PAIR_GROW_AT = 0.9   # grow once a view needed this share of the pair capacity
+PAIR_GROWTH = 1.25   # to this much more than the most pairs a view needed
+
+
+def next_sort_pairs(peak: int, capacity: int, *, num_tiles: int, max_splats: int,
+                    headroom_bytes: int | None) -> int:
+    """The pair capacity for the steps to come (#120): unchanged while the most pairs any view needed stay under
+    90 % of it, else 1.25 times that peak, at most ``MAX_SORT_PAIRS`` and at most what ``headroom_bytes`` of free
+    graphics memory hold (None: not known, no limit)."""
+    if peak <= PAIR_GROW_AT * capacity:
+        return capacity
+    want = min(MAX_SORT_PAIRS, math.ceil(peak * PAIR_GROWTH))
+    if headroom_bytes is not None:
+        base = buffers.pair_buffer_bytes(capacity, num_tiles, max_splats)
+        while want > capacity and buffers.pair_buffer_bytes(want, num_tiles, max_splats) - base > headroom_bytes:
+            want = capacity + (want - capacity) // 2
+    return max(capacity, want)
 
 
 def _pipeline_sizes(max_splats: int, width: int, height: int, sh_degree: int, structure_aware: bool,
@@ -135,6 +158,8 @@ class TrainingPipeline:
         slang_session: spy.SlangSession | None = None,
         ppisp_views: Sequence[int] = (),
         ppisp_config: IspConfig | None = None,
+        warp_views: Sequence[int] = (),
+        warp_config: WarpConfig | None = None,
         view_size_config: ViewSizeConfig | None = None,
         dead_splats: DeadSplatConfig | None = None,
         peak_half_life: float = 1.0,
@@ -176,18 +201,25 @@ class TrainingPipeline:
         self.use_flat_bucket_backward = use_flat_bucket_backward
         # The fused per-splat step (#94) needs the per-splat backward's summed seeds; else the split chain.
         self.fused_step = bool(fused_step) and use_persplat_backward and not viewer_only
+        self._sort_stats_ring = None  # host-readable copies of the pair sort's statistics, one per step (#120)
+        self.steps_recorded = 0
         self._sh_rest_floats = sh_rest_coeffs(self.appearance_config.sh_degree) * 3
         self._structure_aware = densify_mode == DensificationMode.STRUCTURE_AWARE
         self._ppisp_views = () if viewer_only else tuple(ppisp_views)
         self._ppisp_config = ppisp_config or IspConfig()
+        # The calibration warp (#77) of each training view.
+        self._warp_config = warp_config or WarpConfig()
+        self._warp_views = () if viewer_only or not self._warp_config.enabled else tuple(warp_views)
         self.dead_splats = dead_splats or DeadSplatConfig()
         # Exploration noise on faint splats (#72); the viewer never trains.
         self.mean_noise = MeanNoiseConfig() if viewer_only else (mean_noise or MeanNoiseConfig())
         # The optional per-splat buffers (#68, #70, #71, #72), at full size only when the run uses them.
         self._tracking = tracking_buffers(self.dead_splats, self.regularization_config.opacity_weight,
-                                          self.view_size_config, self.mean_noise)
+                                          self.view_size_config, self.mean_noise,
+                                          depth_loss=self.loss_config.depth_points_weight > 0.0)
         self._peak_half_life = peak_half_life
 
+        self._loss_target: spy.Texture | None = None
         self.stbn = (StbnMask.disabled(device) if viewer_only
                      else StbnMask.for_config(device, self.stbn_config))
         self.buffers = self._allocate()
@@ -214,6 +246,9 @@ class TrainingPipeline:
             sizes["structure_aware"] = self._structure_aware
             sizes["geometry_gradients"] = not self.fused_step
             sizes["ppisp_view_count"] = len(self._ppisp_views)
+            sizes["ppisp_grid"] = self._ppisp_config.grid
+            sizes["warp_view_count"] = len(self._warp_views)
+            sizes["warp_grid"] = self._warp_config.grid
             sizes.update(self._tracking)
         return sizes
 
@@ -243,6 +278,8 @@ class TrainingPipeline:
         self.simple_densifier = self.structure_densifier = self.morton = None
         self.removal_pruner = None
         self.ppisp = None
+        self.warp = None
+        self.depth_points = None
         self.peak = None
         if self.viewer_only:
             return
@@ -252,13 +289,24 @@ class TrainingPipeline:
                                     self.width, self.height)
         self.loss = ImageLoss(commands, kernels, resources=b.loss, width=self.width,
                               height=self.height, config=self.loss_config)
+        # The alignment-points depth loss (#52): the forward then renders depth into b.depth.
+        if b.depth is not None:
+            self.rasterizer.depth_image = b.depth.image
+            self.rasterizer.median_slot = b.depth.median_slot
+            self.depth_points = DepthPointLoss(commands, kernels, resources=b.depth, width=self.width,
+                                               height=self.height, config=self.loss_config)
         if b.ppisp is not None:
             self.ppisp = Ppisp(commands, kernels, resources=b.ppisp, width=self.width,
                               height=self.height, views=self._ppisp_views, config=self._ppisp_config)
+        if b.warp is not None:
+            self.warp = CalibrationWarp(commands, kernels, resources=b.warp, width=self.width, height=self.height,
+                                        views=self._warp_views, config=self._warp_config,
+                                        ssim_weight=self.loss_config.ssim_weight,
+                                        alpha_supervised=self.loss_config.alpha_weight > 0.0)
         self.backward = RasterBackward(
             commands, kernels, rasterizer=self.rasterizer, primitive=b.primitive,
             raster=b.raster, backward=b.backward, gradients=b.gradients,
-            image_gradient=b.loss.image_gradient, tracking=b.densification, sh=b.sh,
+            image_gradient=b.loss.image_gradient, tracking=b.densification, sh=b.sh, depth=b.depth,
             scan=self.scan, capacity=capacity, max_sort_pairs=self.max_sort_pairs,
             per_splat=self.use_persplat_backward, per_bucket=self.use_flat_bucket_backward,
             stbn_compacted=self.stbn_config.backward_compacted,
@@ -357,6 +405,8 @@ class TrainingPipeline:
             self.peak.reset()
             if self.ppisp is not None:
                 self.ppisp.reset()
+            if self.warp is not None:
+                self.warp.reset()
         if self.buffers.sh_enabled:
             if (not self.viewer_only and reset_optimizer) or features_rest is None:
                 self.primitives.clear_features_rest()
@@ -385,6 +435,16 @@ class TrainingPipeline:
             **self._allocation_sizes())
         self._build_components()
 
+    def grow_sort_pairs(self, max_sort_pairs: int) -> None:
+        """Make room for ``max_sort_pairs`` tile pairs in a training pipeline, keeping its state (#120)."""
+        assert not self.viewer_only, "the viewer re-allocates with resize()"
+        if max_sort_pairs <= self.max_sort_pairs:
+            return
+        self.runtime.wait_for_idle()  # no recorded pass may still use the buffers released here
+        buffers.grow_pair_buffers(self.device, self.shared_data_module, self.buffers, max_sort_pairs)
+        self.max_sort_pairs = max_sort_pairs
+        self.backward.max_sort_pairs = max_sort_pairs
+
     def restore(self, old: buffers.GaussianBuffers) -> None:
         """Go back to the buffers from before a :meth:`resize` that failed, with their sizes set again."""
         self.buffers = old
@@ -404,14 +464,29 @@ class TrainingPipeline:
         self.shared_data_module = _module_for_reflection(self.device, self.slang_session)
 
     def record_forward(self, camera: Camera, contextual: IterationContextualVariables) -> None:
-        self.rasterizer.record(camera, contextual)
+        if self.depth_points is None:
+            self.rasterizer.record(camera, contextual)
+            return
+        # With a depth loss the forward also writes the depth and the median's splat (#52).
+        raster = self.rasterizer
+        raster.depth, raster.depth_origin = True, 0.0
+        try:
+            raster.record(camera, contextual)
+        finally:
+            raster.depth = False
 
     def record_loss(self, contextual: IterationContextualVariables, *,
-                    rendered: spy.Texture | None = None) -> None:
+                    rendered: spy.Texture | None = None, target: spy.Texture | None = None) -> None:
+        """``target``: what the loss compares with instead of the active photo (the photo through the
+        calibration warp, #77)."""
         self.targets.flush()
         self.loss.record(rendered=self.buffers.raster.output_image if rendered is None else rendered,
-                         target=self.targets.active,
+                         target=self.targets.active if target is None else target,
                          stbn_kwargs=self._stbn_kwargs(contextual))
+        if self.depth_points is not None:
+            self.depth_points.record(camera=self.rasterizer.camera_buffer,
+                                     depth_origin=self.rasterizer.depth_origin,
+                                     stbn_kwargs=self._stbn_kwargs(contextual))
 
     def record_backward(self, contextual: IterationContextualVariables, step: int | None = None) -> None:
         """``step`` is the training step being taken (the Adam step that follows); the dead-splat tracking
@@ -429,7 +504,7 @@ class TrainingPipeline:
         if variables is not None and variables.structure_tensor_texture is not None:
             structure = variables.structure_tensor_texture
             if not isinstance(structure, spy.Texture):
-                structure = self.targets.structure_texture(structure)
+                structure = self.targets.structure_texture(structure, self._loss_target)
             kwargs = dict(variables.structure_kwargs or {})
             if kwargs.get("pass_idx") is None:
                 kwargs["pass_idx"] = self.iteration
@@ -448,8 +523,9 @@ class TrainingPipeline:
         self.set_extinction_hardness(contextual.hardness_value)
         self.set_active_sh_degree(contextual.sh_degree)
         step = self.iteration
-        ppisp = self.ppisp
+        ppisp, warp = self.ppisp, self.warp
         slot = ppisp.slot(contextual.ppisp_view_index, step) if ppisp is not None else None
+        warp_slot = warp.slot(contextual.ppisp_view_index, step) if warp is not None else None
         output = self.buffers.raster.output_image
         gradient = self.buffers.loss.image_gradient
         group = self.commands.marker_group
@@ -457,24 +533,57 @@ class TrainingPipeline:
         with self.commands.recording("train_step"):
             with group("forward"):
                 self.record_forward(camera, contextual)
+                self._record_sort_stats_copy()
             with group("loss"):
-                rendered = ppisp.record_forward(output, slot) if slot is not None else output
-                self.record_loss(contextual, rendered=rendered)
+                rendered = ppisp.record_forward(output, slot, step) if slot is not None else output
+                self._loss_target = None
+                if warp_slot is not None:
+                    self.targets.flush()
+                    self._loss_target = warp.record_target(self.targets.active, rendered, warp_slot, camera)
+                self.record_loss(contextual, rendered=rendered, target=self._loss_target)
             with group("backward"):
+                # The warp reads the loss's gradient on the photo's own colours, before the ISP's backward
+                # rewrites it for the render.
+                if warp_slot is not None:
+                    warp.record_accumulate(rendered, gradient, warp_slot)
                 if slot is not None:
-                    ppisp.record_backward(output, gradient, slot)
+                    ppisp.record_backward(output, gradient, slot, step)
                 self.record_backward(contextual)
             if not self.fused_step:  # The fused step adds the regularizers itself (#94).
                 with group("regularization"):
                     self.regularizer.record()
             if not read_stats:
                 self._record_adam(lrs, contextual, slot, step)
+            if warp_slot is not None:
+                warp.record_solve(warp_slot)
         if read_stats:
             # Debug: read the gradients before Adam consumes them, then step.
             self.runtime.wait_for_idle()
             self.colour_grad_stats = (step + 1, colour_gradient_statistics(self, contextual.sh_degree, camera.view_matrix))
             with self.commands.recording("train_step_adam"):
                 self._record_adam(lrs, contextual, slot, step)
+
+    def _record_sort_stats_copy(self) -> None:
+        """Copy the pair sort's statistics into this step's slot of a host-readable ring (#120): once the queue
+        limiter has waited for a step, its copy is read without waiting for the steps still running."""
+        if self._sort_stats_ring is None:
+            self._sort_stats_ring = self.device.create_buffer(
+                size=8 * SORT_STATS_RING, usage=spy.BufferUsage.copy_destination,
+                memory_type=spy.MemoryType.read_back, label="sort_stats_ring")
+        slot = self.steps_recorded % SORT_STATS_RING
+        self.commands.batch.encoder.copy_buffer(self._sort_stats_ring, 8 * slot,
+                                                self.buffers.sort.stats.storage, 0, 8)
+        self.steps_recorded += 1
+
+    def sort_stats_of_step(self, ago: int) -> tuple[int, int] | None:
+        """``(most pairs a view needed, sorts that dropped pairs)`` up to the step recorded ``ago`` steps before the
+        last one, or None before that step. The caller makes sure that step has finished on the GPU."""
+        index = self.steps_recorded - 1 - ago
+        if self._sort_stats_ring is None or index < 0 or ago >= SORT_STATS_RING:
+            return None
+        words = self._sort_stats_ring.to_numpy().view(np.uint32)
+        slot = index % SORT_STATS_RING
+        return int(words[2 * slot]), int(words[2 * slot + 1])
 
     def _record_adam(self, lrs: AdamLRs, contextual: IterationContextualVariables, slot, step: int) -> None:
         with self.commands.marker_group("adam"):

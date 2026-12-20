@@ -2,6 +2,62 @@
 
 Each release's section here is the top of its release page on GitHub.
 
+## 0.5.25
+
+This version is for Windows. The Mac app stays at 0.5.2 for now.
+
+**Better**
+- **Training needs about 140 MB less graphics memory on every scene,** with the same quality and the same speed. The scratch space that densification uses between steps now lives inside the rasterizer's per-tile buffer, which is free between steps: about 53 bytes less per splat. Peak graphics memory against 0.5.24: Charlie 4,428 to 4,289 MB, Papi 3,477 to 3,338 MB, Paestum 4,408 to 4,271 MB, Frana 13,164 to 13,027 MB (#121).
+- **A view that needs more tile pairs than there is room for no longer loses splats for the rest of the run.** Training checks after every step, without waiting for the graphics card, how many pairs of splat and screen tile the views needed. When a view used more than 90 % of the room, the buffers grow before the next views need it. With the room forced down to a third of what Papi needs, 5 renders in the whole run missed splats instead of 168. On the benchmark scenes the room is already enough, so nothing changes there (#120).
+- The memory report at the end of training also gives the most splats any view saw against the capacity: 72 % on Charlie and 78 % on Frana (#119).
+
+## 0.5.24
+
+This version is for Windows. The Mac app stays at 0.5.2 for now.
+
+**New**
+- **Training can hold the surface to the alignment's points.** The trainer's `--depth-points WEIGHT` pulls the depth each photo renders toward the 3D points the alignment saw in that photo (#52). It is off by default, and with it off training is the same as in 0.5.23. The weight that does something is 1000. On Charlie it keeps the colour of the held-out photos the same (23.91 dB) and brings their rendered depth closer to the alignment's points: the median error goes from 0.38% to 0.23% of the distance. The surface model and the mesh get only slightly closer to the reference survey's points (median 0.41 m to 0.40 m), so it tightens surfaces that were already close and does not remove large errors. See [meshes](docs/meshes.md).
+- The rendered depth now has a gradient, the groundwork for more geometry losses (#50).
+
+## 0.5.23
+
+This version is for Windows. The Mac app stays at 0.5.2 for now.
+
+**Better**
+- **Training sees the whole scene.** The reconstruction region no longer limits training. Photos that missed it were dropped, the start points were cut to it, the photos were masked outside it and only splats inside it could grow. Kept out of training, the surroundings were imitated by splats inside the region, as floaters. Now every photo and every point train, and the region cuts only what comes out: the finished model, the orthophoto, the surface model and the views. Survey tiles that miss the region are still not trained, and refining a cut model starts its surroundings from the aligned points. Old projects and their regions open as before.
+
+  PSNR on the held-out photos inside the region, as Studio draws it by default and with a region half its size, against 0.5.16:
+
+  | Dataset | Default region | Half the size |
+  |---|---|---|
+  | Charlie | +0.08 dB | +2.25 dB |
+  | Paestum | +3.26 dB | +3.49 dB |
+  | Frana | +0.41 dB | +0.79 dB |
+
+  The smaller the region, the more it gains. Studio's interactive refine of a region, with its clip box, is unchanged.
+- Without a region, alignment, training and their results are unchanged from 0.5.22.
+
+## 0.5.22
+
+This version is for Windows. The Mac app stays at 0.5.2 for now.
+
+**New**, both off by default:
+- **Local photo corrections** (`--ppisp-grid`, in Settings). Each photo gets a small grid of corrections over its own area and brightness, on top of its exposure and colour: a sky exposed differently from the ground, a cloud shadow on one photo and not the next, a camera that treats shadows and highlights differently from photo to photo. The model no longer has to explain those with floaters or view-dependent colour (#76).
+- **Calibration warp** (`--calibration-warp`). Each photo may move onto the render by a small smooth warp, at most 3 pixels: rolling shutter, gimbal motion, a camera that the alignment left half a pixel off. Edges stay sharp instead of splitting the difference between photos. A larger shift is a pose error and stays visible in the run's report (#77).
+- **Held-out scores with each photo aligned** (`--eval-align`): each test photo is first warped onto its render, so a run with the calibration warp is not judged on misalignment that the training photos no longer have. On by itself when the warp trained.
+
+**When to turn them on.** On the balanced preset, 3000 steps, against both off (mean of two seeds):
+
+| Dataset | Local corrections | Calibration warp | Both |
+|---|---|---|---|
+| Charlie | −0.01 dB | +0.07 dB | +0.05 dB |
+| Papi | +0.20 dB | +0.29 dB | +0.47 dB |
+| Paestum | −0.07 dB | −0.15 dB | −0.23 dB |
+
+The warp helps where photos disagree with the calibration by a fraction of a pixel, drone flights like Charlie and Papi; with each test photo aligned it gains on all three (+0.30, +0.41, +0.16 dB). The local corrections helped on Papi only; try them where the light changes across a photo, and check the held-out scores. Neither helps everywhere yet, so both stay off.
+
+**Cost.** On an RTX 4090, Charlie trains at 4.8 ms per step; the local corrections add 25% to that, the warp 8%, and a few tens of MB of graphics memory. With both off, training and its results are the same as 0.5.21.
+
 ## 0.5.21
 
 This version is for Windows. The Mac app stays at 0.5.2 for now.

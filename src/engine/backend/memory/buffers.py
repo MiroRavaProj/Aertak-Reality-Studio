@@ -5,7 +5,7 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 
 import numpy as np
 import slangpy as spy
@@ -41,6 +41,14 @@ ETA_ACCUM_COMPONENTS = ("n_high", "n_low", "max_x", "max_y", "max_z")
 DEFAULT_MAX_SORT_PAIRS = 16_776_960
 PPISP_PARAMS = 12  # shaders/losses/ppisp.slang and engine/common/isp.py
 PPISP_GRADIENT_SHARDS = 64
+# The per-photo bilateral grid (#76), as shaders/losses/ppisp.slang has it: 16 x 16 x 8 cells of 9 values; per
+# cell 10 sums (the 9 gradients and a weight), in 4 shards.
+PPISP_GRID_CELLS = 16 * 16 * 8
+PPISP_GRID_CHANNELS = 9
+PPISP_GRID_SUMS = PPISP_GRID_CHANNELS + 1
+PPISP_GRID_SHARDS = 4
+# The calibration warp (#77), as shaders/losses/calibration_warp.slang has it: 5 sums per control point.
+WARP_SUMS = 5
 # A view distance no camera has set yet (common/view_size.slang).
 VIEW_DISTANCE_UNSEEN = 0xFFFFFFFF
 DEAD_RULES = 3   # the dead-splat counters: peak weight, not rendered, not finite
@@ -142,6 +150,8 @@ class RasterResources:
     # Splats sorted front to back once per view; pairs are then emitted in that order.
     depth_sort: SortResources
     depth_count: spy.Tensor
+    # [splats the current view sees, most any view saw]: counted when the pairs are laid out (#119 #122).
+    visible_stats: spy.Tensor
     tile_count_by_depth: spy.Tensor
     pair_offset_by_depth: spy.Tensor
     tile_start: spy.Tensor
@@ -182,6 +192,14 @@ class GradientResources:
 
 
 @dataclass
+class DepthResources:
+    """The depth losses' images (#50, #52): the forward's depth, its median's splat and dL/d(median depth)."""
+    image: spy.Texture                # rg32_float (sum w_i d_i, median depth), forward_depth.slang
+    median_slot: spy.Texture          # r32_uint, the median's splat: its place in the tile's list + 1
+    gradient: spy.Texture             # r32_float, dL/d(median depth), written by the depth loss
+
+
+@dataclass
 class LossResources:
     target_image: spy.Texture         # rgba8_unorm sRGB
     image_gradient: spy.Texture       # dL/dC
@@ -196,6 +214,11 @@ class PpispResources:
     params: spy.Tensor             # one row per training view, then the parameter mean
     moments: spy.Tensor
     gradients: spy.Tensor          # sharded sums for the active view
+    # The bilateral grid (#76), one element each when it is off.
+    grid_cells: spy.Tensor | None = None       # one grid per view
+    grid_accumulator: spy.Tensor | None = None # AdaGrad, per view
+    grid_gradients: spy.Tensor | None = None   # sharded sums for the active view
+    grid_step: spy.Tensor | None = None        # the active view's step, and its cells' weights
 
 
 @dataclass
@@ -296,11 +319,13 @@ class GaussianBuffers:
     gradients: GradientResources | None = None
     loss: LossResources | None = None
     ppisp: PpispResources | None = None
+    warp: WarpResources | None = None
     adam: AdamResources | None = None
     densification: DensificationResources | None = None
     mip: MipResources | None = None
     eta: EtaResources | None = None
     structure: StructureSplitResources | None = None
+    depth: DepthResources | None = None   # only with a depth loss
 
     @property
     def num_tiles(self) -> int:
@@ -390,14 +415,19 @@ def scratch_resource_bytes(types: _ShaderTypes, max_splats: int,
     return max(candidates)
 
 
-def _make_scratch_arena(allocator: _Alloc, types: _ShaderTypes,
-                        max_splats: int, sh_rest_floats: int) -> ScratchArena:
-    nbytes = scratch_resource_bytes(types, max_splats, sh_rest_floats)
-    n_uints = (nbytes + 3) // 4
-    buf = allocator.uint_buffer("densification.scratch_arena", n_uints)
+def _make_scratch_arena(allocator: _Alloc, nbytes: int, checkpoints: spy.Tensor) -> ScratchArena:
+    """The arena, inside the raster checkpoints' buffer (#121)."""
     return ScratchArena(
-        buffer=buf, capacity_bytes=n_uints * 4,
+        buffer=checkpoints, capacity_bytes=(nbytes + 3) // 4 * 4,
         copy_dispatch_args=allocator.indirect_buffer("densification.arena_copy_args"))
+
+
+def _checkpoint_records(max_sort_pairs: int, num_tiles: int, arena_bytes: int) -> int:
+    """uint2 records of the raster checkpoints, enough to hold the scratch arena too (``arena_bytes``, 0: none).
+
+    They share one buffer (#121): the checkpoints live from a step's forward pass to its backward pass, the arena
+    only inside a densification, a Morton reorder or a compaction, which run between steps."""
+    return max(max_raster_buckets(max_sort_pairs, num_tiles) * TILE_AREA, ceil_div(arena_bytes, 8))
 
 
 def _allocate_sort(allocator: _Alloc, capacity: int, name: str = "sort",
@@ -430,6 +460,7 @@ def _allocate_depth_order(allocator: _Alloc, max_splats: int) -> dict:
     return {
         "depth_sort": _allocate_sort(allocator, max_splats, "depth_sort"),
         "depth_count": allocator.uint_buffer("depth_count", 1),
+        "visible_stats": allocator.uint_buffer("visible_stats", 2),
         "tile_count_by_depth": allocator.uint_buffer("tile_count_by_depth", max_splats),
         "pair_offset_by_depth": allocator.uint_buffer("pair_offset_by_depth", max_splats),
     }
@@ -454,6 +485,31 @@ def _all_clusters_visible(allocator: _Alloc, max_splats: int) -> spy.Tensor:
     return visible
 
 
+@dataclass
+class WarpResources:
+    """The calibration warp (#77)."""
+    table: spy.Tensor              # per view, n x n displacements in milliradians (float2)
+    sums: spy.Tensor               # the active view's Gauss-Newton sums per control point
+    warped: spy.Texture            # the photo through the warp, which the loss reads (rgba16_float)
+
+
+def _allocate_warp(allocator, view_count: int, grid: int) -> WarpResources:
+    # 8 B per pixel for the warped photo, 8 B per control point and view (648 B at 9 x 9).
+    return WarpResources(
+        table=allocator.typed_buffer("warp.table", "float2", view_count * grid * grid),
+        sums=allocator.fixed_buffer("warp.sums", grid * grid * WARP_SUMS),
+        warped=allocator.tex(spy.Format.rgba16_float, "warp.warped"),
+    )
+
+
+def allocate_warp(device: spy.Device, session, width: int, height: int, view_count: int,
+                  grid: int) -> WarpResources:
+    """Calibration warp resources of their own, for aligning held-out photos in the evaluation (#77); the
+    fixed-point sums take the format of ``session``, the kernels' own."""
+    allocator = _Alloc(device, width, height, fixed_point_format(session).buffer_dtype)
+    return _allocate_warp(allocator, view_count, grid)
+
+
 def _tile_grid(width: int, height: int) -> tuple[int, int]:
     return ceil_div(width, TILE_WIDTH), ceil_div(height, TILE_HEIGHT)
 
@@ -470,10 +526,14 @@ def allocate(
     _allocator=None,
     *,
     ppisp_view_count: int = 0,
+    ppisp_grid: bool = False,
+    warp_view_count: int = 0,
+    warp_grid: int = 9,
     view_size: bool = False,
     peak_weight: bool = False,
     last_rendered: bool = False,
     geometry_gradients: bool = True,
+    depth_gradients: bool = False,
 ) -> GaussianBuffers:
     """Allocate everything forward, backward, Adam and densification use.
 
@@ -482,6 +542,8 @@ def allocate(
     fused step.
 
     ``view_size``: keep each splat's nearest camera distance for the view-relative size limit (8 B per splat).
+
+    ``depth_gradients``: a depth loss is on (#52): the depth seed per splat and three images.
     """
     types = _reflect_types(shared_data_module)
     fixed_dtype = fixed_point_format(shared_data_module or device).buffer_dtype
@@ -502,8 +564,9 @@ def allocate(
     bucket_count = allocator.uint_buffer("bucket_count", num_tiles)
     bucket_offsets = allocator.uint_buffer("bucket_offsets", num_tiles)
     bucket_offset_total = allocator.uint_buffer("bucket_offset_total", 1)
-    raster_checkpoints = allocator.typed_buffer(
-        "raster_checkpoints", "uint2", max_buckets * TILE_AREA)
+    arena_bytes = scratch_resource_bytes(types, max_splats, sh_rest_floats)
+    raster_checkpoints = allocator.typed_buffer("raster_checkpoints", "uint2", _checkpoint_records(
+        max_sort_pairs, num_tiles, arena_bytes))
     backward = BackwardResources(
         live_bucket_count=allocator.uint_buffer("live_bucket_count", num_tiles),
         live_bucket_offsets=allocator.uint_buffer("live_bucket_offsets", num_tiles),
@@ -530,12 +593,28 @@ def allocate(
             moments=allocator.typed_buffer("ppisp.moments", "float", ppisp_view_count * PPISP_PARAMS * 2),
             gradients=allocator.fixed_buffer("ppisp.gradients", PPISP_GRADIENT_SHARDS * PPISP_PARAMS),
         )
+        # 147 KiB per view for the bilateral grid (#76): its cells and AdaGrad's accumulator.
+        grid_values = ppisp_view_count * PPISP_GRID_CELLS * PPISP_GRID_CHANNELS if ppisp_grid else 1
+        ppisp.grid_cells = allocator.typed_buffer("ppisp.grid_cells", "float", grid_values)
+        ppisp.grid_accumulator = allocator.typed_buffer("ppisp.grid_accumulator", "float", grid_values)
+        ppisp.grid_gradients = allocator.fixed_buffer(
+            "ppisp.grid_gradients", PPISP_GRID_SHARDS * PPISP_GRID_CELLS * PPISP_GRID_SUMS if ppisp_grid else 1)
+        ppisp.grid_step = allocator.typed_buffer(
+            "ppisp.grid_step", "float", PPISP_GRID_CELLS * PPISP_GRID_SUMS if ppisp_grid else 1)
+    warp = _allocate_warp(allocator, warp_view_count, warp_grid) if warp_view_count else None
     grad_params = {name: allocator.fixed_buffer(
                        f"grad_buffers[{name}]",
                        max_splats if geometry_gradients or name not in GRAD_GEOMETRY_COMPONENTS else 1)
                    for name in GRAD_SCALAR_COMPONENTS}
+    seed_names = GRAD_2D_SEED_COMPONENTS + (("depth",) if depth_gradients else ())
     grad_seeds = {name: allocator.fixed_buffer(f"grad_2d_seed_buffers[{name}]", max_splats)
-                  for name in GRAD_2D_SEED_COMPONENTS}
+                  for name in seed_names}
+    depth = None
+    if depth_gradients:
+        depth = DepthResources(
+            image=allocator.tex(spy.Format.rg32_float, "depth_image"),
+            median_slot=allocator.tex(spy.Format.r32_uint, "median_slot"),
+            gradient=allocator.tex(spy.Format.r32_float, "dL_dM"))
     adam_state = allocator.typed_buffer("adam.state", types.adam, max_splats)
 
     grad_mean_2d_mag = allocator.fixed_buffer("densification.grad_mean_2d_mag", max_splats)
@@ -549,7 +628,7 @@ def allocate(
     filter_3d = allocator.typed_buffer("primitive.filter_3d", "float", max_splats)
     primitive = PrimitiveStorage(primitive_values, active_count, filter_3d, types.gaussian_layout)
 
-    scratch_arena = _make_scratch_arena(allocator, types, max_splats, sh_rest_floats)
+    scratch_arena = _make_scratch_arena(allocator, arena_bytes, raster_checkpoints)
     actions = allocator.uint_buffer("densification.actions", max_splats)
     valid_mask = allocator.uint_buffer("densification.valid_mask", max_splats)
     scan = _allocate_scan(allocator, max_splats, with_work=True)
@@ -638,6 +717,7 @@ def allocate(
     active_count.storage.copy_from_numpy(np.zeros(1, dtype=np.uint32))
     sort.stats.storage.copy_from_numpy(np.zeros(2, dtype=np.uint32))
     raster.depth_sort.stats.storage.copy_from_numpy(np.zeros(2, dtype=np.uint32))
+    raster.visible_stats.storage.copy_from_numpy(np.zeros(2, dtype=np.uint32))
 
     return GaussianBuffers(
         max_splats=max_splats, max_sort_pairs=max_sort_pairs, width=width, height=height,
@@ -645,7 +725,7 @@ def allocate(
         primitive=primitive, scan=scan, sort=sort, raster=raster, sh=sh,
         backward=backward, gradients=gradients, loss=loss, adam=adam,
         densification=densification, mip=mip, eta=eta, structure=structure,
-        ppisp=ppisp,
+        ppisp=ppisp, warp=warp, depth=depth,
     )
 
 
@@ -717,12 +797,51 @@ def allocate_viewer(
     active_count.storage.copy_from_numpy(np.zeros(1, dtype=np.uint32))
     sort.stats.storage.copy_from_numpy(np.zeros(2, dtype=np.uint32))
     raster.depth_sort.stats.storage.copy_from_numpy(np.zeros(2, dtype=np.uint32))
+    raster.visible_stats.storage.copy_from_numpy(np.zeros(2, dtype=np.uint32))
 
     return GaussianBuffers(
         max_splats=max_splats, max_sort_pairs=max_sort_pairs, width=width, height=height,
         num_tiles_x=num_tiles_x, num_tiles_y=num_tiles_y,
         primitive=primitive, scan=scan, sort=sort, raster=raster, sh=sh,
     )
+
+
+def pair_buffer_bytes(max_sort_pairs: int, num_tiles: int, max_splats: int) -> int:
+    """Bytes of the buffers sized by the pair capacity: the sort's ping-pong halves and pass histogram, the
+    raster checkpoints and the live bucket list. The sort's 64-bit key words are one per splat, not per pair."""
+    max_buckets = max_raster_buckets(max_sort_pairs, num_tiles)
+    sort_words = 4 * max_sort_pairs + 256 * ceil_div(max_sort_pairs, RADIX_PART_SIZE)
+    return 4 * sort_words + 8 * max_buckets * TILE_AREA + 8 * max_buckets
+
+
+def grow_pair_buffers(device: spy.Device, shared_data_module: spy.Module, b: GaussianBuffers,
+                      max_sort_pairs: int) -> None:
+    """Give a training pipeline's pair buffers room for ``max_sort_pairs`` pairs, in place (#120).
+
+    Every pass reads these buffers from the resource objects when it is recorded, so replacing the tensors inside
+    the objects is enough. Their contents do not outlive a step, except the sort's statistics, which are kept.
+    Call it with the GPU idle: the old buffers are released here."""
+    if max_sort_pairs <= b.max_sort_pairs:
+        return
+    fixed_dtype = fixed_point_format(shared_data_module or device).buffer_dtype
+    allocator = _Alloc(device, b.width, b.height, fixed_dtype)
+    old = b.sort
+    new = _allocate_sort(allocator, max_sort_pairs, wide_capacity=b.max_splats)
+    new.stats.storage.copy_from_numpy(old.stats.storage.to_numpy())
+    max_buckets = max_raster_buckets(max_sort_pairs, b.num_tiles)
+    arena = b.densification.scratch_arena if b.densification is not None else None
+    checkpoints = allocator.typed_buffer("raster_checkpoints", "uint2", _checkpoint_records(
+        max_sort_pairs, b.num_tiles, arena.capacity_bytes if arena is not None else 0))
+    live_buckets = (allocator.typed_buffer("live_buckets", "uint2", max_buckets)
+                    if b.backward is not None else None)
+    for field in fields(SortResources):
+        setattr(old, field.name, getattr(new, field.name))
+    b.raster.raster_checkpoints = checkpoints
+    if arena is not None:
+        arena.buffer = checkpoints
+    if live_buckets is not None:
+        b.backward.live_buckets = live_buckets
+    b.max_sort_pairs = max_sort_pairs
 
 
 class _AllocationCounter:
@@ -737,7 +856,7 @@ class _AllocationCounter:
 
     def typed_buffer(self, label, dtype, *shape):
         from types import SimpleNamespace
-        stride = ({"uint": 4, "int": 4, "float": 4, "int64_t": 8, "uint2": 8, "float4": 16}[dtype]
+        stride = ({"uint": 4, "int": 4, "float": 4, "int64_t": 8, "uint2": 8, "float2": 8, "float4": 16}[dtype]
                   if isinstance(dtype, str)
                   else int(dtype.buffer_layout.reflection.stride))
         size = int(np.prod(shape)) * stride
@@ -759,7 +878,10 @@ class _AllocationCounter:
         self.total += self.pixels * {
             spy.Format.rgba32_float: 16,
             spy.Format.rgba8_unorm: 4,
+            spy.Format.rgba16_float: 8,
+            spy.Format.rg32_float: 8,
             spy.Format.r32_uint: 4,
+            spy.Format.r32_float: 4,
         }[fmt]
 
 

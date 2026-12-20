@@ -51,7 +51,6 @@ class SimpleDensifier(Densifier):
             allow_scale_prune=1 if allow_scale_prune else 0,
             min_blend_weight=float(min_blend_weight),
             **self._dead_test(),
-            **self._focus,
             max_splats=self._capacity)
         self._snapshot_count(primitive.active_count, r.pre_count)
 
@@ -130,7 +129,6 @@ class SimpleDensifier(Densifier):
                 min_opacity=RECYCLE_MIN_OPACITY,
                 seed=int(tick.seed) & 0xFFFFFFFF,
                 step=int(tick.step) & 0xFFFFFFFF,
-                **self._focus,
                 max_splats=capacity)
             # 32-bit keys: four passes, so the sorted pairs end in keys_lo / values and the *_alt buffers are free.
             self._snapshot_count(r.pre_count, scan.total)

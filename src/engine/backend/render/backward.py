@@ -15,6 +15,7 @@ from engine.backend.compute.passes import ComputePass
 from engine.backend.memory.buffers import (
     BackwardResources,
     DensificationResources,
+    DepthResources,
     GradientResources,
     PrimitiveStorage,
     RasterResources,
@@ -59,7 +60,7 @@ class RasterBackward(ComputePass):
                  sh: SphericalHarmonicsResources | None, scan: PrefixScan,
                  capacity: int, max_sort_pairs: int, per_splat: bool = True,
                  per_bucket: bool = True, stbn_compacted: bool = False,
-                 track_view_distance: bool = False) -> None:
+                 track_view_distance: bool = False, depth: DepthResources | None = None) -> None:
         assert per_splat or not per_bucket, \
             "use_flat_bucket_backward=True requires use_persplat_backward=True"
         if track_view_distance and not per_splat:
@@ -80,11 +81,13 @@ class RasterBackward(ComputePass):
         self._backward = backward
         self._gradients = gradients
         self._image_gradient = image_gradient
+        # A depth loss's images (#52); the kernels then have RASTER_DEPTH and bind them.
+        self._depth = depth
         self._tracking = tracking
         self._sh = sh
         self._scan = scan
         self._capacity = capacity
-        self._max_sort_pairs = max_sort_pairs
+        self.max_sort_pairs = max_sort_pairs
         self.per_splat = per_splat
         self.per_bucket = per_bucket
         self._stbn_compacted = stbn_compacted
@@ -171,7 +174,13 @@ class RasterBackward(ComputePass):
             grad_color_b=grads["color_b"].storage,
             grad_2d_x_iter=self._gradients.screen_x.storage,
             grad_2d_y_iter=self._gradients.screen_y.storage,
+            **self._depth_kwargs(),
         )
+
+    def _depth_kwargs(self) -> dict:
+        if self._depth is None:
+            return {}
+        return {"dL_dM_texture": self._depth.gradient, "median_slot": self._depth.median_slot}
 
     def _record_blend(self, stbn_kwargs: dict, backward_stbn: dict, tracking: dict,
                       hardness: float) -> None:
@@ -201,7 +210,7 @@ class RasterBackward(ComputePass):
                     thread_count=[1, 1, 1],
                     live_bucket_total=live.live_bucket_total.storage,
                     dispatch_args=live.dispatch_args.storage,
-                    max_buckets=max_raster_buckets(self._max_sort_pairs, num_tiles))
+                    max_buckets=max_raster_buckets(self.max_sort_pairs, num_tiles))
             self._dispatch_indirect(k.backward_persbucket, "backward_persbucket",
                 args_buf=live.dispatch_args,
                 live_buckets=live.live_buckets.storage,

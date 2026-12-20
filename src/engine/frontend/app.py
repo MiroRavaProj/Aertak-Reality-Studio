@@ -19,7 +19,6 @@ from typing import Any
 import numpy as np
 import slangpy as spy
 
-from engine.backend.densify.morton import morton_bounds
 from engine.backend.densify.structure_tensor import StructureTensor
 from engine.backend.memory.budget import (
     GIB, allocated_bytes, available_bytes, fit_capacity, host_memory_bytes, in_use, max_buffer_bytes)
@@ -30,13 +29,16 @@ from engine.backend.render.pipeline import (
     _module_for_reflection,
     estimate_pipeline_bytes,
     estimate_pipeline_largest_buffer,
+    next_sort_pairs,
 )
 from engine.config.config import (
     MIP_MIN_DEPTH_PER_EXTENT,
     POSITION_UNIT_PER_EXTENT,
     tracking_buffers,
     DensificationProperties,
+    IspConfig,
     IterationContextualVariables,
+    WarpConfig,
     StbnVariables,
 )
 from engine.config.config_types import DensificationMode, LearningRateRecipe
@@ -126,10 +128,6 @@ class TrainingRuntime:
     reporter: "TrainingReporter"
 
 
-# With less than this of the points in it, a region leaves out much of what its photos show.
-TIGHT_REGION = 0.75
-
-
 class TrainingApplication:
     """Owns the prepare -> train -> finish lifecycle of one experiment."""
 
@@ -160,9 +158,6 @@ class TrainingApplication:
         self.appearance_schedule: AppearanceSchedule | None = None
         self.refine_seed: dict | None = None
         self.refine_cameras: tuple[int, ...] | None = None
-        # contains(points) -> mask, pixels(camera) -> mask | None, shown(points, cameras) -> mask,
-        # box (centre, half size, degrees about z): train on that part only.
-        self.region: Any = None
         # An engine.data.sky.SkyTargets: the sky is kept empty instead of being learned.
         self.sky: Any = None
 
@@ -200,8 +195,6 @@ class TrainingApplication:
         self.scene_context = scene = load_scene_context(self.args, prepared)
         if self.refine_seed is not None:
             self.scene_context = scene = self._apply_refine(scene)
-        elif self.region is not None:
-            self.scene_context = scene = self._apply_region(scene)
         from engine.frontend.settings import SceneScale, apply_scene_scale, scale_summary
         scale = SceneScale(images=scene.camera_count,
                            points=int(scene.colmapScene.initial_points["means"].shape[0]))
@@ -249,50 +242,14 @@ class TrainingApplication:
             print(f"[refine] region: {len(train)} of {len(scene.train_indices)} training cameras "
                   "see the clip box", flush=True)
         count = int(np.asarray(seed["means"]).shape[0])
-        if self.region is not None:
-            from engine.frontend.refine import with_points
-            points = scene.colmapScene.initial_points
-            if self.region.contains(np.asarray(points["means"])).mean() < TIGHT_REGION:
-                from engine.data.stereo import seed_from_stereo  # The photos' own points are few on plain walls.
-                seed_from_stereo(scene.colmapScene, train)
-            behind = self._around_region(points, colmap.images, train)
-            around = int(len(behind["means"]))
-            if around:
-                colmap = dc_replace(colmap, initial_points=with_points(seed, behind))
-                self.args.max_splats += around
-                count += around
-                print(f"[region] {around:,} points outside show around it", flush=True)
         print(f"[refine] starting from the trained model: {count:,} splats at "
               f"{scene.width}x{scene.height}", flush=True)
         return dc_replace(scene, colmapScene=colmap, initial_gaussian_count=count,
                           train_indices=train, test_indices=test)
 
-    def _around_region(self, points: dict, images, indices) -> dict:
-        """The points outside the region that these photos show around and behind what is inside.
-        Without them, splats inside would imitate what is behind."""
-        means = np.asarray(points["means"])
-        keep = ~self.region.contains(means)
-        keep[keep] = self.region.shown(means[keep], [images[i].camera for i in indices])
-        return {k: np.asarray(v)[keep] for k, v in points.items()}
-
-    def _apply_region(self, scene):
-        """Start from the points inside the region, and those outside that the photos show around it."""
-        points = scene.colmapScene.initial_points
-        inside = self.region.contains(np.asarray(points["means"]))
-        if inside.all() or not inside.any():
-            return scene
-        around = self._around_region(points, scene.colmapScene.images, scene.train_indices)
-        points = {k: np.concatenate([np.asarray(v)[inside], around[k]]) for k, v in points.items()}
-        low, high = morton_bounds(points["means"])
-        count = len(points["means"])
-        print(f"[region] {int(inside.sum()):,} of {len(inside):,} points are inside; "
-              f"{len(around['means']):,} outside show around it", flush=True)
-        return replace(scene, colmapScene=replace(scene.colmapScene, initial_points=points),
-                       initial_gaussian_count=count, morton_min=low, morton_max=high)
-
     def _pack_target(self, index: int) -> np.ndarray:
-        """A photo as the loss reads it: transparent (ignored) where it cannot show the region,
-        half transparent (to be left empty) in the sky."""
+        """A photo as the loss reads it: half transparent (to be left empty) in the sky, transparent
+        (ignored) where a panorama face shows what is hidden below it."""
         packed = self._pipeline.targets.pack(self._targets.srgb[index])
         if self.sky is not None and self.args.w_alpha <= 0:
             entry = self._sceneContext.colmapScene.images[index]
@@ -312,11 +269,6 @@ class TrainingApplication:
             if shown is not None and not shown.all():  # A part-sphere panorama's face (#57).
                 packed = packed.copy()
                 packed[~shown, 3] = 0
-        if self.region is not None and self.args.w_alpha <= 0:
-            mask = self.region.pixels(self._sceneContext.colmapScene.images[index].camera)
-            if mask is not None:
-                packed = packed.copy()
-                packed[~mask, 3] = 0
         return packed
 
     def _find_sky(self) -> None:
@@ -499,10 +451,18 @@ class TrainingApplication:
         return summary
 
     def _write_appearance(self) -> None:
-        """appearance.json: each training photo's fitted ISP as it was used, kept after training (#75)."""
+        """appearance.json: each training photo's fitted ISP as it was used, kept after training (#75); the
+        bilateral grids (#76) as appearance_grid.npy and the calibration warp (#77) as calibration_warp.json."""
+        self._write_calibration_warp()
         ppisp = getattr(self._pipeline, "ppisp", None)
         if ppisp is None:
             return
+        if ppisp.config.grid:
+            grids = ppisp.read_grid()
+            np.save(self.paths.root / "appearance_grid.npy", grids.astype(np.float16))
+            spread = grids[..., 0].reshape(len(grids), -1).std(axis=1)
+            print(f"[appearance] bilateral grids: exposure spread within a photo {np.median(spread):.3f} stops "
+                  f"median, {spread.max():.3f} largest -> appearance_grid.npy", flush=True)
         from engine.frontend.appearance import appearance_record, write_appearance
         images = self._sceneContext.colmapScene.images
         record = appearance_record(ppisp, [images[i].image_name for i in ppisp.views])
@@ -513,15 +473,45 @@ class TrainingApplication:
               f"({s['exposure_min_stops']:+.2f} to {s['exposure_max_stops']:+.2f}), gauge {record['gauge']}, "
               f"colour {record['colour']} -> {path}", flush=True)
 
+    def _eval_aligned(self) -> bool:
+        """Whether the held-out scores are also taken with each photo aligned to its render (#77): 'auto' when
+        the training warped its photos."""
+        choice = getattr(self.args, "eval_align", "auto")
+        if choice == "auto":
+            return getattr(self._pipeline, "warp", None) is not None
+        return choice == "on"
+
+    def _write_calibration_warp(self) -> None:
+        warp = getattr(self._pipeline, "warp", None)
+        if warp is None:
+            return
+        images = self._sceneContext.colmapScene.images
+        report = warp.report()
+        for view in report["views"]:
+            view["name"] = images[view["view"]].image_name
+        report["table_mrad"] = {images[v].image_name: t.round(4).tolist()
+                                for v, t in zip(warp.views, warp.read_table())}
+        path = self.paths.root / "calibration_warp.json"
+        path.write_text(json.dumps(report, indent=1), encoding="utf-8")
+        fitted = report["views"]
+        if fitted:
+            mean = np.median([v["mean_px"] for v in fitted])
+            worst = max(fitted, key=lambda v: v["max_px"])
+            print(f"[warp] {len(fitted)} photos: median displacement {mean:.2f} px, largest "
+                  f"{worst['max_px']:.2f} px ({worst['name']}) -> {path}", flush=True)
+
     def _report_memory(self) -> dict:
         """Print and return the run's sort-pair demand, owned GPU bytes and VRAM use."""
         pipeline = self._pipeline
         peak_pairs, overflows = (
             int(v) for v in pipeline.buffers.sort.stats.storage.to_numpy().view(np.uint32))
+        # The most splats any view saw, against the capacity (#119 #122).
+        peak_visible = int(pipeline.buffers.raster.visible_stats.storage.to_numpy().view(np.uint32)[1])
         owned = sum(allocated_bytes(pipeline.buffers).values())
         summary = {"max_splats": pipeline.max_splats,
                    "max_sort_pairs": pipeline.max_sort_pairs,
                    "peak_sort_pairs": peak_pairs, "sort_overflows": overflows,
+                   "peak_visible_splats": peak_visible,
                    "targets_streamed": self._stream_targets,
                    "allocated_bytes": owned}
         measured = query_video_memory(self.device.info.adapter_name)
@@ -547,7 +537,8 @@ class TrainingApplication:
                     field.memory_usage.device for field in self.structure_textures.values() if isinstance(field, spy.Texture)),
             }
         print(f"[memory] peak sort pairs {peak_pairs:,} of "
-              f"{pipeline.max_sort_pairs:,}; pipeline buffers {owned / GIB:.2f} GiB{vram}")
+              f"{pipeline.max_sort_pairs:,}; peak visible splats {peak_visible:,} of "
+              f"{pipeline.max_splats:,}; pipeline buffers {owned / GIB:.2f} GiB{vram}")
         if overflows:
             print(f"[memory] WARNING: {overflows} sorts dropped pairs past the "
                   f"sort capacity (those renders miss splats)")
@@ -608,16 +599,27 @@ class TrainingApplication:
             initial_state=scene.colmapScene.initial_points,
             slang_session=session,
         )
-        if self._grows_only_inside(scene.colmapScene.initial_points):
-            for densifier in (self._pipeline.simple_densifier, self._pipeline.structure_densifier):
-                if densifier is not None:
-                    densifier.focus_on(*self.region.box)
         strength = getattr(self.args, "lens_strength", None)
         self._pipeline.rasterizer.natural_vignetting = self.args.natural_vignetting if strength is None else strength
         self._pipeline.mip_filter.set_cameras(
             [scene.colmapScene.images[i].camera for i in scene.train_indices])
+        if getattr(self._pipeline, "depth_points", None) is not None:
+            self._load_depth_points(scene)
         self._pipeline.colour_grad_stats_at = parse_step_list(getattr(self.args, "colour_grad_stats", ""))
         self._start_appearance(scene)
+
+    def _load_depth_points(self, scene: SceneContext) -> None:
+        """The alignment's points each training photo saw, for the depth loss (#52)."""
+        from engine.data.colmap import load_observations
+        views = load_observations(Path(self.args.scene), scene.colmapScene, scene.width, scene.height)
+        train = set(scene.train_indices)
+        views = [obs if i in train else None for i, obs in enumerate(views)]
+        kept = self._pipeline.depth_points.upload(views)
+        seen = sum(obs is not None for obs in views)
+        print(f"[depth] {kept} alignment points in {seen} of {len(train)} training photos "
+              f"(weight {self._pipeline.loss_config.depth_points_weight:g})", flush=True)
+        if kept == 0:
+            print("[depth] no alignment points with observations: the depth loss does nothing", flush=True)
 
     def _start_appearance(self, scene: SceneContext) -> None:
         """Where each photo's ISP begins: the survey-wide solve, or the cameras' exposures (#75, #78)."""
@@ -634,12 +636,6 @@ class TrainingApplication:
         if start is not None:
             ppisp.set_start(start, anchor)
         print(f"[appearance] the photos' ISP starts from {how} ({time.perf_counter() - started:.1f} s)", flush=True)
-
-    def _grows_only_inside(self, points: dict) -> bool:
-        """Whether splats around the region stay as they are: detail in them would be left out in the end.
-        Not when refining: a finished model has nothing behind it yet, and would be spoiled to make up for it."""
-        return (self.region is not None and self.refine_seed is None
-                and bool(self.region.contains(np.asarray(points["means"])).any()))
 
     def _plan_memory(self, scene: SceneContext, session: Any) -> int:
         """Fit splat capacity to the VRAM budget and return it.
@@ -661,9 +657,17 @@ class TrainingApplication:
         tracking = tracking_buffers(getattr(self._config, "dead_splats", None),
                                     regularization.opacity_weight if regularization is not None else 0.0,
                                     getattr(self._config, "view_size", None),
-                                    getattr(self._config, "mean_noise", None))
+                                    getattr(self._config, "mean_noise", None),
+                                    depth_loss=getattr(getattr(self._config, "loss", None),
+                                                       "depth_points_weight", 0.0) > 0.0)
         # The split chain keeps the 3D gradients in buffers; the fused step (#94) does not.
         tracking["geometry_gradients"] = not getattr(self._config, "fused_step", False)
+        # The bilateral grid (#76): 147 KiB per training photo.
+        tracking["ppisp_grid"] = bool(ppisp_view_count) and getattr(self._config, "isp", IspConfig()).grid
+        # The calibration warp (#77): 8 B per pixel and a few hundred bytes per photo.
+        warp = getattr(self._config, "warp", WarpConfig())
+        tracking["warp_view_count"] = len(scene.train_indices) if warp.enabled else 0
+        tracking["warp_grid"] = warp.grid
 
         def cost(capacity: int) -> int:
             shape = {"max_splats": capacity, "width": scene.width,
@@ -968,6 +972,7 @@ class TrainingApplication:
                 sceneContext.test_indices, self._targets.srgb,
                 render_dir=renders_dir,
                 with_lpips=bool(getattr(self.args, "eval_lpips", False)),
+                aligned=self._eval_aligned(),
                 progress=lambda done, total: self._publish_finalize(
                     f"held-out view {done}/{total}", 0.05 + 0.5 * done / max(total, 1)),
                 checkpoint=self._training_runtime.viewer.checkpoint,
@@ -989,6 +994,10 @@ class TrainingApplication:
                       f"(lower = edges closer to the photos); with each photo's colour taken out "
                       f"{quality['psnr_cc']:.2f} dB, SSIM {quality['ssim_cc']:.4f} (cc), "
                       f"{quality['psnr_isp']:.2f} dB (isp, other half)", flush=True)
+            if quality.get("psnr_al") is not None:
+                print(f"[quality] with each photo aligned to its render (#77): {quality['psnr_al']:.2f} dB, "
+                      f"SSIM {quality['ssim_al']:.4f}, GMSD {quality['gmsd_al']:.4f}; and its colour taken out "
+                      f"{quality['psnr_alcc']:.2f} dB, SSIM {quality['ssim_alcc']:.4f} (alcc)", flush=True)
         else:
             psnr, count = eval_test_psnr_srgb(
                 self._pipeline, sceneContext.colmapScene,
@@ -1006,6 +1015,9 @@ class TrainingApplication:
                 # The same renders with each photo's colour taken out (#73).
                 "cc": {"psnr": quality.get("psnr_cc"), "ssim": quality.get("ssim_cc"),
                        "psnr_isp": quality.get("psnr_isp"), "ssim_isp": quality.get("ssim_isp")},
+                # Each photo aligned to its render first (#77), with --eval-align.
+                "aligned": {"psnr": quality.get("psnr_al"), "ssim": quality.get("ssim_al"),
+                            "psnr_cc": quality.get("psnr_alcc"), "ssim_cc": quality.get("ssim_alcc")},
                 "detail_kept": quality.get("detail_kept"),
                 "gmsd": quality.get("gmsd"),
                 "n_gaussians": count,
@@ -1130,6 +1142,7 @@ class TrainingLoop:
         self.scene = scene
         self.targets = targets
         self.runtime = runtime
+        self._pairs_after_densify = False  # the next step reads its pair count at once (#120)
         self.densify_mode = config.densify_mode
         self.densify_config = config.densify
         self.dead_splats = config.dead_splats
@@ -1314,7 +1327,7 @@ class TrainingLoop:
                     track_rendered=self._tracks_rendered(self.training_step),
                 ),
                 contextual_stbn=self._stbn_variables(camera_index),
-                ppisp_view_index=camera_index if self.ppisp_enabled else None,
+                ppisp_view_index=camera_index,
                 opacity_reg=self._opacity_reg(self.training_step),
                 mean_noise=self.mean_noise.scale_at(self.training_step, self.learning_rates.mean_ratio(
                     learning_rates, short=self.args.lr_recipe == LearningRateRecipe.SHORT)),
@@ -1323,6 +1336,8 @@ class TrainingLoop:
 
     def _prepare_iteration(self, context: IterationContext) -> None:
         self.runtime.pipeline.targets.select(self.target_textures[context.camera_index])
+        if getattr(self.runtime.pipeline, "depth_points", None) is not None:
+            self.runtime.pipeline.depth_points.select(context.camera_index)
 
         if context.step_number == 1:
             print(f"[determinism] iter 1 cam_idx={context.camera_index} (should match across same-seed runs)")
@@ -1348,6 +1363,30 @@ class TrainingLoop:
         self.post_iteration_clean_timing = time.time() - self.started_at
 
 
+    def _grow_sort_pairs(self, step: int, wait: bool = False) -> None:
+        """Give the tile pairs room before a view needs more than the capacity (#120).
+
+        Runs after every step on the statistics of the step the queue limiter last waited for, so it does not wait
+        for the GPU. The first step after a densification, whose new splats can need many more pairs at once,
+        waits and reads its own statistics (``wait``): about twenty waits in a run."""
+        pipeline = self.runtime.pipeline
+        if wait:
+            stats = tuple(int(v) for v in pipeline.buffers.sort.stats.storage.to_numpy().view(np.uint32))
+        else:
+            stats = pipeline.sort_stats_of_step(self.runtime.queue_limiter.max_depth)
+        if stats is None:
+            return
+        peak = stats[0]
+        measured = query_video_memory(pipeline.device.info.adapter_name)
+        headroom = None if measured is None else max(0, int(measured[0] * 0.9) - measured[1])
+        grown = next_sort_pairs(peak, pipeline.max_sort_pairs, num_tiles=pipeline.buffers.num_tiles,
+                                max_splats=pipeline.max_splats, headroom_bytes=headroom)
+        if grown > pipeline.max_sort_pairs:
+            before = pipeline.max_sort_pairs
+            pipeline.grow_sort_pairs(grown)
+            print(f"[memory] step {step}: tile pairs grown from {before:,} to {grown:,} "
+                  f"(a view needs about {peak:,})", flush=True)
+
     def _apply_mutations(self, context: IterationContext) -> None:
         with self.instrumentation.mutations(context, self.runtime.pipeline):
             self._execute_mutations(context)
@@ -1361,6 +1400,10 @@ class TrainingLoop:
                 context.step_number, events, self.gaussian_count)
             self.gaussian_count = outcome.count
             self.runtime.reporter.report_densify(outcome)
+            self._pairs_after_densify = True
+        else:
+            self._grow_sort_pairs(context.step_number, wait=self._pairs_after_densify)
+            self._pairs_after_densify = False
 
         if events.opacity_reset:
             pipeline.opacity_reset.reset(self.densify_config)
