@@ -126,6 +126,13 @@ RayFrame rayFrameOf(float3 mean, float3 log_scale, float4 rot_quat, float4x4 wor
     return f;
 }
 
+// The covariance seeds travel through fixed point multiplied by this, the record's mean variance: dL/dSigma
+// falls as 1/sigma^2 where EWA's conic seed rises as sigma^2, and would round away for large splats.
+float raySeedScale(RaySplat r)
+{
+    return max((r.cov_diag.x + r.cov_diag.y + r.cov_diag.z) * (1.0 / 3.0), 1e-6);
+}
+
 // Squared Mahalanobis distance of the ray d (unit, camera space) from the splat; see the top of the file.
 [Differentiable]
 float rayMahalanobis(RaySplat g, no_diff float3 d)

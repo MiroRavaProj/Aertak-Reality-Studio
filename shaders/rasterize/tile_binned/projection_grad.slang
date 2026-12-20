@@ -103,11 +103,17 @@ ProjectionGrad projectionGradientRay(Gaussian3D g, CameraData cam, float f3d, fl
                                             seed_amplitude, has_amplitude, seed_depth);
     if (ray.any)
     {
+        float focal = rayRecordFocal(cam);
+        // The covariance seeds came scaled by the record's mean variance (addRaySeeds).
+        float k = 1.0 / raySeedScale(raySplatOf(g.mean, g.log_scale, g.rot_quat, cam.view_matrix, focal, f3d,
+                                                kernel_size));
+        RaySplat.Differential seed = ray.d;
+        seed.cov_diag *= k;
+        seed.cov_off *= k;
         var dp_mean = diffPair(g.mean);
         var dp_log_scale = diffPair(g.log_scale);
         var dp_rot = diffPair(g.rot_quat);
-        bwd_diff(raySplatOf)(dp_mean, dp_log_scale, dp_rot, cam.view_matrix, rayRecordFocal(cam), f3d,
-                             kernel_size, ray.d);
+        bwd_diff(raySplatOf)(dp_mean, dp_log_scale, dp_rot, cam.view_matrix, focal, f3d, kernel_size, seed);
         out.mean += dp_mean.d;
         out.log_scale += dp_log_scale.d;
         out.rot += float4(dp_rot.d.x, dp_rot.d.y, dp_rot.d.z, dp_rot.d.w);

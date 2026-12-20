@@ -529,7 +529,7 @@ void backwardRasterizePerSplat(
 
             // projection_backward.slang applies J^T once per gaussian to these tile sums.
 #if defined(RAY_SPLATS)
-            addRaySeeds(grad_ray, g_idx, acc_ray);
+            addRaySeeds(grad_ray, g_idx, acc_ray, ray_splats[g_idx]);
 #else
             InterlockedAdd(grad_mean2d_x[g_idx], toFixed(acc_mean2d.x));
             InterlockedAdd(grad_mean2d_y[g_idx], toFixed(acc_mean2d.y));
@@ -924,7 +924,7 @@ void backwardRasterizePerBucket(
         if (track_rendered != 0u)
             last_rendered[g_idx] = render_step;   // every writer stores the same value
 #if defined(RAY_SPLATS)
-        addRaySeeds(grad_ray, g_idx, acc_ray);
+        addRaySeeds(grad_ray, g_idx, acc_ray, ray_splats[g_idx]);
 #else
         InterlockedAdd(grad_mean2d_x[g_idx], toFixed(acc_mean2d.x));
         InterlockedAdd(grad_mean2d_y[g_idx], toFixed(acc_mean2d.y));

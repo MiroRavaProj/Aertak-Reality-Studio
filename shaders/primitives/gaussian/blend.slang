@@ -109,9 +109,12 @@ float2 screenGradient(GaussianPrimitive.Differential d, GaussianPrimitive prim)
     return g_theta * radial + g_phi * float2(-radial.y, radial.x);
 }
 
-void addRaySeeds(RWStructuredBuffer<fixed_t> grad_ray, uint idx, SplatSeeds seeds)
+void addRaySeeds(RWStructuredBuffer<fixed_t> grad_ray, uint idx, SplatSeeds seeds, RaySplat record)
 {
     uint base = idx * RAY_SPLAT_FLOATS;
+    float k = raySeedScale(record);
+    seeds.sum.cov_diag *= k;
+    seeds.sum.cov_off *= k;
     InterlockedAdd(grad_ray[base + 0u], toFixed(seeds.sum.mean.x));
     InterlockedAdd(grad_ray[base + 1u], toFixed(seeds.sum.mean.y));
     InterlockedAdd(grad_ray[base + 2u], toFixed(seeds.sum.mean.z));

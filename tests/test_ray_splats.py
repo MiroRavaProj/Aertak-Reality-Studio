@@ -362,6 +362,63 @@ def test_ray_gradients_through_the_pipeline_match_finite_differences(gpu_device)
     assert not mismatches, "\n".join(mismatches)
 
 
+def test_the_depth_render_draws_rays_too(gpu_device) -> None:
+    """forward_depth.slang with rays: the colour of the plain render, and an opaque splat's range as depth."""
+    camera = _fisheye(100.0, eye=(0.0, 0.0, 0.0), target=(0.0, 0.0, 1.0))
+    splats = _around()
+    splats["means"] = splats["means"] - np.float32([0, 0, -3])
+    splats["opacities"][0] = 0.99999
+    splats["log_scales"][0] = np.log(0.3)
+    splats["means"][0] = 0.8 * np.float32([np.sin(np.radians(70)), 0.0, np.cos(np.radians(70))])
+    plain, pipeline = _render(gpu_device, camera, splats)
+    pipeline.rasterizer.depth = True
+    try:
+        pipeline.rasterize(camera)
+        pipeline.runtime.wait_for_idle()
+        rgba = pipeline.read_output_image()
+        expected, median = pipeline.read_depth_image()
+    finally:
+        pipeline.rasterizer.depth = False
+    # The depth kernel is compiled on its own: the same picture to the last bits of fp32 (test_depth_render).
+    assert np.abs(plain - rgba).max() <= 2.4e-7 and np.array_equal(plain[..., 3], rgba[..., 3])
+    rays = _pixel_rays(camera)
+    direction = np.asarray(camera.view_matrix, np.float64)[:3, :3] @ (splats["means"][0] / 0.8)
+    toward = np.unravel_index(np.argmax(rays @ direction), rays.shape[:2])
+    assert rgba[toward][3] > 0.9
+    # A splat's depth is its centre's range, not z, as for the projected fisheye (lensDepth); the faint splats
+    # in front of it pull the expected depth a little nearer.
+    assert median[toward] == pytest.approx(0.8, abs=1e-4)
+    assert 0.6 < expected[toward] <= 0.8 + 1e-4
+
+
+def test_removal_cost_through_rays_matches_rendering_without_each_splat(gpu_device) -> None:
+    from engine.backend.compute.fixed_point import FIXED_POINT_INT64, fixed_point_format
+
+    camera = _fisheye(100.0, eye=(0.0, 0.0, 0.0), target=(0.0, 0.0, 1.0))
+    pipeline = TestPipeline(device=gpu_device, width=W, height=H, max_splats=16, raster_config=RAYS)
+    scene = dict(means=np.float32([[0.3, 0.1, 2.0], [0.5, 0.0, 3.0], [0.0, 0.0, -50.0]]),
+                 log_scales=np.log(np.float32([[0.3, 0.4, 0.3], [0.5, 0.3, 0.4], [1, 1, 1]])),
+                 rot_quats=np.tile(np.float32([1, 0, 0, 0]), (3, 1)), opacities=np.float32([0.65, 0.4, 0.9]),
+                 color_logits=np.float32([[1, -1, 0], [0, 1, -1], [1, 1, 1]]))
+
+    def render(keep):
+        pipeline.set_primitive_from_numpy(**{k: v[keep] for k, v in scene.items()})
+        pipeline.render(camera)
+        return pipeline.read_output_image()[..., :3].astype(np.float64)
+
+    omissions = [render([1, 2]), render([0, 2])]
+    image = render([0, 1, 2])
+    assert pipeline.rasterizer.lens == LENS_FISHEYE_RAY
+    expected = [np.sum((image - omitted) ** 2) for omitted in omissions]
+    pipeline.densify_stats.clear()
+    for phase in range(16):
+        pipeline.removal_pruner.record(phase, 1.0)
+    fmt = fixed_point_format(pipeline.slang_session)
+    scores = pipeline.buffers.densification.blend_weight.storage.to_numpy().view(fmt.dtype).reshape(-1)[:3]
+    np.testing.assert_allclose(scores / fmt.removal_cost_scale, [*expected, 0], atol=1e-5,
+                               rtol=2e-4 if fmt is FIXED_POINT_INT64 else 1e-2)
+
+
 @pytest.mark.parametrize("fused", [False, True], ids=["split", "fused"])
 def test_a_wide_fisheye_trains_with_rays(gpu_device, fused) -> None:
     camera = _fisheye(100.0)
