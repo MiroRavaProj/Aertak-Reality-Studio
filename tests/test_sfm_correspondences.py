@@ -94,6 +94,23 @@ def test_every_route_gives_the_same_matches(gpu, monkeypatch, route):
         assert np.array_equal(e.matches, g.matches) and np.array_equal(e.inliers, g.inliers)
 
 
+def test_a_near_tie_keeps_dp4a():
+    """#135: the old probe saw bytes by hand at 0.63-0.77 of DP4A's time on an RTX 4090 where DP4A is
+    faster, and picked it in 3 of 30 runs. Another route needs a clear margin."""
+    assert matching.choose_route(1.0, 0.7, 30.0) == matching.DP4A
+    assert matching.choose_route(1.0, 0.1, 30.0) == matching.BYTES  # Emulated DP4A: ten times slower.
+    assert matching.choose_route(1.0, 1.5, 0.9) == matching.DP4A
+    assert matching.choose_route(1.0, 1.5, 0.7) == matching.CPU
+    assert matching.choose_route(1.0, 0.1, 0.07) == matching.CPU
+
+
+def test_the_probe_picks_the_same_route_every_time(gpu):
+    defines = matching.real64_defines(gpu.device)
+    kernels = [KernelLibrary(gpu.device, matching.create_slang_session(gpu.device, {**defines, **way}))
+               .kernel(matching._SHADER, "nearest") for way in ({}, {"SFM_BYTE_DOT": "1"})] + [None]
+    assert len({matching.choose_route(*matching._seconds(gpu.commands, kernels)) for _ in range(3)}) == 1
+
+
 def test_the_size_of_the_submissions_changes_nothing(gpu, monkeypatch):
     """Macs get smaller ones."""
     sift = Sift(gpu.commands, gpu.kernels)

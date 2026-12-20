@@ -237,7 +237,9 @@ class SurveyEngine(threading.Thread):
         self.log(f"features: {self.quality.describe()} ({self.opts.align_quality})")
         self.log({"dp4a": "nearest neighbours on the GPU (DP4A)",
                   "bytes": "nearest neighbours on the GPU (bytes by hand: faster than DP4A here)",
-                  "cpu": "nearest neighbours on the CPU: faster than this GPU"}[found.matcher.route])
+                  "cpu": "nearest neighbours on the CPU: faster than this GPU"}[found.matcher.route]
+                 + ("" if found.matcher.probe is None else " (probe: DP4A {:.2f} ms, bytes by hand {:.2f} ms, "
+                    "CPU {:.1f} ms)".format(*(1e3 * s for s in found.matcher.probe))))
         self._step("features", lambda: found.extract(
             {n: self.photos.photos[n].camera for n in names},
             {n: (p.lat, p.lon, p.alt) for n in names if (p := self.photos.photos[n]).located}))
