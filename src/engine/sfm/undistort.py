@@ -108,16 +108,27 @@ def scaled_params(model: str, params, sx: float, sy: float) -> tuple[float, ...]
 
 
 def remap_table(model: str, params, target: Pinhole) -> tuple[np.ndarray, np.ndarray]:
-    """Where each pixel of ``target`` samples the photo (OpenCV's pixel-centre convention)."""
+    """Where each pixel of ``target`` samples the photo (OpenCV's pixel-centre convention). Computed in
+    bands of rows on THREADS threads: the same numbers, each element on its own."""
     f, c, k = (a[0] for a in ref.full_params(model, np.asarray(params, float)[None]))
     u = ((np.arange(target.width) + 0.5 - target.cx) / target.fx)[None, :]
-    v = ((np.arange(target.height) + 0.5 - target.cy) / target.fy)[:, None]
     k1, k2, p1, p2, k3, k4, k5, k6 = k
-    r2 = u * u + v * v
-    radial = (1 + r2 * (k1 + r2 * (k2 + r2 * k3))) / (1 + r2 * (k4 + r2 * (k5 + r2 * k6)))
-    x = u * radial + 2 * p1 * u * v + p2 * (r2 + 2 * u * u)
-    y = v * radial + 2 * p2 * u * v + p1 * (r2 + 2 * v * v)
-    return (f[0] * x + c[0] - 0.5).astype(np.float32), (f[1] * y + c[1] - 0.5).astype(np.float32)
+    map_x = np.empty((target.height, target.width), np.float32)
+    map_y = np.empty_like(map_x)
+
+    def band(rows: range) -> None:
+        v = ((np.arange(rows.start, rows.stop) + 0.5 - target.cy) / target.fy)[:, None]
+        r2 = u * u + v * v
+        radial = (1 + r2 * (k1 + r2 * (k2 + r2 * k3))) / (1 + r2 * (k4 + r2 * (k5 + r2 * k6)))
+        x = u * radial + 2 * p1 * u * v + p2 * (r2 + 2 * u * u)
+        y = v * radial + 2 * p2 * u * v + p1 * (r2 + 2 * v * v)
+        map_x[rows.start:rows.stop] = f[0] * x + c[0] - 0.5
+        map_y[rows.start:rows.stop] = f[1] * y + c[1] - 0.5
+
+    step = max(1, -(-target.height // THREADS))
+    with ThreadPoolExecutor(THREADS) as pool:
+        list(pool.map(band, (range(r, min(r + step, target.height)) for r in range(0, target.height, step))))
+    return map_x, map_y
 
 
 def read_photo(path: Path) -> np.ndarray:
@@ -150,8 +161,11 @@ def training_picture(photo: np.ndarray, table: tuple[np.ndarray, np.ndarray] | N
 
 
 def write_training_picture(path: Path, picture: np.ndarray) -> None:
-    ok, data = cv2.imencode(".jpg", picture, [cv2.IMWRITE_JPEG_QUALITY, JPEG_QUALITY,
-                                              cv2.IMWRITE_JPEG_SAMPLING_FACTOR, JPEG_SAMPLING])
+    """``picture`` in the format its name says, as the photo was: a JPEG at quality 95 with full colour
+    resolution, a lossless photo (PNG, TIFF) lossless."""
+    jpeg = path.suffix.lower() in (".jpg", ".jpeg")
+    how = [cv2.IMWRITE_JPEG_QUALITY, JPEG_QUALITY, cv2.IMWRITE_JPEG_SAMPLING_FACTOR, JPEG_SAMPLING] if jpeg else []
+    ok, data = cv2.imencode(path.suffix or ".png", picture, how)
     if not ok:
         raise OSError(f"cannot write {path}")
     data.tofile(str(path))

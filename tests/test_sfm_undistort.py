@@ -116,6 +116,37 @@ def test_pictures_are_stored_once_with_full_colour_resolution(tmp_path) -> None:
         assert JpegImagePlugin.get_sampling(im) == 0  # 4:4:4
 
 
+def test_a_lossless_photo_keeps_a_lossless_picture(tmp_path) -> None:
+    """A PNG photo (e.g. a frame of a video) gives a PNG picture with exactly the reduced pixels, not a
+    JPEG under the PNG's name."""
+    images = tmp_path / "images"
+    images.mkdir()
+    rng = np.random.default_rng(5)
+    photo = rng.integers(0, 255, (150, 200, 3), dtype=np.uint8)
+    cv2.imwrite(str(images / "a.png"), photo)
+    _model(tmp_path, (200, 150), (100.0, 100.0, 100.0, 75.0), model_id=1, names=("a.png",))
+    undistort_model(tmp_path / "sparse", images, tmp_path / "out", 100, sources={"a.png": images / "a.png"})
+    data = (tmp_path / "out" / "images" / "a.png").read_bytes()
+    assert data[:8] == b"\x89PNG\r\n\x1a\n"
+    picture = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
+    assert np.array_equal(picture, cv2.resize(photo, (100, 75), interpolation=cv2.INTER_AREA))
+
+
+def test_the_table_in_bands_is_the_table_in_one_piece() -> None:
+    target = Pinhole(301, 97, 120.0, 118.0, 150.0, 48.0)
+    f, c, k = (a[0] for a in ref.full_params("FULL_OPENCV", np.asarray(LENS, float)[None]))
+    u = ((np.arange(target.width) + 0.5 - target.cx) / target.fx)[None, :]
+    v = ((np.arange(target.height) + 0.5 - target.cy) / target.fy)[:, None]
+    k1, k2, p1, p2, k3, k4, k5, k6 = k
+    r2 = u * u + v * v
+    radial = (1 + r2 * (k1 + r2 * (k2 + r2 * k3))) / (1 + r2 * (k4 + r2 * (k5 + r2 * k6)))
+    x = u * radial + 2 * p1 * u * v + p2 * (r2 + 2 * u * u)
+    y = v * radial + 2 * p2 * u * v + p1 * (r2 + 2 * v * v)
+    map_x, map_y = remap_table("FULL_OPENCV", LENS, target)
+    assert np.array_equal(map_x, (f[0] * x + c[0] - 0.5).astype(np.float32))
+    assert np.array_equal(map_y, (f[1] * y + c[1] - 0.5).astype(np.float32))
+
+
 def test_the_originals_are_used_at_their_own_resolution(tmp_path) -> None:
     """The model's lens is for reduced copies (200 x 150); the originals are twice that size, and the
     picture is the full-resolution remap of the original reduced once."""
