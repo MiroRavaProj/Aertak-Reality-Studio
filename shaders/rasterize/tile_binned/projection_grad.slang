@@ -21,8 +21,10 @@ struct ProjectionGrad
 };
 
 // Rebuilds bin_count's cov2d and Mip compensation, then chains the seeds back to the 3D parameters.
+// seed_depth: the depth losses' gradient on the splat's view depth (#50), 0 without them.
 ProjectionGrad projectionGradient(Gaussian3D g, CameraData cam, float f3d, float kernel_size, uint mip_enabled,
-                                  float2 grad_mean2d, float3 grad_conic, float seed_amplitude, bool has_amplitude)
+                                  float2 grad_mean2d, float3 grad_conic, float seed_amplitude, bool has_amplitude,
+                                  float seed_depth)
 {
     GaussianModel model;
     model.mean = g.mean;
@@ -45,10 +47,10 @@ ProjectionGrad projectionGradient(Gaussian3D g, CameraData cam, float f3d, float
         out.opacity = dp_logit.d;
     }
 
-    // Depth/det seeds are 0; the projectModel wrapper exists because interface methods aren't bwd_diff-able.
+    // The det seed is 0; the projectModel wrapper exists because interface methods aren't bwd_diff-able.
     bwd_diff(projectModel<GaussianModel>)(
         dp_model, cam, f3d, kernel_size, mip_enabled,
-        grad_mean2d, dp_cov2d.d, 0.0, 0.0, dp_comp.d);
+        grad_mean2d, dp_cov2d.d, seed_depth, 0.0, dp_comp.d);
 
     out.mean = dp_model.d.mean;
     out.log_scale = dp_model.d.log_scale;

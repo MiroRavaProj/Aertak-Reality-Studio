@@ -22,6 +22,16 @@ from the camera that saw each point most squarely.
 
 The volume method needs the model's depth, rendered by the graphics card (#50).
 
+**Depth held to the alignment** (#52). The trainer's `--depth-points WEIGHT` pulls the rendered depth (the
+median) toward the alignment's 3D points in every training photo. It is off by default. The weight that does
+something is **1000**: lower weights change nothing you can measure, because each step moves a splat by
+about the same amount whatever the weight, and the weight only decides which way. On Charlie at 1000, the
+colour of held-out photos stays the same (23.912 dB against 23.917), and the depth they render is closer to
+the alignment's points (median error 0.23% of the distance against 0.38%). The surface model and the 2.5D
+mesh from rendered heights get only slightly closer to the reference survey's tie points, which the
+training never saw (median 0.40 m against 0.41, 95th percentile the same): it tightens surfaces that were
+already close, and does not remove large errors.
+
 ## Files
 
 In the model's folder, under `mesh`:

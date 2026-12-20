@@ -2,6 +2,32 @@
 
 Each release's section here is the top of its release page on GitHub.
 
+## 0.5.24
+
+This version is for Windows. The Mac app stays at 0.5.2 for now.
+
+**New**
+- **Training can hold the surface to the alignment's points.** The trainer's `--depth-points WEIGHT` pulls the depth each photo renders toward the 3D points the alignment saw in that photo (#52). It is off by default, and with it off training is the same as in 0.5.23. The weight that does something is 1000. On Charlie it keeps the colour of the held-out photos the same (23.91 dB) and brings their rendered depth closer to the alignment's points: the median error goes from 0.38% to 0.23% of the distance. The surface model and the mesh get only slightly closer to the reference survey's points (median 0.41 m to 0.40 m), so it tightens surfaces that were already close and does not remove large errors. See [meshes](docs/meshes.md).
+- The rendered depth now has a gradient, the groundwork for more geometry losses (#50).
+
+## 0.5.23
+
+This version is for Windows. The Mac app stays at 0.5.2 for now.
+
+**Better**
+- **Training sees the whole scene.** The reconstruction region no longer limits training. Photos that missed it were dropped, the start points were cut to it, the photos were masked outside it and only splats inside it could grow. Kept out of training, the surroundings were imitated by splats inside the region, as floaters. Now every photo and every point train, and the region cuts only what comes out: the finished model, the orthophoto, the surface model and the views. Survey tiles that miss the region are still not trained, and refining a cut model starts its surroundings from the aligned points. Old projects and their regions open as before.
+
+  PSNR on the held-out photos inside the region, as Studio draws it by default and with a region half its size, against 0.5.16:
+
+  | Dataset | Default region | Half the size |
+  |---|---|---|
+  | Charlie | +0.08 dB | +2.25 dB |
+  | Paestum | +3.26 dB | +3.49 dB |
+  | Frana | +0.41 dB | +0.79 dB |
+
+  The smaller the region, the more it gains. Studio's interactive refine of a region, with its clip box, is unchanged.
+- Without a region, alignment, training and their results are unchanged from 0.5.22.
+
 ## 0.5.22
 
 This version is for Windows. The Mac app stays at 0.5.2 for now.

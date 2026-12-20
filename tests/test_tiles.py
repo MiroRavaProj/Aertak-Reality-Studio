@@ -126,3 +126,34 @@ def test_finished_tiles_count_when_the_free_memory_changed(tmp_path, before, aft
     assert planned(after) == first
     (tmp_path / "tile_1.ply").unlink()
     assert planned(after) != first
+
+
+def test_a_region_cuts_the_model_but_training_sees_everything(tmp_path, monkeypatch):
+    """Keeping training to the region left what the photos show around it to splats inside it: floaters.
+    Every photo trains on all it shows; only the finished model is cut to the region."""
+    from aertak.region import Region
+    (tmp_path / "alignment").mkdir()
+    (tmp_path / "alignment" / "survey.json").write_text(json.dumps(
+        {"scene": str(tmp_path / "scene"), "registered": 30, "points": 900, "height": 20.0,
+         "frame": {"origin": [0.0, 0.0, 0.0]}}), encoding="utf-8")
+    calls, saved = [], []
+
+    class Trainer:
+        def __init__(self, job):
+            self.link, self.run_dir = SimpleNamespace(), None
+
+        def train(self, *args, **kwargs):
+            calls.append((args, kwargs))
+            return {"means": np.array([[0.0, 0.0, 0.0], [50.0, 0.0, 0.0]], np.float32),
+                    "opacities": np.ones(2, np.float32)}
+
+    monkeypatch.setattr(G, "Trainer", Trainer)
+    monkeypatch.setattr(G, "_appearance", lambda job, tiles: (None, {}, None))
+    monkeypatch.setattr(G, "_save", lambda job, data, *a, **k: saved.append(data))
+    job = SimpleNamespace(temp=tmp_path, settings={}, folder=lambda name: tmp_path / name,
+                          region=Region(np.zeros(3), np.array([10.0, 10.0, 10.0])), get=lambda key: None,
+                          log=lambda _m: None, progress=lambda *a: None, check=lambda: None)
+    monkeypatch.setattr(G, "_tiles", lambda job, result, trainer: (G.tiles_of(result), {}))
+    G.train(job)
+    assert calls == [((str(tmp_path / "scene"), 30, 900), {})]
+    assert saved[0]["means"].tolist() == [[0.0, 0.0, 0.0]]
