@@ -5,6 +5,7 @@
     python scripts/baseline.py train   SCENE OUT [--api ...]
     python scripts/baseline.py lenses  MODEL PHOTOS OUT [--api ...]
     python scripts/baseline.py faces   FISHEYE_SCENE OUT [--api ...]
+    python scripts/baseline.py rays    FISHEYE_SCENE OUT [--api ...]
 
 lenses: one aligned model with its distortion (OPENCV, FULL_OPENCV), made into a scene with the lens kept and
 one with it removed, both trained the same way, and both models scored on the removed scene's held-out
@@ -13,6 +14,9 @@ pictures (the undistorted ones): one reference for both (#54).
 faces: a fisheye scene trained as it is, against five pinhole faces cut from the same pictures (front, and four
 tilted 55 degrees, all at the fisheye's own focal length) trained as photos; the held-out fisheyes' faces are
 left out, and both models are scored on the held-out fisheye pictures inside their image circle (#55).
+
+rays: a fisheye scene trained with its splats projected (EWA) and evaluated along each pixel's ray, each model
+scored through its own renderer on the held-out fisheye pictures inside their image circle (#55 phase 3).
 
 REFERENCE and RUN are COLMAP models, text or binary, from any program: photos are paired by name and the two
 frames fitted by a similarity (seven numbers), so neither the origin, the axes nor the scale have to agree."""
@@ -159,9 +163,10 @@ def _photos_by_name(photos: Path) -> dict[str, Path]:
     return {p.name: p for p in sorted(photos.rglob("*")) if p.is_file() and is_photo(p)}
 
 
-def held_out_score(model_ply: Path, scene: Path, api: str) -> dict:
+def held_out_score(model_ply: Path, scene: Path, api: str, ray_lens_fov: float | None = None) -> dict:
     """PSNR and SSIM of ``model_ply`` rendered through the held-out cameras of ``scene`` (every 8th photo),
-    against that scene's pictures: the same pixels for any model in the same frame."""
+    against that scene's pictures: the same pixels for any model in the same frame. ``ray_lens_fov``: draw
+    fisheyes wider than this with ray-evaluated splats (the training's own setting by default)."""
     import math
 
     from engine.backend.compute.device import create_device
@@ -181,8 +186,9 @@ def held_out_score(model_ply: Path, scene: Path, api: str) -> dict:
     device = create_device(api)
     pipeline = TrainingPipeline(device=device, width=width, height=height, max_splats=len(data["means"]),
                                 viewer_only=True, appearance_config=AppearanceConfig(sh_degree=degree),
-                                raster_config=RasterConfig(mip_enabled=mip,
-                                                           kernel_size=float(data.get("mip_kernel_size", 0.3))))
+                                raster_config=RasterConfig(
+                                    mip_enabled=mip, kernel_size=float(data.get("mip_kernel_size", 0.3)),
+                                    ray_lens_fov=RasterConfig.ray_lens_fov if ray_lens_fov is None else ray_lens_fov))
     pipeline.load_snapshot(means=np.asarray(data["means"], np.float32), log_scales=data["log_scales"],
                            rot_quats=data["rot_quats"], opacities=data["opacities"],
                            color_logits=data["color_logits"], features_rest=rest,
@@ -295,6 +301,19 @@ def fisheye_faces(scene: Path, out: Path, size_scale: float = 1.0) -> Path:
     return out
 
 
+def rays(scene: Path, out: Path, api: str) -> dict:
+    """The fisheye trained with projected splats against ray-evaluated ones (module docstring)."""
+    result: dict = {**setup(api), "scene": str(scene)}
+    for kind, fov in (("ewa", 360.0), ("rays", 0.0)):
+        report, ply = train_with_model(scene, out / kind, api, ("--ray-lens-fov", str(fov)))
+        timing = report.get("timing", {})
+        result[kind] = {"train_s": timing.get("train_active_s"), "ms_per_step": timing.get("ms_per_iter_active"),
+                        "splats": report.get("model", {}).get("n_gaussians"),
+                        "on_held_out_fisheyes": held_out_score(ply, scene, api, fov)}
+    (out / "rays.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
+    return result
+
+
 def faces(scene: Path, out: Path, api: str) -> dict:
     """The fisheye trained as it is against five pinhole faces of it (module docstring)."""
     import shutil
@@ -337,6 +356,10 @@ def main() -> None:
     c.add_argument("scene", type=Path)
     c.add_argument("out", type=Path)
     c.add_argument("--api", choices=("vulkan", "d3d12", "metal"), default="metal" if sys.platform == "darwin" else "vulkan")
+    c = sub.add_parser("rays")
+    c.add_argument("scene", type=Path)
+    c.add_argument("out", type=Path)
+    c.add_argument("--api", choices=("vulkan", "d3d12", "metal"), default="metal" if sys.platform == "darwin" else "vulkan")
     c = sub.add_parser("compare")
     c.add_argument("reference", type=Path)
     c.add_argument("run", type=Path)
@@ -352,6 +375,8 @@ def main() -> None:
                   f"taken out: {q['psnr_cc']:.3f} dB, SSIM {q['ssim_cc']:.4f} (cc), {q['psnr_isp']:.3f} dB (isp)")
     elif a.do == "faces":
         print(json.dumps(faces(a.scene, a.out, a.api), indent=2))
+    elif a.do == "rays":
+        print(json.dumps(rays(a.scene, a.out, a.api), indent=2))
     elif a.do == "lenses":
         print(json.dumps(lenses(a.model, a.photos, a.out, a.api), indent=2))
     else:

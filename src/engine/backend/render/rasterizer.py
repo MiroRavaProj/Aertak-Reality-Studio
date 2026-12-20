@@ -9,17 +9,20 @@ import slangpy as spy
 
 from engine.backend.compute.algorithms import PrefixScan, RadixSort
 from engine.backend.compute.execution import CLUSTER_SIZE, TILE_HEIGHT, TILE_WIDTH
+from engine.backend.compute.fixed_point import fixed_point_format
 from engine.backend.compute.gpu import CommandRecorder
 from engine.backend.compute.kernels import KernelLibrary
 from engine.backend.compute.passes import ComputePass
 from engine.backend.memory.buffers import (
+    RAY_SPLAT_BYTES,
+    RAY_SPLAT_FLOATS,
     PrimitiveStorage,
     RasterResources,
     SphericalHarmonicsResources,
 )
 from engine.common.lens import COS4_SRGB_EXPONENT
 from engine.config.config import IterationContextualVariables, RasterConfig
-from engine.backend.render.camera_data import CAMERA_BYTES, lens_kind, pack_camera
+from engine.backend.render.camera_data import CAMERA_BYTES, LENS_RAYS, lens_kind, pack_camera
 from engine.data.dataset import Camera
 
 
@@ -46,6 +49,7 @@ class Rasterizer(ComputePass):
     SIZE_KERNELS = {"sample_splat_sizes": ("rasterize/splat_sizes.slang", "sampleSplatSizes")}
     DEPTH_KERNELS = {"forward_depth": ("rasterize/tile_binned/forward_depth.slang", "forwardRasterizeDepth")}
     LENS_KERNELS = frozenset({"bin_count", "cull_clusters_frustum"})
+    RAY_KERNELS = frozenset({"forward"})
     CULL_KERNELS = {
         "build_cluster_aabb": ("rasterize/cluster_cull.slang", "buildClusterAABB"),
         "cull_clusters_frustum": ("rasterize/cluster_cull.slang", "cullClustersFrustum"),
@@ -72,7 +76,7 @@ class Rasterizer(ComputePass):
         self.depth_image: spy.Texture | None = None
         # The median's splat per pixel (its place in the tile's list + 1), for the depth losses' backward.
         self.median_slot: spy.Texture | None = None
-        self._depth_kernels = None
+        self._depth_kernels: dict[int, object] = {}   # by lens kind: 0, or a kind that draws rays
         self._primitive = primitive
         self.raster = raster
         self._sh = sh
@@ -162,8 +166,36 @@ class Rasterizer(ComputePass):
                 f"resolution {(self.width, self.height)}")
         data = pack_camera(camera, COS4_SRGB_EXPONENT * self.natural_vignetting)
         self.camera_buffer.copy_from_numpy(np.ascontiguousarray(data.view(np.uint8)))
-        # A camera that keeps its lens runs the lens kernels (#54).
-        self.lens = lens_kind(camera)
+        # A camera that keeps its lens runs the lens kernels (#54); a wide fisheye, ray-evaluated splats (#55).
+        self.lens = lens_kind(camera, self.config.ray_lens_fov)
+        if self.lens & LENS_RAYS:
+            self._allocate_ray_splats()
+
+    def _allocate_ray_splats(self) -> None:
+        """The ray-evaluated splats' records and seeds (RasterResources.ray_splats, grad_ray), made with the
+        first camera that draws them; the seeds start at zero and projection_backward resets what it reads."""
+        r = self.raster
+        if r.ray_splats is not None:
+            return
+        device = self.camera_buffer.device
+        usage = spy.BufferUsage.shader_resource | spy.BufferUsage.unordered_access
+        fixed_bytes = np.dtype(fixed_point_format(self._library.session).dtype).itemsize
+        r.ray_splats = device.create_buffer(size=self._capacity * RAY_SPLAT_BYTES, usage=usage, label="ray_splats")
+        r.grad_ray = device.create_buffer(size=self._capacity * RAY_SPLAT_FLOATS * fixed_bytes, usage=usage,
+                                          label="grad_ray")
+        if self._commands.batch is not None:
+            self._commands.batch.encoder.clear_buffer(r.grad_ray)
+        else:
+            with self._commands.recording("clear_grad_ray"):
+                self._commands.batch.encoder.clear_buffer(r.grad_ray)
+
+    def ray_kwargs(self, records: bool = True, seeds: bool = False) -> dict:
+        """The ray-evaluated splats' buffers (``records``, the backward's ``seeds``) for a kernel of the
+        uploaded camera's lens: none unless it draws them."""
+        if not self.lens & LENS_RAYS:
+            return {}
+        r = self.raster
+        return {**({"ray_splats": r.ray_splats} if records else {}), **({"grad_ray": r.grad_ray} if seeds else {})}
 
     def record(self, camera: Camera, contextual: IterationContextualVariables) -> None:
         self.upload_camera(camera)
@@ -222,7 +254,8 @@ class Rasterizer(ComputePass):
                 z_near=config.z_near_cull,
                 max_splats=capacity,
                 max_log_scale=self._size_limit(),
-                **self._clip_kwargs())
+                **self._clip_kwargs(),
+                **self.ray_kwargs())
 
         if self._sh is not None:
             with self._marker_group("sh_forward"):
@@ -312,12 +345,15 @@ class Rasterizer(ComputePass):
                 raster_checkpoints=r.raster_checkpoints.storage,
                 output_image=r.output_image,
                 gaussian_count_per_pixel=r.gaussian_count_per_pixel,
-                extinction_hardness=contextual.hardness_value)
+                extinction_hardness=contextual.hardness_value,
+                **self.ray_kwargs())
 
     def _record_depth(self, contextual: IterationContextualVariables) -> None:
         """The forward with depth: forward_depth.slang in place of forward.slang (#50)."""
-        if self._depth_kernels is None:
-            self._depth_kernels = self._library.load(self.DEPTH_KERNELS)
+        key = self.lens if self.lens & LENS_RAYS else 0   # pinhole and EWA lenses share the default build
+        if key not in self._depth_kernels:
+            library = self._library.lens(key) if key else self._library
+            self._depth_kernels[key] = library.load(self.DEPTH_KERNELS)
         if self.depth_image is None:
             self.depth_image = self.camera_buffer.device.create_texture(
                 format=spy.Format.rg32_float, width=self.alloc_width, height=self.alloc_height,
@@ -330,7 +366,7 @@ class Rasterizer(ComputePass):
                 label="median_slot")
         r = self.raster
         with self._marker_group("rasterize_depth"):
-            self._dispatch(self._depth_kernels.forward_depth, "forward_depth",
+            self._dispatch(self._depth_kernels[key].forward_depth, "forward_depth",
                 thread_count=[self.num_tiles_x * TILE_WIDTH,
                               (self.num_tiles_y + 1) // 2 * TILE_HEIGHT, 1],
                 blend_data=r.blend_data.storage,
@@ -346,7 +382,8 @@ class Rasterizer(ComputePass):
                 depth_image=self.depth_image,
                 median_slot=self.median_slot,
                 extinction_hardness=contextual.hardness_value,
-                depth_origin=float(self.depth_origin), depth_level=float(self.depth_level))
+                depth_origin=float(self.depth_origin), depth_level=float(self.depth_level),
+                **self.ray_kwargs())
 
     def read_depth(self, alpha: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         """(expected, median) view depth of the last depth frame, float64, NaN where nothing was drawn

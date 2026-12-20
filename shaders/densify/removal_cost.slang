@@ -46,6 +46,7 @@ void addRemovalScore(RWStructuredBuffer<fixed_t> scores, uint id, float scaled_e
 [numthreads(8, 8, 1)]
 void accumulateRemovalCost(uint3 tid : SV_DispatchThreadID,
     StructuredBuffer<CameraData> camera, StructuredBuffer<BlendData> blend_data,
+    RAY_SPLAT_RECORDS   // the ray-evaluated splats' records (#55)
     StructuredBuffer<uint> tile_start, StructuredBuffer<uint> sorted_ids,
     RWTexture2D<uint> processed, RWTexture2D<float4> image, RWStructuredBuffer<fixed_t> scores,
     uniform uint phase, uniform float hardness)
@@ -60,11 +61,16 @@ void accumulateRemovalCost(uint3 tid : SV_DispatchThreadID,
     float transmission = 1;
     float gain = camera[0].lensGain(pixel);
     float3 remaining = image[pixel].rgb;
+    SplatSample sample = splatSample(camera[0], float2(pixel) + 0.5);
     for (uint j = 0; j < stop; ++j)
     {
         uint id = sorted_ids[offset + j];
+#if defined(RAY_SPLATS)
+        GaussianPrimitive splat = GaussianPrimitive.make(blend_data[id], ray_splats[id]);
+#else
         GaussianPrimitive splat = GaussianPrimitive.make(blend_data[id]);
-        float alpha = min(splat.coverage(float2(pixel) + 0.5), BLEND_ALPHA_MAX);
+#endif
+        float alpha = min(splat.coverage(sample), BLEND_ALPHA_MAX);
         if (alpha < BLEND_ALPHA_MIN) continue;
         float t = comp.transmittance(alpha);
         float weight = comp.weight(alpha);

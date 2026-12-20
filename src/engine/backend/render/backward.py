@@ -22,6 +22,7 @@ from engine.backend.memory.buffers import (
     SphericalHarmonicsResources,
     max_raster_buckets,
 )
+from engine.backend.render.camera_data import LENS_RAYS
 from engine.backend.render.rasterizer import Rasterizer
 from engine.config.config import IterationContextualVariables
 
@@ -41,6 +42,7 @@ class RasterBackward(ComputePass):
         "sh_backward": ("rasterize/tile_binned/sh_backward.slang", "shBackward"),
     }
     LENS_KERNELS = frozenset({"projection_backward", "backward"})
+    RAY_KERNELS = frozenset({"backward_persplat", "backward_persbucket"})
     PER_PIXEL_KERNELS = {"backward": ("rasterize/tile_binned/backward.slang", "backwardRasterize")}
     PER_SPLAT_KERNELS = {"backward_persplat": (_PER_SPLAT, "backwardRasterizePerSplat")}
     PER_BUCKET_KERNELS = {
@@ -133,6 +135,8 @@ class RasterBackward(ComputePass):
                 with self._marker_group("projection_backward"):
                     self._record_projection()
             else:
+                if self._rasterizer.lens & LENS_RAYS:
+                    raise RuntimeError("ray-evaluated splats (#55) need the per-splat backward")
                 self._record_per_pixel()
         if self._sh is not None:
             with self._marker_group("sh_backward"):
@@ -143,7 +147,7 @@ class RasterBackward(ComputePass):
         settings that projectionBackward would have used."""
         config = self._rasterizer.config
         return {"camera": self._rasterizer.camera_buffer,
-                "seeds": self._gradients.seed_kwargs(),
+                "seeds": {**self._gradients.seed_kwargs(), **self._rasterizer.ray_kwargs(False, True)},
                 "filter_3D": self._primitive.filter_3d.storage,
                 "mip_enabled": 1 if config.mip_enabled else 0,
                 "kernel_size": config.kernel_size,
@@ -176,6 +180,7 @@ class RasterBackward(ComputePass):
             grad_2d_x_iter=self._gradients.screen_x.storage,
             grad_2d_y_iter=self._gradients.screen_y.storage,
             **self._depth_kwargs(),
+            **self._rasterizer.ray_kwargs(True, True),
         )
 
     def _depth_kwargs(self) -> dict:
@@ -185,7 +190,7 @@ class RasterBackward(ComputePass):
 
     def _record_blend(self, stbn_kwargs: dict, backward_stbn: dict, tracking: dict,
                       hardness: float) -> None:
-        k = self._k
+        k = self._kernels(self._rasterizer.lens)
         r, live = self._raster, self._backward
         num_tiles = self._rasterizer.num_tiles
         if self.per_bucket:
@@ -240,6 +245,7 @@ class RasterBackward(ComputePass):
             num_gaussians_counter=self._primitive.active_count.storage,
             camera=self._rasterizer.camera_buffer,
             **self._gradients.seed_kwargs(),
+            **self._rasterizer.ray_kwargs(False, True),
             grad_opacity=grads["opacity"].storage,
             grad_mean_x=grads["mean_x"].storage,
             grad_mean_y=grads["mean_y"].storage,

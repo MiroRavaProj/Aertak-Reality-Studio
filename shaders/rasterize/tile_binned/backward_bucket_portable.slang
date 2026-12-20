@@ -47,6 +47,8 @@ void backwardRasterizePerBucket(
     uint3 gid: SV_GroupID,
     uint3 gtid: SV_GroupThreadID,
     StructuredBuffer<BlendData> blend_data,
+    RAY_SPLAT_RECORDS   // the ray-evaluated splats (#55): records and their seeds
+    RAY_SPLAT_SEEDS
     StructuredBuffer<uint> tile_start,
     StructuredBuffer<uint> tile_end,
     StructuredBuffer<uint> sorted_gaussian_ids,
@@ -148,14 +150,23 @@ void backwardRasterizePerBucket(
     uint max_slots = gs_max_slots;
     GroupMemoryBarrierWithGroupSync();
 
+#if defined(RAY_SPLATS)
+    GaussianPrimitive prim = splat_valid ? GaussianPrimitive.make(blend_only_data, ray_splats[g_idx])
+                                         : GaussianPrimitive.none();
+#else
     GaussianPrimitive prim = splat_valid ? GaussianPrimitive.make(blend_only_data)
                                          : GaussianPrimitive.none();
+#endif
     float3 c_i = prim.color();
     Compositor comp;
     comp.hardness = extinction_hardness;
 
+#if defined(RAY_SPLATS)
+    SplatSeeds acc_ray = SplatSeeds.zero();
+#else
     float2 acc_mean2d = float2(0.0);
     float3 acc_conic  = float3(0.0);
+#endif
     float  acc_amplitude = 0.0;
     float  acc_opacity = 0.0;
     float3 acc_color  = float3(0.0);
@@ -174,6 +185,7 @@ void backwardRasterizePerBucket(
         float alpha[SCAN_PIXELS];
         bool alpha_unclamped[SCAN_PIXELS];
         float4 dLdC4[SCAN_PIXELS];
+        SplatSample pixel_sample[SCAN_PIXELS];
 
         // 1. This splat's step at each pixel. A splat past the ray's end is a scan identity.
         [loop]
@@ -197,7 +209,8 @@ void backwardRasterizePerBucket(
                 contributes[j] = inside && splat_valid && local_splat < gaussian_count_per_pixel[pixel[j]];
                 if (contributes[j])
                 {
-                    float alpha_raw = prim.coverage(float2(pixel[j]) + 0.5);
+                    pixel_sample[j] = splatSample(camera[0], float2(pixel[j]) + 0.5);
+                    float alpha_raw = prim.coverage(pixel_sample[j]);
                     alpha[j] = min(alpha_raw, ALPHA_MAX);
                     alpha_unclamped[j] = (alpha_raw <= ALPHA_MAX);
                     // Must match the forward's alpha-min skip, or the T reconstruction diverges from it.
@@ -258,15 +271,25 @@ void backwardRasterizePerBucket(
 
             var dp_prim = diffPair(prim);
             bwd_diff(primitiveCoverage<GaussianPrimitive>)(
-                dp_prim, float2(pixel[j]) + 0.5, alpha_unclamped[j] ? dL_dalpha : 0.0);
+                dp_prim, pixel_sample[j], alpha_unclamped[j] ? dL_dalpha : 0.0);
+#if defined(RAY_SPLATS)
+            acc_ray.add(dp_prim.d);
+#else
             acc_mean2d += dp_prim.d.mean;
             acc_conic  += dp_prim.d.conic;
+#endif
             acc_amplitude += dp_prim.d.amplitude;
             acc_opacity += dp_prim.d.opacity;
             if (alpha[j] >= ALPHA_MIN_TRACK)
             {
+#if defined(RAY_SPLATS)
+                float2 screen_grad = screenGradient(dp_prim.d, prim);
+                acc_absx += abs(screen_grad.x);
+                acc_absy += abs(screen_grad.y);
+#else
                 acc_absx += abs(dp_prim.d.mean.x);
                 acc_absy += abs(dp_prim.d.mean.y);
+#endif
             }
         }
         GroupMemoryBarrierWithGroupSync();  // before the next pixels overwrite gs_scan
@@ -277,8 +300,12 @@ void backwardRasterizePerBucket(
     // shDC = 0.5 + SH_C0 * sh0. The stride's sums are scaled to all pixels; STBN's scale is in dL_dC.
     float s = float(BACKWARD_PIXEL_STRIDE);
     acc_color *= SH_C0 * s;
+#if defined(RAY_SPLATS)
+    acc_ray.scale(s);
+#else
     acc_mean2d *= s;
-    acc_conic *= s;
+    acc_conic  *= s;
+#endif
     if (track_blend_weight != 0u)
     {
         float coverage = float(TILE_AREA) / float(max(slot_count, 1u));
@@ -292,11 +319,15 @@ void backwardRasterizePerBucket(
         InterlockedMax(peak_weight[g_idx], asuint(acc_peak * peak_step_scale));
     if (track_rendered != 0u)
         last_rendered[g_idx] = render_step;   // every writer stores the same value
+#if defined(RAY_SPLATS)
+    addRaySeeds(grad_ray, g_idx, acc_ray);
+#else
     InterlockedAdd(grad_mean2d_x[g_idx], toFixed(acc_mean2d.x));
     InterlockedAdd(grad_mean2d_y[g_idx], toFixed(acc_mean2d.y));
     InterlockedAdd(grad_conic_a[g_idx], toFixed(acc_conic.x));
     InterlockedAdd(grad_conic_b[g_idx], toFixed(acc_conic.y));
     InterlockedAdd(grad_conic_c[g_idx], toFixed(acc_conic.z));
+#endif
     InterlockedAdd(grad_amplitude[g_idx], toFixed(acc_amplitude * s));
 #if RASTER_DEPTH
     if (acc_depth != 0.0)

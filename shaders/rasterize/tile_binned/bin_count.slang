@@ -7,6 +7,9 @@
 #include "../../common/math.slang"
 #include "../../primitives/gaussian/project.slang"
 #include "splat_tiles.slang"
+#if defined(RAY_SPLATS)
+#include "../../primitives/gaussian/ray.slang"
+#endif
 
 // TODO: try merging this and bin_emit.slang into a single kernel.
 
@@ -30,6 +33,10 @@ void binCount(
     StructuredBuffer<CameraData> camera,
     RWStructuredBuffer<Projected2DGaussian> projected_2d,
     RWStructuredBuffer<BlendData> blend_data,          // [max_splats], compact blend gather record
+#if defined(RAY_SPLATS)
+    // [max_splats], the ray record (#55); blend_data's mean and conic then hold the tile bound.
+    RWStructuredBuffer<RaySplat> ray_splats,
+#endif
     RWStructuredBuffer<uint> tile_count_per_gaussian,  // [max_splats]
     RWStructuredBuffer<uint> depth_keys,               // [max_splats], sorted with depth_ids
     RWStructuredBuffer<uint> depth_ids,                // [max_splats]
@@ -111,6 +118,24 @@ void binCount(
         if (any(abs(local) > clip_half)) return;
     }
     if (max(g.log_scale.x, max(g.log_scale.y, g.log_scale.z)) > max_log_scale) return;
+
+#if defined(RAY_SPLATS)
+    // The record the blend evaluates along each pixel's ray, and the tile bound from its silhouette disc,
+    // in blend_data's 2D slots for SplatTiles (r^2 = SplatTiles' cut-off: x^T conic x <= r^2).
+    {
+        CameraData cam = camera[0];
+        float focal = rayRecordFocal(cam);
+        ray_splats[gid] = raySplatOf(g.mean, g.log_scale, g.rot_quat, cam.view_matrix, focal, f3d, kernel_size);
+        RayFrame frame = rayFrameOf(g.mean, g.log_scale, g.rot_quat, cam.view_matrix, focal, f3d, kernel_size);
+        float r2 = splatCutoffQ(bd.amplitude, bd.opacity);
+        if (!(r2 > 0.0)) return;
+        FootprintBound bound = footprintBound(footprintDisc(frame.mean, frame.axes, frame.scale, r2), cam,
+                                              cam.image_size);
+        bd.mean = bound.centre;
+        bd.conic = r2 * conicFromCov(bound.shape);
+        blend_data[gid] = bd;
+    }
+#endif
 
     // bin_emit replays this exact walk, so its pairs match the scanned offsets.
     SplatTiles tiles;

@@ -13,14 +13,23 @@ CAMERA_BYTES = CAMERA_FLOATS * 4   # 192
 LENS_PINHOLE = 0
 LENS_OPENCV = 1
 LENS_FISHEYE = 2
+# Added to a lens kind: its kernels evaluate splats along each pixel's ray (#55 phase 3), from the same
+# CameraData (compute.kernels.RAY_LENS_FLAG). A lens takes it once its pixels have rays (ray.slang).
+LENS_RAYS = 16
+LENS_FISHEYE_RAY = LENS_FISHEYE | LENS_RAYS
+# A fisheye whose field of view (2 theta_max) passes this many degrees is drawn with ray-evaluated splats.
+RAY_LENS_FOV = 360.0
 
 
-def lens_kind(camera) -> int:
-    """Which kernels draw ``camera``: LENS_PINHOLE, LENS_OPENCV or LENS_FISHEYE."""
+def lens_kind(camera, ray_fov: float = RAY_LENS_FOV) -> int:
+    """Which kernels draw ``camera``: LENS_PINHOLE, LENS_OPENCV, LENS_FISHEYE, or LENS_FISHEYE_RAY for a
+    fisheye wider than ``ray_fov`` degrees (``lens & LENS_RAYS`` tells the ray kernels)."""
     lens = getattr(camera, "lens", None)
     if lens is None:
         return LENS_PINHOLE
-    return LENS_FISHEYE if lens.model == "fisheye" else LENS_OPENCV
+    if lens.model != "fisheye":
+        return LENS_OPENCV
+    return LENS_FISHEYE_RAY if 2.0 * np.degrees(lens.theta_max) > ray_fov else LENS_FISHEYE
 
 
 def pack_camera(camera: Camera, lens_exponent: float = 0.0) -> np.ndarray:

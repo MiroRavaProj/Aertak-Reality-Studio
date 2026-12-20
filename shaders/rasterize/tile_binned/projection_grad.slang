@@ -11,6 +11,9 @@
 #include "../../common/math.slang"
 #include "../../primitives/gaussian/project.slang"
 #include "../../primitives/gaussian/eval.slang"
+#if defined(RAY_SPLATS)
+#include "../../primitives/gaussian/ray.slang"
+#endif
 
 struct ProjectionGrad
 {
@@ -57,5 +60,60 @@ ProjectionGrad projectionGradient(Gaussian3D g, CameraData cam, float f3d, float
     out.rot = float4(dp_model.d.rot_quat.x, dp_model.d.rot_quat.y, dp_model.d.rot_quat.z, dp_model.d.rot_quat.w);
     return out;
 }
+
+#if defined(RAY_SPLATS)
+// The ray record's summed seeds of one splat (#55), read and reset.
+struct RaySeeds
+{
+    RaySplat.Differential d;
+    bool any;
+}
+
+RaySeeds takeRaySeeds(RWStructuredBuffer<fixed_t> grad_ray, uint idx)
+{
+    uint base = idx * RAY_SPLAT_FLOATS;
+    float v[RAY_SPLAT_FLOATS];
+    RaySeeds s;
+    s.any = false;
+    [ForceUnroll]
+    for (uint i = 0u; i < RAY_SPLAT_FLOATS; ++i)
+    {
+        fixed_t f = grad_ray[base + i];
+        s.any = s.any || f != fixed_t(0);
+        v[i] = fromFixed(f);
+    }
+    if (s.any)
+    {
+        [ForceUnroll]
+        for (uint i = 0u; i < RAY_SPLAT_FLOATS; ++i)
+            grad_ray[base + i] = fixed_t(0);
+    }
+    s.d.mean = float3(v[0], v[1], v[2]);
+    s.d.cov_diag = float3(v[3], v[4], v[5]);
+    s.d.cov_off = float3(v[6], v[7], v[8]);
+    return s;
+}
+
+// projectionGradient for a ray-evaluated splat: the geometry through its ray record (raySplatOf), the
+// amplitude (Mip compensation) and depth seeds through the 2D projection as before.
+ProjectionGrad projectionGradientRay(Gaussian3D g, CameraData cam, float f3d, float kernel_size, uint mip_enabled,
+                                     RaySeeds ray, float seed_amplitude, bool has_amplitude, float seed_depth)
+{
+    ProjectionGrad out = projectionGradient(g, cam, f3d, kernel_size, mip_enabled, float2(0.0), float3(0.0),
+                                            seed_amplitude, has_amplitude, seed_depth);
+    if (ray.any)
+    {
+        var dp_mean = diffPair(g.mean);
+        var dp_log_scale = diffPair(g.log_scale);
+        var dp_rot = diffPair(g.rot_quat);
+        bwd_diff(raySplatOf)(dp_mean, dp_log_scale, dp_rot, cam.view_matrix, rayRecordFocal(cam), f3d,
+                             kernel_size, ray.d);
+        out.mean += dp_mean.d;
+        out.log_scale += dp_log_scale.d;
+        out.rot += float4(dp_rot.d.x, dp_rot.d.y, dp_rot.d.z, dp_rot.d.w);
+    }
+    return out;
+}
+#endif
 
 #endif // TRAINER_PROJECTION_GRAD_SLANG

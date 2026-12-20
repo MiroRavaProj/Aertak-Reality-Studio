@@ -269,6 +269,10 @@ def build_parser() -> argparse.ArgumentParser:
                          "Relies on the Morton re-sort after each densify for the "
                          "clusters to be spatially coherent. Mask-in-bin_count design (no compaction, "
                          "no slot remap) - every downstream pass is unaware.")
+    parser.add_argument("--ray-lens-fov", type=float, default=RasterConfig.ray_lens_fov,
+                    help="Fisheye photos whose field of view passes this many degrees draw ray-evaluated "
+                         "splats, exact under any lens; narrower ones project them (EWA). 0 = every fisheye, "
+                         "360 = none (#55).")
     _shared(parser, "densify_mode")
     parser.add_argument("--sad-tau-split", type=float, default=0.64,
                     help="SAD split_ratio_threshold: split if high_ratio (fraction of views "

@@ -8,16 +8,24 @@
 
 #include "../common/camera.slang"   // CameraData (projection contract)
 
+// What a primitive is evaluated at for one pixel: the pixel centre, or with RAY_SPLATS (the ray-evaluated
+// splats of wide lenses, #55) the pixel's unit ray in camera space.
+#if defined(RAY_SPLATS)
+typealias SplatSample = float3;
+#else
+typealias SplatSample = float2;
+#endif
+
 interface IBlendablePrimitive : IDifferentiable
 {
     // Alpha before the blend loop's ALPHA_MAX clamp and ALPHA_MIN skip.
-    [Differentiable] float coverage(no_diff float2 pixel);
+    [Differentiable] float coverage(no_diff SplatSample pixel);
 
     [Differentiable] float3 color();
 }
 
 [Differentiable]
-float primitiveCoverage<P : IBlendablePrimitive>(P prim, no_diff float2 pixel)
+float primitiveCoverage<P : IBlendablePrimitive>(P prim, no_diff SplatSample pixel)
 {
     return prim.coverage(pixel);
 }

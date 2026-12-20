@@ -11,7 +11,7 @@ from typing import ClassVar
 import slangpy as spy
 
 from engine.backend.compute.gpu import CommandRecorder
-from engine.backend.compute.kernels import KernelLibrary, KernelSpecs
+from engine.backend.compute.kernels import RAY_LENS_FLAG, KernelLibrary, KernelSpecs
 
 
 class ComputePass:
@@ -26,6 +26,8 @@ class ComputePass:
     # The kernels that project splats through the camera: compiled again for cameras that keep their
     # lens (#54), the first time one is drawn.
     LENS_KERNELS: ClassVar[frozenset[str]] = frozenset()
+    # The kernels that blend splats, compiled again too for ray-evaluated splats (#55 phase 3, lens kind 3).
+    RAY_KERNELS: ClassVar[frozenset[str]] = frozenset()
 
     def __init_subclass__(cls, **kwargs) -> None:
         super().__init_subclass__(**kwargs)
@@ -58,7 +60,8 @@ class ComputePass:
         if not kind:
             return self._k
         if kind not in self._k_lens:
-            names = {name: self._specs[name] for name in self.LENS_KERNELS if name in self._specs}
+            variant = self.LENS_KERNELS | (self.RAY_KERNELS if kind & RAY_LENS_FLAG else frozenset())
+            names = {name: self._specs[name] for name in variant if name in self._specs}
             self._k_lens[kind] = SimpleNamespace(**{**vars(self._k), **vars(self._library.lens(kind).load(names))})
         return self._k_lens[kind]
 

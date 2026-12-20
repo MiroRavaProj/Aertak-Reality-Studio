@@ -18,7 +18,7 @@ void blendForward<S : IPrimitiveSource, let N : int>(
     S src,
     uint t_start,
     uint primitive_count,
-    no_diff float2 pixel_center[N],
+    no_diff SplatSample pixel_center[N],   // pixel centres, or with RAY_SPLATS their rays
     bool valid_pixel[N],
     uint pixel_in_tile[N],
     uint tile_bucket_base,

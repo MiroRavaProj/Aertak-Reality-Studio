@@ -100,19 +100,26 @@ float3 conicFromCov(float3 cov2d)
     return float3(cov2d.z, -cov2d.y, cov2d.x) * inv_det;
 }
 
-// Alpha at a pixel from the per-splat record bin_count precomputes; the logit only shapes opaque_core.
+// Alpha at half the squared Mahalanobis distance m; the logit only shapes opaque_core.
 [Differentiable]
-float splatCoverage(no_diff float2 pixel, float2 mean_2d, float3 conic, float amplitude,
-                    float opacity_logit)
+float splatAlpha(float m, float amplitude, float opacity_logit)
 {
-    float2 d = pixel - mean_2d;
-    float m = 0.5 * (conic.x * d.x * d.x + 2.0 * conic.y * d.x * d.y + conic.z * d.y * d.y);
     float exponent = splatFalloffExponent(m, opacity_logit);
 #if SPLAT_KERNEL == 0
     return amplitude * exp(-exponent);
 #else
     return 1.0 - exp(-amplitude * exp(-exponent));
 #endif
+}
+
+// Alpha at a pixel from the per-splat record bin_count precomputes.
+[Differentiable]
+float splatCoverage(no_diff float2 pixel, float2 mean_2d, float3 conic, float amplitude,
+                    float opacity_logit)
+{
+    float2 d = pixel - mean_2d;
+    float m = 0.5 * (conic.x * d.x * d.x + 2.0 * conic.y * d.x * d.y + conic.z * d.y * d.y);
+    return splatAlpha(m, amplitude, opacity_logit);
 }
 
 [Differentiable]

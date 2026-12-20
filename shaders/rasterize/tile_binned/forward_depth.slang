@@ -31,7 +31,7 @@ void blendForwardDepth<S : IPrimitiveSource, let N : int>(
     float depth_level,
     uint t_start,
     uint primitive_count,
-    no_diff float2 pixel_center[N],
+    no_diff SplatSample pixel_center[N],
     bool valid_pixel[N],
     uint pixel_in_tile[N],
     uint tile_bucket_base,
@@ -109,6 +109,7 @@ void forwardRasterizeDepth(
     uint3 gid: SV_GroupID,
     uint3 gtid: SV_GroupThreadID,
     StructuredBuffer<BlendData> blend_data,
+    RAY_SPLAT_RECORDS   // the ray-evaluated splats' records (#55), with RAY_SPLATS only
     StructuredBuffer<Projected2DGaussian> projected_2d,
     StructuredBuffer<uint> tile_start,
     StructuredBuffer<uint> tile_end,
@@ -139,7 +140,7 @@ void forwardRasterizeDepth(
     uint tile_bucket_base = bucket_offsets[tile_idx];
 
     uint2 pixel[DEPTH_PIXELS_PER_THREAD];
-    float2 pixel_center[DEPTH_PIXELS_PER_THREAD];
+    SplatSample pixel_center[DEPTH_PIXELS_PER_THREAD];
     bool valid_pixel[DEPTH_PIXELS_PER_THREAD];
     uint pixel_in_tile[DEPTH_PIXELS_PER_THREAD];
     [unroll]
@@ -147,13 +148,16 @@ void forwardRasterizeDepth(
     {
         uint2 in_tile = uint2(gtid.x, gtid.y % DEPTH_TILE_ROWS_PER_PASS + j * DEPTH_TILE_ROWS_PER_PASS);
         pixel[j] = tile * tile_dim + in_tile;
-        pixel_center[j] = float2(pixel[j]) + 0.5;
+        pixel_center[j] = splatSample(camera[0], float2(pixel[j]) + 0.5);
         valid_pixel[j] = pixel[j].x < frame_dim_px.x && pixel[j].y < frame_dim_px.y;
         pixel_in_tile[j] = in_tile.y * TILE_WIDTH + in_tile.x;
     }
 
     GaussianSource src;
     src.blend_data = blend_data;
+#if defined(RAY_SPLATS)
+    src.ray_splats = ray_splats;
+#endif
 
     float3 C[DEPTH_PIXELS_PER_THREAD];
     float T[DEPTH_PIXELS_PER_THREAD];

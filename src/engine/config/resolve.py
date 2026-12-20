@@ -100,6 +100,7 @@ class RunConfig:
                 mip_enabled=args.mip_splatting,
                 kernel_size=(args.mip_kernel_size if args.mip_splatting
                              else RasterConfig.kernel_size),
+                ray_lens_fov=float(getattr(args, "ray_lens_fov", RasterConfig.ray_lens_fov)),
             ),
             loss=loss,
             regularization=RegularizationConfig(opacity_weight=args.opacity_reg,

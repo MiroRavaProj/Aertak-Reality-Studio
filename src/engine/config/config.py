@@ -31,6 +31,9 @@ class RasterConfig:
     cluster_cull: bool = True
     mip_enabled: bool = False
     kernel_size: float = 0.3
+    # Fisheye cameras wider than this many degrees draw ray-evaluated splats (#55 phase 3); the others
+    # project them (EWA). 360 keeps every fisheye on EWA.
+    ray_lens_fov: float = 360.0
 
 
 @dataclass(frozen=True)

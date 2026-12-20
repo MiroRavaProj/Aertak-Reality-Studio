@@ -28,4 +28,25 @@ struct BlendData
     float  opacity;         // == Gaussian3D.opacity (pre-sigmoid logit); shapes opaque_core only
 };
 
+// Per-view record of a ray-evaluated splat (#55 phase 3, primitives/gaussian/ray.slang): the splat in camera
+// space, mean and covariance scaled together so that the mean is about f pixels long. Only kernels built with
+// RAY_SPLATS read it; it sits beside BlendData, whose mean and conic then hold the tile bound.
+struct RaySplat : IDifferentiable
+{
+    float3 mean;
+    float3 cov_diag;        // Sigma 00 11 22
+    float3 cov_off;         // Sigma 01 02 12
+};
+static const uint RAY_SPLAT_FLOATS = 9u;   // seeds per splat in grad_ray, in RaySplat field order
+
+// The extra kernel parameters of the ray-evaluated splats: bin_count's records, and the blend backward's
+// summed seeds on them (RAY_SPLAT_FLOATS per splat). Empty in every other build.
+#if defined(RAY_SPLATS)
+#define RAY_SPLAT_RECORDS StructuredBuffer<RaySplat> ray_splats,
+#define RAY_SPLAT_SEEDS RWStructuredBuffer<fixed_t> grad_ray,
+#else
+#define RAY_SPLAT_RECORDS
+#define RAY_SPLAT_SEEDS
+#endif
+
 #endif // TRAINER_TYPES_SLANG

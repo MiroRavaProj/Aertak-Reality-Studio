@@ -35,6 +35,9 @@ GRAD_SCALAR_COMPONENTS = (
 # The fused step (#94) keeps them in registers, so they are allocated at full size only when that chain runs.
 GRAD_GEOMETRY_COMPONENTS = GRAD_SCALAR_COMPONENTS[:10]
 GRAD_2D_SEED_COMPONENTS = ("mean2d_x", "mean2d_y", "conic_a", "conic_b", "conic_c", "amplitude")
+# shaders/common/types.slang RaySplat: three float3 (scalar layout), and as many seeds.
+RAY_SPLAT_FLOATS = 9
+RAY_SPLAT_BYTES = 4 * RAY_SPLAT_FLOATS
 ETA_ACCUM_COMPONENTS = ("n_high", "n_low", "max_x", "max_y", "max_z")
 
 # Full-resolution indoor training can exceed 15.5M splat/tile pairs in one view.
@@ -165,6 +168,11 @@ class RasterResources:
     cluster_visible: spy.Tensor
     cluster_aabb_min: spy.Tensor | None = None
     cluster_aabb_max: spy.Tensor | None = None
+    # Ray-evaluated splats (#55 phase 3), made with the first camera that draws them (Rasterizer): each
+    # splat's RaySplat record (RAY_SPLAT_BYTES) and the blend backward's seeds on it (RAY_SPLAT_FLOATS
+    # fixed-point values).
+    ray_splats: spy.Buffer | None = None
+    grad_ray: spy.Buffer | None = None
 
 
 @dataclass

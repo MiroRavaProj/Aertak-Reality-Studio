@@ -104,7 +104,8 @@ class TestPipeline(TrainingPipeline):
         target = self.buffers.loss.target_image.to_numpy()[..., :3]
         if target.dtype == np.uint8:
             target = target.astype(np.float32) / 255.0
-        return float(np.sum(np.abs(rendered - target)))
+        # In float64: a float32 sum near 1000 steps by 1.2e-4, the noise floor of every finite difference.
+        return float(np.sum(np.abs(rendered.astype(np.float64) - target)))
 
     def cap_opacity(self, cap_value: float = 0.8) -> None:
         self.opacity_reset.cap(cap_value, marker="opacity_reset")

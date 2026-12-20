@@ -28,6 +28,7 @@ class RemovalPruner(ComputePass):
     KERNELS = {
         "accumulate": ("densify/removal_cost.slang", "accumulateRemovalCost"),
     }
+    RAY_KERNELS = frozenset({"accumulate"})
 
     def __init__(
         self,
@@ -53,7 +54,7 @@ class RemovalPruner(ComputePass):
     def record(self, step: int, hardness: float) -> None:
         raster = self._raster
         self._dispatch(
-            self._k.accumulate, "removal_cost",
+            self._kernels(self._rasterizer.lens).accumulate, "removal_cost",
             thread_count=[(self._rasterizer.width + 3) // 4,
                           (self._rasterizer.height + 3) // 4, 1],
             camera=self._rasterizer.camera_buffer,
@@ -65,6 +66,7 @@ class RemovalPruner(ComputePass):
             scores=self._scores.storage,
             phase=(13 * step) % 16,
             hardness=hardness,
+            **self._rasterizer.ray_kwargs(),
         )
 
     def prune(self, fraction: float) -> dict[str, int]:

@@ -44,6 +44,7 @@ void fusedBackwardAdam(
     RWStructuredBuffer<fixed_t> grad_conic_b,
     RWStructuredBuffer<fixed_t> grad_conic_c,
     RWStructuredBuffer<fixed_t> grad_amplitude,
+    RAY_SPLAT_SEEDS   // the ray-evaluated splats' (#55), read and reset here
 #if RASTER_DEPTH
     RWStructuredBuffer<fixed_t> grad_depth,
 #endif
@@ -94,6 +95,11 @@ void fusedBackwardAdam(
                      | seed_depth) != fixed_t(0);
 #endif
 
+#if defined(RAY_SPLATS)
+    RaySeeds ray_seeds = takeRaySeeds(grad_ray, idx);
+    any_seed = any_seed || ray_seeds.any;
+#endif
+
     // Pixel-sum units until the scale by 1 / pixels_per_step, as the split chain.
     float g_op = fromFixed(grad_opacity[idx]);
     float3 g_color = float3(fromFixed(grad_color_r[idx]), fromFixed(grad_color_g[idx]),
@@ -112,11 +118,17 @@ void fusedBackwardAdam(
         grad_depth[idx] = fixed_t(0);
 #endif
         float f3d = (fc.mip_enabled != 0u) ? filter_3D[idx] : 0.0;
+#if defined(RAY_SPLATS)
+        ProjectionGrad pg = projectionGradientRay(
+            g, cam, f3d, fc.kernel_size, fc.mip_enabled, ray_seeds,
+            fromFixed(seed_amplitude), seed_amplitude != fixed_t(0), fromFixed(seed_depth));
+#else
         ProjectionGrad pg = projectionGradient(
             g, cam, f3d, fc.kernel_size, fc.mip_enabled,
             float2(fromFixed(seed_mean_x), fromFixed(seed_mean_y)),
             float3(fromFixed(seed_conic_a), fromFixed(seed_conic_b), fromFixed(seed_conic_c)),
             fromFixed(seed_amplitude), seed_amplitude != fixed_t(0), fromFixed(seed_depth));
+#endif
         g_mean = pg.mean * fc.position_unit;
         g_log_scale = pg.log_scale;
         g_rot = pg.rot;

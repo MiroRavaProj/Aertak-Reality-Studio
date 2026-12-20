@@ -13,6 +13,8 @@ from engine.backend.compute.device import SHADERS_DIR, derived_session
 
 # name -> (shader path relative to shaders/, entry point)
 KernelSpecs = Mapping[str, tuple[str, str]]
+# Added to a lens kind: its kernels evaluate splats along each pixel's ray (camera_data.LENS_RAYS).
+RAY_LENS_FLAG = 16
 
 
 class KernelLibrary:
@@ -32,11 +34,14 @@ class KernelLibrary:
         return self._kernels[key]
 
     def lens(self, kind: int = 1) -> KernelLibrary:
-        """The same kernels built for a camera's lens: kind 1 OpenCV (#54), 2 fisheye (#55). Their own
-        session, made the first time; every pinhole kernel stays as it is."""
+        """The same kernels built for a camera's lens: kind 1 OpenCV (#54), 2 fisheye (#55), plus
+        RAY_LENS_FLAG for ray-evaluated splats (#55 phase 3). Their own session, made the first time; every
+        pinhole kernel stays as it is."""
         if kind not in self._lens:
-            define = {1: "TRAIN_LENS_OPENCV", 2: "TRAIN_LENS_FISHEYE"}[kind]
-            self._lens[kind] = KernelLibrary(self.device, derived_session(self.device, self.session, {define: "1"}))
+            defines = dict({1: {"TRAIN_LENS_OPENCV": "1"}, 2: {"TRAIN_LENS_FISHEYE": "1"}}[kind & ~RAY_LENS_FLAG])
+            if kind & RAY_LENS_FLAG:
+                defines["RAY_SPLATS"] = "1"
+            self._lens[kind] = KernelLibrary(self.device, derived_session(self.device, self.session, defines))
         return self._lens[kind]
 
     def load(self, specs: KernelSpecs) -> SimpleNamespace:

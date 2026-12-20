@@ -21,6 +21,7 @@ void projectionBackward(
     RWStructuredBuffer<fixed_t> grad_conic_b,
     RWStructuredBuffer<fixed_t> grad_conic_c,
     RWStructuredBuffer<fixed_t> grad_amplitude,
+    RAY_SPLAT_SEEDS   // the ray-evaluated splats' (#55), read and reset here
 #if RASTER_DEPTH
     // The depth losses' gradient on the splat's view depth (#50), summed by the blend backward.
     RWStructuredBuffer<fixed_t> grad_depth,
@@ -84,6 +85,10 @@ void projectionBackward(
     bool any_seed = (seed_mean_x | seed_mean_y | seed_conic_a | seed_conic_b | seed_conic_c | seed_amplitude
                      | seed_depth) != fixed_t(0);
 #endif
+#if defined(RAY_SPLATS)
+    RaySeeds ray_seeds = takeRaySeeds(grad_ray, gid);
+    any_seed = any_seed || ray_seeds.any;
+#endif
     if (any_seed)
     {
         grad_mean2d_x[gid] = fixed_t(0); grad_mean2d_y[gid] = fixed_t(0);
@@ -105,9 +110,15 @@ void projectionBackward(
 
     Gaussian3D g = gaussians[gid];
     float f3d = (mip_enabled != 0u) ? filter_3D[gid] : 0.0;
+#if defined(RAY_SPLATS)
+    ProjectionGrad pg = projectionGradientRay(g, camera[0], f3d, kernel_size, mip_enabled, ray_seeds,
+                                              fromFixed(seed_amplitude), seed_amplitude != fixed_t(0),
+                                              fromFixed(seed_depth));
+#else
     ProjectionGrad pg = projectionGradient(g, camera[0], f3d, kernel_size, mip_enabled, grad_mean2d, grad_conic,
                                            fromFixed(seed_amplitude), seed_amplitude != fixed_t(0),
                                            fromFixed(seed_depth));
+#endif
     if (seed_amplitude != fixed_t(0))
         grad_opacity[gid] += toFixed(pg.opacity);
 
