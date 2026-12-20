@@ -1,6 +1,7 @@
 # Copyright (c) 2026 Electronic Arts Inc. All rights reserved.
 
-"""Training-core switches for recipe sweeps, each off by default: --adam-eps, --alpha-cap.
+"""Training-core switches for recipe sweeps, each off by default: --scale-lr-final-ratio, --adam-eps, --alpha-cap;
+and the existing flags that give the other parts of such a recipe (the loss, SH from the start).
 
 CPU: the flags parse, default to today's values and reach the shader defines only when changed. GPU: the default
 value written out as a define compiles to the very same step, bit for bit, and another value reaches every path.
@@ -14,9 +15,11 @@ import numpy as np
 import pytest
 
 from engine.config.config import ADAM_EPS, ALPHA_CAP, ShaderSpecialization
-from engine.config.resolve import shader_specialization
+from engine.config.config import AdamLRs, LossConfig
+from engine.config.resolve import RunConfig, shader_specialization
 from engine.frontend.cli import build_parser
 from engine.frontend.factory import shader_defines
+from engine.frontend.schedule import AppearanceSchedule, LearningRateSchedule, _log_lerp
 
 SHADERS = Path(__file__).resolve().parents[1] / "shaders"
 
@@ -27,6 +30,70 @@ def _parse(*flags: str):
 
 def _defines(*flags: str) -> dict[str, str]:
     return shader_defines(shader_specialization(_parse(*flags))) or {}
+
+
+# --- --scale-lr-final-ratio ---------------------------------------------------------------------------------------
+
+def test_scale_lr_final_ratio_defaults_to_off() -> None:
+    args = _parse()
+    assert args.scale_lr_final_ratio == 1.0
+    assert RunConfig.from_args(args, 1.0).scale_lr_final_ratio == 1.0
+    assert RunConfig.from_args(_parse("--scale-lr-final-ratio", "0.25"), 1.0).scale_lr_final_ratio == 0.25
+
+
+@pytest.mark.parametrize("value", ["0", "-0.25"])
+def test_scale_lr_final_ratio_must_be_positive(value: str) -> None:
+    with pytest.raises(SystemExit):
+        _parse("--scale-lr-final-ratio", value)
+
+
+@pytest.mark.parametrize("decay", [(1.0, 1.0), (3.0, 0.5)])
+def test_a_ratio_of_one_keeps_every_rate_bit_for_bit(decay) -> None:
+    base = AdamLRs(scale=0.01, rot=0.002, opacity=0.05, color=0.0025)
+    off = LearningRateSchedule(base, 2.4, 3000, 3000, decay, scale_final_ratio=1.0)
+    for step in (0, 1, 777, 1500, 2999, 3000, 4500):
+        rates = off.at(step)
+        assert rates.scale == base.scale * _log_lerp(decay[0], decay[1], step, 3000)
+        assert rates == LearningRateSchedule(base, 2.4, 3000, 3000, decay).at(step)
+
+
+def test_the_scale_lr_decays_exponentially_to_its_ratio_on_top_of_the_recipe() -> None:
+    base = AdamLRs(scale=0.01, rot=0.002)
+    off = LearningRateSchedule(base, 1.0, 3000, 3000, (3.0, 0.5))
+    on = LearningRateSchedule(base, 1.0, 3000, 3000, (3.0, 0.5), scale_final_ratio=0.25)
+    for step, decay in ((0, 1.0), (1500, 0.5), (3000, 0.25), (6000, 0.25)):
+        assert on.at(step).scale == pytest.approx(off.at(step).scale * decay)
+        assert on.at(step).rot == off.at(step).rot and on.at(step).mean == off.at(step).mean
+    # The short recipe's cooldown multiplies on top.
+    loss = LossConfig()
+    short_on, _ = on.short_objective(3000, on.at(2999), loss)
+    short_off, _ = off.short_objective(3000, off.at(2999), loss)
+    assert short_on.scale == pytest.approx(short_off.scale * _log_lerp(1.0, 0.25, 2999, 3000))
+
+
+# --- existing flags: the loss and SH parts of the recipe -------------------------------------------------------------
+
+def test_l1_ssim_without_l2_keeps_the_learning_rates() -> None:
+    """0.8 L1 + 0.2 SSIM and no L2 with the structure-aware learning rates: --lambda-ssim 0.2 --sad-lambda-l2 0.
+    The short recipe's L2 ramp multiplies zero."""
+    default = RunConfig.from_args(_parse(), 1.0)
+    recipe = RunConfig.from_args(_parse("--lambda-ssim", "0.2", "--sad-lambda-l2", "0"), 1.0)
+    assert (recipe.loss.ssim_weight, recipe.loss.l2_weight) == (0.2, 0.0)
+    assert (default.loss.ssim_weight, default.loss.l2_weight) == (0.3, 6.0)
+    assert recipe.base_lrs == default.base_lrs
+    schedule = LearningRateSchedule(recipe.base_lrs, 1.0, 3000, 3000, recipe.scale_rotation_lr_decay)
+    assert schedule.short_objective(3000, schedule.at(2999), recipe.loss)[1].l2_weight == 0.0
+
+
+@pytest.mark.parametrize("degree", [2, 3])
+def test_band_interval_one_turns_every_sh_band_on_by_step_degree(degree: int) -> None:
+    """--sh-band-interval 0 is auto (the last band at half the run); 1 turns band k on at step k (steps count from
+    1), so the full degree trains from step ``degree``."""
+    auto = AppearanceSchedule(RunConfig.from_args(_parse("--sh-degree", str(degree)), 1.0).appearance)
+    assert auto.at(1) == 0 and auto.at(1499) < degree and auto.at(1500) == degree
+    early = AppearanceSchedule(RunConfig.from_args(
+        _parse("--sh-degree", str(degree), "--sh-band-interval", "1"), 1.0).appearance)
+    assert [early.at(step) for step in range(1, degree + 2)] == [*range(1, degree + 1), degree]
 
 
 # --- --adam-eps ---------------------------------------------------------------------------------------------------

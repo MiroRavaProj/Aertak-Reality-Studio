@@ -838,6 +838,7 @@ class TrainingApplication:
             iterations=config.schedule.optimization_steps,
             scale_rotation_decay=config.scale_rotation_lr_decay,
             mean_start_scale=float(getattr(self.args, "position_lr_start_scale", 1.0)),
+            scale_final_ratio=config.scale_lr_final_ratio,
         )
 
         self.extinction_hardness_schedule = ExtinctionHardnessSchedule(

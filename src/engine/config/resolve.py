@@ -77,6 +77,8 @@ class RunConfig:
     position_lr_max_steps: int
     # Scale and rotation LR multipliers at the first and the last step.
     scale_rotation_lr_decay: tuple[float, float]
+    # The scale LR's own exponential decay over the run, to this times its start (--scale-lr-final-ratio; 1 = off).
+    scale_lr_final_ratio: float = 1.0
     ppisp: bool = False
     isp: IspConfig = IspConfig()
     warp: WarpConfig = WarpConfig()
@@ -142,6 +144,7 @@ class RunConfig:
             position_lr_max_steps=(schedule.optimization_steps if args.position_lr_max_steps <= 0
                                    else args.position_lr_max_steps),
             scale_rotation_lr_decay=scale_rotation_lr_decay,
+            scale_lr_final_ratio=float(getattr(args, "scale_lr_final_ratio", 1.0)),
             ppisp=args.ppisp,
             isp=_isp(args),
             warp=_warp(args),

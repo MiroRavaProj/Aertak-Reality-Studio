@@ -66,6 +66,8 @@ class _TrainerParser(argparse.ArgumentParser):
             self.error(f"--adam-eps must be above 0, not {result.adam_eps}")
         if not 0.0 < result.alpha_cap < 1.0:
             self.error(f"--alpha-cap must be between 0 and 1, not {result.alpha_cap}")
+        if not result.scale_lr_final_ratio > 0.0:
+            self.error(f"--scale-lr-final-ratio must be above 0, not {result.scale_lr_final_ratio}")
         if result.scene is None and not result.hub:
             result.scene = "datasets/360_v2/bicycle"
         if result.lens_strength is not None or result.natural_vignetting:
@@ -96,6 +98,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--position-lr-max-steps", type=int, default=0,
                     help="horizon for exponential position LR decay. 0 follows the preset schedule "
                          "(--iters, or 100 camera passes with a 3,500-step minimum for Quality+).")
+    parser.add_argument("--scale-lr-final-ratio", type=float, default=1.0,
+                    help="decay the scale learning rate exponentially over the run to this times its start, "
+                         "on top of the --lr-recipe (e.g. 0.25). 1 (default) = off.")
     parser.add_argument("--downsample", type=int, default=None,
                     help="downsample factor (1=full res, 2=half, 4=quarter). "
                          "Defaults to 2 for indoor Mip-NeRF 360 scenes and 4 otherwise. "

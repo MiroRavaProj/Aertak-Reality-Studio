@@ -36,6 +36,7 @@ EXPECTED_DEFAULTS = {
     # 0 == follow --iters (app._resolve_position_lr_max_steps). It used to be a
     # hard 3000 that silently disagreed with any other --iters.
     "position_lr_max_steps": 0,
+    "scale_lr_final_ratio": 1.0,
     "downsample": None,
     "width": None,
     "height": None,
