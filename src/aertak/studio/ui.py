@@ -625,6 +625,12 @@ class StudioPanels:
             link.set(free_noise=free)
         self._tip("The Ultrafast quality uses an NVIDIA noise file whose licence is for "
                   "non-commercial use. Turn this on for paid work.")
+        changed, card = imgui.checkbox("Video on the graphics card", bool(s.get("video_card")))
+        if changed:
+            link.set(video_card=card)
+        self._tip("Decode videos larger than 1080p with the graphics card's video decoder, which leaves the "
+                  "processor free: worth it with a slow processor. Its pictures are exact only while nothing else "
+                  "uses the graphics card, so leave it off while a model trains or a game runs.")
         imgui.align_text_to_frame_padding()
         imgui.text_unformatted("GPU API")
         # Only backends this OS can run: gpucheck.ORDER is exactly that list.

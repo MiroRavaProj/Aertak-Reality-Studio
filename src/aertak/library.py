@@ -255,6 +255,7 @@ class Library:
                     self._adding.discard(threading.current_thread())
             if not self.closing.is_set():
                 self._changed(project, chunk["id"])
+        config.video_decoder()
         thread = threading.Thread(target=work, daemon=True, name="aertak-photos")
         self._adding.add(thread)
         thread.start()
