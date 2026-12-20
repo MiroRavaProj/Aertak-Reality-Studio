@@ -107,11 +107,13 @@ def plan_tick(*, live: int, dead: int, eligible: int, over: int, capacity: int, 
     """The mirror of recyclePlan: relocations first, then growth, within the churn limit and the capacity."""
     events = scaled_ceil(live, churn)
     relocated = min(dead, events, eligible)
+    if budget == 0:
+        relocated = min(relocated, over)   # as many splits as the threshold's, no more
     if budget > 0:
         target = min(capacity, scaled_ceil(live, budget))
         want = min(max(target - live, 0), events - relocated)
     else:
-        want = max(over - relocated, 0)   # the relocations are the first of the threshold's growth
+        want = over - relocated   # the relocations are the first of the threshold's growth
     added = min(want, max(capacity - live, 0), eligible - relocated)
     return RecyclePlan(sources=relocated + added, relocated=relocated, added=added, dead=dead,
                        eligible=eligible, over=over, events=events)
