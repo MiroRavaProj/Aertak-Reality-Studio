@@ -329,3 +329,70 @@ def test_read_track_from_the_srt_beside(tmp_path):
     other = _srt(tmp_path / "elsewhere.srt", cues)
     assert track.read_track(video, other)[0].source == "elsewhere.srt"
 
+
+
+# The GPS at the end of an .insv file.
+
+_UNIX_1904 = 2082844800  # Seconds from 1904 (mvhd's epoch) to 1970.
+_FILMED = 1_700_000_000  # The file's creation time, as seconds since 1970.
+
+
+def _insv_rows(fixes: list[tuple[float, float, float, bytes]]) -> bytes:
+    """53-byte rows (time of day as seconds since 1970, latitude, longitude, A or V); a row of zeros after them."""
+    rows = b"".join(track.INSV_FIX.pack(int(t), round(t % 1 * 1000), flag, abs(lat), b"S" if lat < 0 else b"N",
+                                        abs(lon), b"W" if lon < 0 else b"E", 5.0, 90.0, 100.0 + k)
+                    for k, (t, lat, lon, flag) in enumerate(fixes))
+    return rows + b"\0" * track.INSV_FIX.size
+
+
+def _insv(path: Path, gps: bytes, table: bool) -> Path:
+    """A file with a movie header and, at its end, the parts an Insta360 camera writes there: as a table of parts
+    (an Antigravity A1) or as a chain, each part followed by its kind and length (older cameras)."""
+    from engine.survey import insta360
+    mvhd = _box(b"mvhd", b"\0" * 4, struct.pack(">IIII", _FILMED + _UNIX_1904, 0, 1000, 60000), b"\0" * 80)
+    movie = _box(b"ftyp", b"isom", b"\0\0\2\0", b"isom") + _box(b"moov", mvhd) + _box(b"mdat", b"\0" * 64)
+    about = b"\x12\x0bInsta360 A1"
+    if table:
+        parts = about + gps
+        last = (struct.pack("<BBII", 1, 0, len(about), 0) + struct.pack("<BBII", 7, 0, len(gps), len(about))
+                + struct.pack("<BBII", 0, 0, 0, 0))
+        body, kind = parts + last, 0
+    else:
+        last = about
+        body, kind = gps + struct.pack("<BBI", 0, 7, len(gps)) + about, 1
+    path.write_bytes(movie + body + struct.pack("<BBI32xI4x", 0, kind, len(last), len(body) + 78) + insta360._MAGIC)
+    return path
+
+
+@pytest.mark.parametrize("table", [True, False])
+def test_read_track_from_the_end_of_an_insv(tmp_path, table):
+    fixes = [(_FILMED + 0.7 + k, -(LAT + k * 1e-4), -LON, b"A") for k in range(12)]
+    video = _insv(tmp_path / "VID_A1_1.insv", _insv_rows(fixes), table)
+    found, why = track.read_track(video)
+    assert why == "" and found.source == "the .insv's own GPS"
+    assert [s.time for s in found.samples] == pytest.approx([0.7 + k for k in range(12)])
+    assert found.samples[3].lat == pytest.approx(-(LAT + 3e-4)) and found.samples[3].lon == pytest.approx(-LON)
+    assert found.samples[3].alt == pytest.approx(103.0)
+
+
+def test_insv_fixes_without_a_fix_are_dropped(tmp_path):
+    fixes = [(_FILMED + k, LAT + k * 1e-4, LON, b"V" if k in (4, 5) else b"A") for k in range(14)]
+    video = _insv(tmp_path / "VID_A1_1.insv", _insv_rows(fixes), True)
+    assert [s.fix for s in track.read_insv(video)] == [k not in (4, 5) for k in range(14)]
+    found, _ = track.read_track(video)
+    assert len(found.samples) == 12
+
+
+def test_an_insv_whose_gps_part_is_empty_has_no_track(tmp_path):
+    video = _insv(tmp_path / "VID_A1_1.insv", b"\0" * 53 * 46, True)  # As an A1 writes it without a fix.
+    assert track.read_insv(video) == []
+    assert track.read_track(video) == (None, "no GPS track")
+    assert track.read_track(_insv(tmp_path / "VID_X3_00_1.insv", b"", False)) == (None, "no GPS track")
+
+
+def test_apart_is_a_straight_line_with_heights_and_nothing_off_the_track():
+    t = Track(_line(20, speed=10.0, alt=100.0), "test")
+    assert t.apart(2.0, 5.0) == pytest.approx(30.0, rel=1e-3)
+    climbing = Track([Sample(s.time, s.lat, s.lon, alt=100.0 + 4.0 * s.time) for s in _line(20, speed=3.0)], "test")
+    assert climbing.apart(0.0, 1.0) == pytest.approx(5.0, rel=1e-3)
+    assert t.apart(2.0, 40.0) == 0.0  # Beyond the last fix.

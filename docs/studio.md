@@ -83,10 +83,13 @@ stretches, and the sharpest frame of each becomes a photo.
   left out, unless you tick **Also use the videos**.
 - MP4, MOV, M4V, MKV, WebM, AVI, MTS, M2TS, 3GP, WMV and INSV are taken, if the video inside is of a common kind.
 - **GPS**: a DJI drone's subtitle file (`DJI_0001.SRT`, beside `DJI_0001.MP4`, any DJI version), a GoPro's GPS
-  (GPMF) and a CAMM track are read, and each photo gets the position of its own frame, so the model has scale and
+  (GPMF), a CAMM track and the GPS an Insta360 or Antigravity camera writes at the end of its `.insv` (the A1 does,
+  once a second) are read, and each photo gets the position of its own frame, so the model has scale and
   place as from drone photos. A track is not used when it has fewer than 10 good fixes or all of them within 2 m of
   each other (a hover, a tripod): the log says why. Without one the model has no scale or place until you measure a
   known distance. A phone's single starting point is not used. Gimbal angles are not used yet.
+  Following the camera along a GPS track, a photo is also kept every 20 m the camera went, however little the
+  picture moved: high up at speed it hardly does, and the gaps would grow too wide to join.
 - Each photo also carries the camera's make and model and the time, when the file states them.
 - **Colour**: an HDR video (HLG or PQ, as phones film) says so, and its photos are turned into normal ones without
   asking. A video in a log profile (DJI D-Log M or D-Log, Apple Log, GoPro GP-Log, Sony S-Log3, Panasonic V-Log, and

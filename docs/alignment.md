@@ -94,6 +94,15 @@ When only some photos have GPS, `place_among` places all from the tracks, then m
 onto the GPS there is. Photos that also know their gimbal angles still start from those, and only the
 others take their start from the matches. At the end the model is fitted to the GPS of those that have it.
 
+The adjustment places the photos by their matches alone. A piece the matches join to the rest only loosely (the
+start of a fast flight, frames far apart, the points it shares far away) can then keep a wrong place, its GPS all
+against it. So when the fit leaves photos more than twice its tolerance from their GPS, the photos are adjusted
+again from the same start, each held softly to its GPS: the GPS is brought into the model by the similarity that
+fits it best (the photos that fit it badly set aside), before every adjustment, and each centre is held to it with
+a Huber loss at twice the fit's residual (at least 0.6 of its tolerance). Where the matches hold a photo firmly a
+wrong fix gives way; where they leave it loose the GPS places it. Photos still that far off after that are left
+out. Sets whose photos all agree with their GPS are adjusted once, as before.
+
 Without any GPS the model has no scale of its own. It starts levelled with neighbouring photos 5 units
 apart (the median); the refinement leaves the scale free, and it can drift by orders of magnitude. So
 the placed model is set to one size as the training measures it: 1.1 times the farthest photo from

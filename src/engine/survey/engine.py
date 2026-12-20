@@ -472,7 +472,7 @@ class SurveyEngine(threading.Thread):
             got, rots, centres = self._step("mapping", poses)
             looks = self._looks(got, centres)
             self._step("refining", lambda: self.adjuster.refine(got, rots, centres, looks, sparse))
-            return self._step("placing", lambda: self._place(sparse))
+            return self._held(got, rots, centres, looks, sparse, self._step("placing", lambda: self._place(sparse)))
         except (RuntimeError, OSError, ValueError, KeyError) as error:
             if self._cancel.is_set():
                 raise
@@ -519,7 +519,26 @@ class SurveyEngine(threading.Thread):
         got, rots, centres = self._step("mapping", lambda: self.adjuster.start_from_matches(names, gps, self.frames))
         looks = self._looks(got, centres)
         self._step("refining", lambda: self.adjuster.refine(got, rots, centres, looks, sparse))
-        return self._step("placing", lambda: self._place(sparse))
+        return self._held(got, rots, centres, looks, sparse, self._step("placing", lambda: self._place(sparse)))
+
+    def _held(self, names: list[str], rots, centres, looks, sparse: Path, placed: list[tuple[Path, A.Fit]]):
+        """``placed``, or, when photos of it lie far from their GPS, the photos adjusted again from the same start
+        with each held softly to its GPS (#125). The matches place the photos alone first: a piece they join to
+        the rest only loosely can keep a wrong place there, the GPS of all its photos against it. Held, it is
+        placed by its GPS where the matches let it be; photos still that far off are left out."""
+        off = sum(int(A.off(fit, model.centres, self._gps(model.names)).sum())
+                  for d, fit in placed for model in [io.read_model(d)])
+        if not off:
+            return placed
+        fit = placed[0][1]
+        sigma = A.held_sigma(fit)
+        self.log(f"{off} photo{'s lie' if off > 1 else ' lies'} more than {A.OFF * fit.tolerance:.0f} m from "
+                 f"{'their' if off > 1 else 'its'} GPS: adjusting again with each photo held to its GPS "
+                 f"({sigma:.1f} m)")
+        self._clear()
+        self._step("refining", lambda: self.adjuster.refine(names, rots, centres, looks, sparse,
+                                                            held=(self._gps(names), sigma)))
+        return self._step("placing", lambda: self._place(sparse, leave_off=True))
 
     def _align_local(self, names: list[str], sparse: Path):
         """Photos without GPS: poses from the matches alone, levelled, at a drone-like scale."""
@@ -537,8 +556,9 @@ class SurveyEngine(threading.Thread):
         whole = np.array([self.photos.photos[n].panorama for n in names], bool)
         return np.where(whole[:, None, None], cube.looking_down(rotations), rotations)
 
-    def _place(self, sparse: Path) -> list[tuple[Path, A.Fit]]:
-        """Every sub-model the mapper returned that agrees with its GPS, with its placement."""
+    def _place(self, sparse: Path, leave_off: bool = False) -> list[tuple[Path, A.Fit]]:
+        """Every sub-model the mapper returned that agrees with its GPS, with its placement; ``leave_off``: without
+        the photos still far from their GPS (:func:`engine.survey.align.off`)."""
         placed = []
         dirs = sorted(p for p in sparse.iterdir() if p.is_dir() and (p / "images.bin").exists())
         for d in dirs:
@@ -566,6 +586,11 @@ class SurveyEngine(threading.Thread):
                 self.log(f"{len(model.names)} photos aligned together do not agree with their GPS "
                          f"({fit.summary()}); left out")
                 continue
+            off = A.off(fit, model.centres, gps) if leave_off else np.zeros(len(gps), bool)
+            if off.any():
+                fit.inliers = ~off
+                self.log(f"{int(off.sum())} photos still more than {A.OFF * fit.tolerance:.0f} m from their GPS: "
+                         f"left out ({', '.join(n for n, o in zip(model.names, off) if o)[:200]})")
             self.sites.append({"label": label, "photos": len(model.names), "fit": fit.summary(),
                                "used": fit.used})
             placed.append((d, fit))

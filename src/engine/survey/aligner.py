@@ -112,10 +112,11 @@ class Aligner:
         return [name for name, k in zip(sv.names, ok) if k], rot[ok], pos[ok]
 
     def refine(self, names: list[str], rotations, centres, looks, sparse: Path, gps: bool = True,
-               rest: list[str] = ()) -> None:
+               rest: list[str] = (), held: tuple | None = None) -> None:
         """Adjust the photos from these poses; one COLMAP model per separate site in ``sparse``,
         the biggest first. Without ``gps``, focal lengths are held softly to their EXIF values.
-        ``rest``: photos without a pose, placed against the adjusted points where they can be (#85)."""
+        ``rest``: photos without a pose, placed against the adjusted points where they can be (#85).
+        ``held``: (each photo's GPS in the site frame, NaN without; sigma in metres): each held softly to it (#125)."""
         self._stop.clear()
         out = self.work / "adjust"
         shutil.rmtree(out, ignore_errors=True)
@@ -126,9 +127,11 @@ class Aligner:
             rotations = np.concatenate([rotations, np.full((k, 3, 3), np.nan)])
             centres = np.concatenate([centres, np.full((k, 3), np.nan)])
             looks = np.concatenate([looks, np.zeros((k, 2))])
+        where = {} if held is None else {"gps": np.concatenate([held[0], np.full((len(rest), 3), np.nan)])}
         np.savez(out / "start.npz", names=np.array(names), rotations=rotations, centres=centres,
-                 looks=looks)
-        job = {"start": str(out / "start.npz"), "database": str(self.database),
+                 looks=looks, **where)
+        job = {"gps_sigma": held[1]} if held else {}
+        job |= {"start": str(out / "start.npz"), "database": str(self.database),
                "images": str(self.images), "out": str(out / "models"),
                "chunk_photos": self.chunk_photos, "memory_gb": self.memory_gb, "cg_precision": self.cg_precision,
                "focal_prior": not gps}

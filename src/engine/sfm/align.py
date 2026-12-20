@@ -105,7 +105,7 @@ class SlangAdjuster:
         return float(np.sqrt(squared_errors(tracks, keypoints, xyz[points])).mean())
 
     def adjust(self, sv: S.Survey, photos, rot, pos, params, stages, share: float, lens: bool = True,
-               priors: dict[int, tuple[float, float]] | None = None):
+               priors: dict[int, tuple[float, float]] | None = None, gps=None):
         photos = np.asarray(photos)
         used, cams = np.unique(sv.cameras[photos], return_inverse=True)
         focal_prior = [(row, *priors[int(c)]) for row, c in enumerate(used) if priors and int(c) in priors]
@@ -128,7 +128,7 @@ class SlangAdjuster:
             # A fisheye's k3 and k4, as FULL_OPENCV's further terms, only with enough photos to tell them.
             limit = (S.FISHEYE_TERMS if centre else S.FISHEYE_TERMS - 2) if fisheye else S.RATIONAL_TERMS
             if not refine(tracks, lens, lens and centre, lens, self._options(opts), limit,
-                          focal_prior if lens else ()):
+                          focal_prior if lens else (), None if gps is None else (gps[0][photos], gps[1])):
                 raise RuntimeError("no points left after the adjustment")
             s = tracks.state
             r, k = s.rotations.copy(), s.params.copy()
