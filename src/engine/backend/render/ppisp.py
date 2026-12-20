@@ -56,6 +56,7 @@ class Ppisp(ComputePass):
     KERNELS = {
         "forward": ("losses/ppisp.slang", "ppispForward"),
         "backward": ("losses/ppisp.slang", "ppispBackward"),
+        "backward_grid": ("losses/ppisp.slang", "ppispBackwardGrid"),
         "adam": ("losses/ppisp.slang", "ppispAdamStep"),
         "recentre": ("losses/ppisp.slang", "ppispRecentre"),
         "grid_gradient": ("losses/ppisp.slang", "gridGradient"),
@@ -141,13 +142,14 @@ class Ppisp(ComputePass):
     def record_backward(self, output: spy.Texture, gradient: spy.Texture, slot: int,
                         step: int | None = None) -> None:
         r = self._r
-        self._dispatch(self._k.backward, "ppisp_backward",
-            thread_count=self._threads,
-            output_image=output, image_gradient=gradient, params=r.params.storage,
-            gradients=r.gradients.storage, frame_dim=self._frame_dim,
-            view_slot=slot, num_views=len(self._slots), gauge=self._gauge, colour_model=self._colour,
-            grid_cells=r.grid_cells.storage, grid_gradients=r.grid_gradients.storage,
-            use_grid=int(step is not None and self.grid_active(step)))
+        args = dict(output_image=output, image_gradient=gradient, params=r.params.storage,
+                    gradients=r.gradients.storage, frame_dim=self._frame_dim,
+                    view_slot=slot, num_views=len(self._slots), gauge=self._gauge, colour_model=self._colour)
+        if step is not None and self.grid_active(step):
+            self._dispatch(self._k.backward_grid, "ppisp_backward_grid", thread_count=self._threads,
+                           grid_cells=r.grid_cells.storage, grid_gradients=r.grid_gradients.storage, **args)
+        else:
+            self._dispatch(self._k.backward, "ppisp_backward", thread_count=self._threads, **args)
 
     def record_step(self, slot: int, step: int, *, update: bool) -> None:
         r, c = self._r, self.config
