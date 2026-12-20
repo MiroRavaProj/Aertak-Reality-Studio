@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
+from types import SimpleNamespace
 from typing import ClassVar
 
 import slangpy as spy
@@ -22,6 +23,9 @@ class ComputePass:
     """
 
     KERNELS: ClassVar[KernelSpecs] = {}
+    # The kernels that project splats through the camera: compiled again for cameras that keep their
+    # lens (#54), the first time one is drawn.
+    LENS_KERNELS: ClassVar[frozenset[str]] = frozenset()
 
     def __init_subclass__(cls, **kwargs) -> None:
         super().__init_subclass__(**kwargs)
@@ -43,6 +47,20 @@ class ComputePass:
         for group in extra_kernels:
             specs.update(group)
         self._k = kernels.load(specs)
+        self._library = kernels
+        self._specs = specs
+        self._k_lens: dict[int, SimpleNamespace] = {}
+
+    def _kernels(self, lens: int) -> SimpleNamespace:
+        """This pass's kernels; for a camera's ``lens`` kind (camera_data.lens_kind, 0 the pinhole), those
+        of ``LENS_KERNELS`` built for that lens."""
+        kind = int(lens)
+        if not kind:
+            return self._k
+        if kind not in self._k_lens:
+            names = {name: self._specs[name] for name in self.LENS_KERNELS if name in self._specs}
+            self._k_lens[kind] = SimpleNamespace(**{**vars(self._k), **vars(self._library.lens(kind).load(names))})
+        return self._k_lens[kind]
 
     @property
     def commands(self) -> CommandRecorder:

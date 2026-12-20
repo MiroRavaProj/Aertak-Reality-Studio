@@ -26,8 +26,15 @@ MODELS = {
     "SIMPLE_RADIAL": Model(2, 1, 1),
     "RADIAL": Model(3, 1, 2),
     "OPENCV": Model(4, 2, 4),
+    "OPENCV_FISHEYE": Model(5, 2, 4),
     "FULL_OPENCV": Model(6, 2, 8),
 }
+FISHEYE = "OPENCV_FISHEYE"  # Kannala-Brandt: fx, fy, cx, cy, k1..k4 of the angle from the axis.
+THETA_LIMIT = 0.97 * np.pi  # No fisheye sees further from its axis than this.
+
+
+def is_fisheye(name: str) -> bool:
+    return name == FISHEYE
 
 
 def model_info(name: str) -> Model:
@@ -68,12 +75,68 @@ def distort(k: np.ndarray, ab: np.ndarray):
     return m, dm, dk
 
 
+def theta_d(k: np.ndarray, theta: np.ndarray):
+    """Kannala-Brandt's distorted angle theta (1 + k1 theta^2 + .. + k4 theta^8) of ``theta`` (n,)
+    with k (n, >= 4), and its derivative in theta."""
+    k1, k2, k3, k4 = np.asarray(k, np.float64)[:, :4].T
+    t2 = theta * theta
+    return (theta * (1 + t2 * (k1 + t2 * (k2 + t2 * (k3 + t2 * k4)))),
+            1 + t2 * (3 * k1 + t2 * (5 * k2 + t2 * (7 * k3 + t2 * 9 * k4))))
+
+
+def fisheye_theta(k: np.ndarray, distorted: np.ndarray, iterations: int = 20):
+    """The angle theta whose ``theta_d`` is ``distorted`` (n,) (Newton from theta = theta_d), and
+    whether it converged where the lens still widens outwards (dtheta_d / dtheta > 0)."""
+    distorted = np.asarray(distorted, np.float64)
+    theta = distorted.copy()
+    for _ in range(iterations):
+        value, slope = theta_d(k, theta)
+        step = (value - distorted) / np.where(slope > 1e-12, slope, 1e-12)
+        theta = np.clip(theta - np.clip(step, -0.5, 0.5), 0.0, np.pi)
+    value, slope = theta_d(k, theta)
+    ok = (np.abs(value - distorted) < 1e-9 * np.maximum(1.0, distorted)) & (slope > 0) & (theta < THETA_LIMIT)
+    return theta, ok
+
+
+def _project_fisheye(info: Model, params: np.ndarray, points: np.ndarray, eps: float):
+    """``project`` of OPENCV_FISHEYE: valid past 90 degrees, wherever the point is not at the centre
+    and the lens still widens outwards there."""
+    f, c, k = full_params(FISHEYE, params)
+    x, y, z = points.T
+    rho = np.hypot(x, y)
+    rng = np.sqrt(rho * rho + z * z)
+    theta = np.arctan2(rho, z)
+    td, slope = theta_d(k, theta)
+    valid = (rng > eps) & (slope > 0) & (theta < THETA_LIMIT)
+    axis = rho <= 1e-12 * np.maximum(rng, 1e-300)
+    safe = np.where(axis, 1.0, rho)
+    s = np.where(axis, 1 / np.where(z > 0, z, 1.0), td / safe)
+    m = s[:, None] * points[:, :2]
+    r2 = np.maximum(rng * rng, 1e-300)
+    # d s / d point = a (x, y, 0) - (slope / r2) (0, 0, 1); on the axis s = 1 / z as a pinhole's.
+    a = np.where(axis, 0.0, slope * z / (safe * safe * r2) - td / safe ** 3)
+    ds = np.stack([a * x, a * y, np.where(axis, -1 / np.where(z > 0, z, 1.0) ** 2, -slope / r2)], -1)
+    dm = s[:, None, None] * np.array([[1.0, 0, 0], [0, 1.0, 0]]) + points[:, :2, None] * ds[:, None, :]
+    d_point = f[:, :, None] * dm
+    n = len(points)
+    d_params = np.zeros((n, 2, info.num_params))
+    d_params[:, 0, 0], d_params[:, 1, 1] = m[:, 0], m[:, 1]
+    d_params[:, 0, 2], d_params[:, 1, 3] = 1, 1
+    unit = np.where(axis, 0.0, 1 / safe)[:, None] * points[:, :2]
+    for i in range(4):
+        d_params[:, :, 4 + i] = f * unit * (theta ** (2 * i + 3))[:, None]
+    mask = valid[:, None, None]
+    return f * m + c, valid, d_point * mask, d_params * mask
+
+
 def project(name: str, params: np.ndarray, points: np.ndarray, eps: float = np.finfo(np.float64).eps):
     """Pixels (n, 2), valid (n,), d pixel / d point (n, 2, 3), d pixel / d params (n, 2, P) of
     camera-frame ``points`` (n, 3) with per-point ``params`` (n, P); Jacobians zero where invalid."""
     info = model_info(name)
-    f, c, k = full_params(name, params)
     points = np.asarray(points, dtype=np.float64)
+    if is_fisheye(name):
+        return _project_fisheye(info, np.asarray(params, np.float64), points, eps)
+    f, c, k = full_params(name, params)
     valid = points[:, 2] > eps
     q = np.where(valid[:, None], points, [0.0, 0.0, 1.0])
     iz = 1 / q[:, 2]
@@ -109,9 +172,17 @@ def residuals(name, params, rotations, translations, points, image_camera, obs_i
     rotated = np.einsum("nij,nj->ni", r, points[obs_point])
     camera = rotated + translations[obs_image]
     turn = None if obs_face is None else ROTATIONS[np.asarray(obs_face)]
-    if turn is not None:
-        camera = np.einsum("nij,nj->ni", turn, camera)
-    pixels, valid, d_point, d_params = project(name, params[image_camera[obs_image]], camera)
+    if turn is not None and is_fisheye(name):
+        # A fisheye sees past each face: the face only says which way the point must be in front.
+        pixels, valid, d_point, d_params = project(name, params[image_camera[obs_image]], camera)
+        ahead = np.einsum("nj,nj->n", turn[:, 2], camera) > np.finfo(np.float64).eps
+        valid &= ahead
+        d_point, d_params = d_point * ahead[:, None, None], d_params * ahead[:, None, None]
+        turn = None
+    else:
+        if turn is not None:
+            camera = np.einsum("nij,nj->ni", turn, camera)
+        pixels, valid, d_point, d_params = project(name, params[image_camera[obs_image]], camera)
     if turn is not None:
         d_point = d_point @ turn
     res = np.where(valid[:, None], pixels - obs_xy, 0.0)
@@ -131,8 +202,41 @@ def so3_exp(w: np.ndarray) -> np.ndarray:
     return np.eye(3) + a * k + b * k @ k
 
 
+def fisheye_rays(params: np.ndarray, pixels: np.ndarray):
+    """Unit camera-frame rays (n, 3) of ``pixels`` of OPENCV_FISHEYE cameras (n, 8), and valid."""
+    f, c, k = full_params(FISHEYE, params)
+    m = (np.asarray(pixels, dtype=np.float64) - c) / f
+    distorted = np.hypot(m[:, 0], m[:, 1])
+    theta, ok = fisheye_theta(k, distorted)
+    centre = distorted <= 1e-12
+    scale = np.where(centre, 0.0, np.sin(theta) / np.where(centre, 1.0, distorted))
+    rays = np.column_stack([m * scale[:, None], np.cos(theta)])
+    rays[centre] = [0.0, 0.0, 1.0]
+    ok |= centre
+    rays[~ok] = [0.0, 0.0, 1.0]
+    return rays, ok
+
+
+def camera_rays(name: str, params: np.ndarray, pixels: np.ndarray):
+    """Unit camera-frame rays (n, 3) of ``pixels`` of any model (COLMAP's CamRayFromImg), and valid;
+    (0, 0, 1) where not."""
+    if is_fisheye(name):
+        return fisheye_rays(params, pixels)
+    normalized, done = undistort(name, params, pixels)
+    valid = done & np.isfinite(normalized).all(1)
+    rays = np.concatenate([normalized, np.ones((len(normalized), 1))], 1)
+    rays /= np.linalg.norm(rays, axis=1, keepdims=True)
+    rays[~valid] = [0.0, 0.0, 1.0]
+    return rays, valid
+
+
 def undistort(name: str, params: np.ndarray, pixels: np.ndarray):
-    """Normalized coordinates (n, 2) of ``pixels`` and whether the Newton iteration converged."""
+    """Normalized coordinates (n, 2) of ``pixels`` and whether the Newton iteration converged (for a
+    fisheye: whether the ray is valid and ahead of the camera)."""
+    if is_fisheye(name):
+        rays, ok = fisheye_rays(params, pixels)
+        ahead = ok & (rays[:, 2] > 1e-12)
+        return np.where(ahead[:, None], rays[:, :2] / np.where(ahead, rays[:, 2], 1.0)[:, None], 0.0), ahead
     f, c, k = full_params(name, params)
     m0 = (np.asarray(pixels, dtype=np.float64) - c) / f
     x = m0.copy()
@@ -556,8 +660,11 @@ class TrackState:
 
     def __init__(self, name, params, image_camera, rotations, translations, keypoints, matches, match_pair,
                  pair_images, sizes, max_angle_error=np.radians(2.0), min_triangulation_angle=np.radians(1.5),
-                 max_reprojection_error=4.0, seed=0):
+                 max_reprojection_error=4.0, seed=0, view_face=None):
+        """``view_face``: of a fisheye scene, each image's face (:mod:`engine.sfm.cube`): its pose is the
+        photo's turned to that face, its keypoints are in the photo's pixels."""
         self.name, self.seed, self.stream = name, seed, 0
+        self.view_face = None if view_face is None or not is_fisheye(name) else np.asarray(view_face, np.int64)
         self.params = np.asarray(params, np.float64)
         self.image_camera = np.asarray(image_camera, np.int64)
         self.rotations = np.asarray(rotations, np.float64)
@@ -598,17 +705,21 @@ class TrackState:
         return -np.einsum("nji,nj->ni", self.rotations[images], self.translations[images])
 
     def rays(self):
-        normalized, done = undistort(self.name, self.params[self.image_camera[self.image_of]], self.xy)
-        valid = done & np.isfinite(normalized).all(1)
-        rays = np.concatenate([normalized, np.ones((len(normalized), 1))], 1)
-        rays /= np.linalg.norm(rays, axis=1, keepdims=True)
-        rays[~valid] = [0.0, 0.0, 1.0]
-        return rays, valid
+        r, valid = camera_rays(self.name, self.params[self.image_camera[self.image_of]], self.xy)
+        if self.view_face is not None:
+            from engine.sfm.cube import ROTATIONS
+            r = np.einsum("nij,nj->ni", ROTATIONS[self.view_face[self.image_of]], r)
+        return r, valid
 
     def squared_errors(self, keypoints, points_xyz):
         images = self.image_of[keypoints]
         camera = np.einsum("nij,nj->ni", self.rotations[images], points_xyz) + self.translations[images]
+        ahead = camera[:, 2] > np.finfo(np.float64).eps
+        if self.view_face is not None:
+            from engine.sfm.cube import ROTATIONS
+            camera = np.einsum("nji,nj->ni", ROTATIONS[self.view_face[images]], camera)
         pixels, valid = project(self.name, self.params[self.image_camera[images]], camera)[:2]
+        valid &= ahead
         errors = ((pixels - self.xy[keypoints]) ** 2).sum(-1)
         return np.where(valid, errors, np.inf)
 

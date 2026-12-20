@@ -96,6 +96,7 @@ class CameraKernels(ComputePass):
         "jacobians": (_SHADER, "jacobians"),
         "project": (_SHADER, "projectPoints"),
         "unproject": (_SHADER, "unprojectPixels"),
+        "rays": (_SHADER, "unprojectRays"),
     }
 
 
@@ -282,3 +283,18 @@ class SceneState:
                                normalized=normalized.storage, valid=valid.storage, model=self.info.id, count=n)
         self._finish()
         return normalized.read(np.float32, 2 * n).reshape(n, 2), valid.read(np.uint32, n).astype(bool)
+
+    def rays(self, pixels: np.ndarray, cameras: np.ndarray):
+        """Unit camera-frame rays (n, 3) of ``pixels``, any model, and valid (n,)."""
+        n = len(pixels)
+        source = _Buffer(self.device, "float2", self.commands.runtime)
+        source.write(np.asarray(pixels, dtype=np.float32).reshape(-1, 2))
+        camera = _Buffer(self.device, "uint", self.commands.runtime)
+        camera.write(np.asarray(cameras, dtype=np.uint32))
+        rays, valid = _Buffer(self.device, "float", self.commands.runtime), _Buffer(self.device, "uint", self.commands.runtime)
+        rays.ensure(3 * n), valid.ensure(n)
+        self.kernels._dispatch(self.kernels._k.rays, "sfm_unproject", thread_count=self._threads(n),
+                               params=self._params.storage, pixels=source.storage, camera=camera.storage,
+                               rays=rays.storage, valid=valid.storage, model=self.info.id, count=n)
+        self._finish()
+        return rays.read(np.float32, 3 * n).reshape(n, 3), valid.read(np.uint32, n).astype(bool)

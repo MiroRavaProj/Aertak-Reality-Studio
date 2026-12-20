@@ -84,11 +84,15 @@ class Densifier(ComputePass):
         self._sh = sh
         self._scan = scan
         self._arena = arena
-        self._width = width
-        self._height = height
+        self._view_pixels = float(width * height)
         self._capacity = capacity
         self._view_clip: tuple[float, float, bool] | None = None
         self._tick_step = 0
+
+    def set_view_pixels(self, pixels: float) -> None:
+        """The pixels of a training view, on average: the gradient threshold scales with them (views
+        of several sizes, #53)."""
+        self._view_pixels = float(pixels)
 
     def view_size_clip(self, config) -> None:
         """Clip splats over the view-size limit on every tick (a :class:`ViewSizeConfig`; off: no clip)."""
@@ -118,7 +122,7 @@ class Densifier(ComputePass):
 
     def _grad_threshold_internal(self, grad_thresh: float) -> float:
         # The screen gradient sums an un-normalized per-pixel loss, so scale by W * H * channels.
-        return grad_thresh * (self._width * self._height * 3.0)
+        return grad_thresh * (self._view_pixels * 3.0)
 
     def _snapshot_count(self, src: spy.Tensor, dst: spy.Tensor) -> None:
         self._dispatch(

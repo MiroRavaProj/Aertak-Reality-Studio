@@ -8,9 +8,11 @@ The loader used to reject that outright ("scene has mixed native camera sizes"),
 which made every undistorted reconstruction — including everything our own
 reconstruction pipeline produces — unloadable.
 
-The renderer has one target resolution, so the contract is: render at the most
-common native size, and scale each camera's intrinsics by ITS OWN size so the
-projection still matches the pixels it is compared against.
+Each view is trained at its own camera's size: the renderer is allocated at the
+largest and every step renders into the part its camera covers. ``common_size``
+keeps the older contract: render every view at the most common native size, and
+scale each camera's intrinsics by ITS OWN size so the projection still matches the
+pixels it is compared against.
 """
 
 from __future__ import annotations
@@ -50,10 +52,20 @@ def test_training_resolution_uses_benchmark_pyramid(tmp_path, root, scene, reque
     assert dataset.images[0].camera.image_size == (100 // expected, 80 // expected)
 
 
-def test_mixed_camera_sizes_load_at_the_most_common_size(tmp_path) -> None:
+def test_mixed_camera_sizes_load_at_their_own_sizes(tmp_path) -> None:
     scene = _write_scene(tmp_path / "recon")
 
     dataset = load_colmap(scene)
+
+    assert len(dataset.images) == len(VIEWS)
+    sizes = {e.image_name: tuple(e.camera.image_size) for e in dataset.images}
+    assert sizes == {name: (w, h) for name, w, h, _fx in VIEWS}
+
+
+def test_mixed_camera_sizes_load_at_the_most_common_size_on_request(tmp_path) -> None:
+    scene = _write_scene(tmp_path / "recon")
+
+    dataset = load_colmap(scene, common_size=True)
 
     assert len(dataset.images) == len(VIEWS)
     # 3 of 4 views are 100x80, so that is the render target — those three are then
@@ -61,10 +73,11 @@ def test_mixed_camera_sizes_load_at_the_most_common_size(tmp_path) -> None:
     assert {tuple(e.camera.image_size) for e in dataset.images} == {(100, 80)}
 
 
-def test_each_camera_keeps_its_own_intrinsics(tmp_path) -> None:
+@pytest.mark.parametrize("common_size", [False, True])
+def test_each_camera_keeps_its_own_intrinsics(tmp_path, common_size) -> None:
     scene = _write_scene(tmp_path / "recon")
 
-    dataset = load_colmap(scene)
+    dataset = load_colmap(scene, common_size=common_size)
 
     # P[0][0] == 2 * fx * (target_w / native_w) / target_w == 2 * fx / native_w.
     # The odd-sized view is scaled by ITS 98px width, not the target's 100.
@@ -89,7 +102,7 @@ def test_a_uniform_model_is_unaffected(tmp_path) -> None:
 
 def test_off_size_views_are_resampled_to_the_render_target(tmp_path) -> None:
     scene = _write_scene(tmp_path / "recon")
-    dataset = load_colmap(scene)
+    dataset = load_colmap(scene, common_size=True)
     entries = {e.image_name: e for e in dataset.images}
 
     for name, _w, _h, _fx in VIEWS:

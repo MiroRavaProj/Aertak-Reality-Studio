@@ -4,8 +4,8 @@
 settings: nearest neighbours of SIFT descriptors with the ratio test (0.8), distance (0.7) and
 cross check, then per pair RANSAC for F and H (4 px of the image the features were found in,
 confidence 0.999) and COLMAP's choice of
-configuration. Pairs with a panorama are verified on the directions of their points, in the same way
-(the shader's SFM_RAYS). Without a focal length prior on the GPU the epipolar model is F, not E.
+configuration. Pairs with a panorama or a fisheye are verified on the directions of their points, in the
+same way (the shader's SFM_RAYS). Without a focal length prior on the GPU the epipolar model is F, not E.
 The nearest neighbours run where they are fastest on this computer, timed once per GPU: on the
 GPU with DP4A or with the bytes multiplied by hand (some drivers emulate DP4A slowly), or on the
 CPU (numpy); all three give the same matches."""
@@ -74,10 +74,17 @@ def _normaliser(width: float, height: float) -> np.ndarray:
     return np.array([[s, 0, -0.5 * width * s], [0, s, -0.5 * height * s], [0, 0, 1.0]])
 
 
-def directions(keypoints: np.ndarray, width: float, height: float, sheet: bool, pixel: float = 1.0) -> np.ndarray:
+def directions(keypoints: np.ndarray, width: float, height: float, sheet: bool, pixel: float = 1.0,
+               lens: np.ndarray | None = None) -> np.ndarray:
     """The shader's points (n, 4) with SFM_RAYS: the directions of a panorama's keypoints, on its
-    ``sheet``, or an ordinary photo's normalised points; w per pixel of the image the features were found
-    in, ``pixel`` stored pixels (a panorama's faces are searched as stored)."""
+    ``sheet``, or of a fisheye's through its ``lens`` (OPENCV_FISHEYE parameters in stored pixels), or an
+    ordinary photo's normalised points; w per pixel of the image the features were found in, ``pixel``
+    stored pixels (a panorama's faces are searched as stored)."""
+    if lens is not None:
+        from engine.sfm.reference import fisheye_rays
+        lens = np.asarray(lens, np.float64)
+        ways = fisheye_rays(np.repeat(lens[None, :8], len(keypoints), 0), keypoints[:, :2].astype(np.float64))[0]
+        return np.column_stack([ways, np.full(len(ways), pixel / lens[0])])
     if sheet:
         tile = int(height) // cube.ROWS
         focal = cube.focal_of(tile)
@@ -180,39 +187,46 @@ class Matcher:
 
     def match(self, features: list[Features], sizes: np.ndarray, pairs: np.ndarray,
               keys: np.ndarray | None = None, sheets: np.ndarray | None = None,
-              pixels: np.ndarray | None = None) -> list[PairResult]:
+              pixels: np.ndarray | None = None, lenses: list | None = None) -> list[PairResult]:
         """Every pair (i, j) of ``pairs`` of the images with these features and (width, height).
         ``keys``: a number per pair that seeds its RANSAC (default: its index). ``sheets``: which
         images are sheets of a panorama (:mod:`engine.sfm.cube`). ``pixels``: each image's stored pixels
-        in a pixel of the image its features were found in (default 1): ``max_error`` counts those."""
+        in a pixel of the image its features were found in (default 1): ``max_error`` counts those.
+        ``lenses``: each image's OPENCV_FISHEYE parameters in stored pixels, None for others."""
         pairs = np.asarray(pairs, np.int64).reshape(-1, 2)
         keys = np.arange(len(pairs)) if keys is None else np.asarray(keys)
         sizes = np.asarray(sizes, float)
         pixels = np.ones(len(features)) if pixels is None else np.asarray(pixels, float)
-        if sheets is None or not np.any(sheets):
+        sheets = np.zeros(len(features), bool) if sheets is None else np.asarray(sheets, bool)
+        lenses = [None] * len(features) if lenses is None else list(lenses)
+        around = sheets | np.array([lens is not None for lens in lenses], bool).reshape(-1)
+        if not around.any():
             return self._match(features, sizes, pairs, keys, None, pixels)
-        sheets = np.asarray(sheets, bool)
-        with_rays = sheets[pairs].any(1)
+        with_rays = around[pairs].any(1)
         out: list[PairResult | None] = [None] * len(pairs)
         for rays in (False, True):
             some = np.flatnonzero(with_rays == rays)
             for k, result in zip(some, self._match(features, sizes, pairs[some], keys[some],
-                                                   sheets if rays else None, pixels)):
+                                                   (sheets, lenses) if rays else None, pixels)):
                 out[k] = result
         return out
 
     def _match(self, features: list[Features], sizes: np.ndarray, pairs: np.ndarray, keys: np.ndarray,
-               sheets: np.ndarray | None, pixels: np.ndarray) -> list[PairResult]:
+               rays: tuple | None, pixels: np.ndarray) -> list[PairResult]:
         if not len(pairs):
             return []
         counts = np.array([len(f.keypoints) for f in features], np.int64)
         kp_offset = np.concatenate([[0], np.cumsum(counts)])
-        if sheets is None:
+        sheets = None
+        if rays is None:
             self.b["kp"].write(np.concatenate([f.keypoints[:, :2] for f in features] or [np.zeros((0, 2))])
                                .astype(np.float32).reshape(-1, 2))
         else:
-            self.b["rays"].write(np.concatenate([directions(f.keypoints, *size, sheet, pixel) for f, size, sheet, pixel
-                                                 in zip(features, sizes, sheets, pixels)]).astype(np.float32))
+            sheets, lenses = rays
+            self.b["rays"].write(np.concatenate([directions(f.keypoints, *size, sheet, pixel, lens)
+                                                 for f, size, sheet, pixel, lens
+                                                 in zip(features, sizes, sheets, pixels, lenses)]).astype(np.float32))
+            sheets = sheets | np.array([lens is not None for lens in lenses], bool)  # Directions already.
         out = []
         block = METAL_BLOCK if self.device.info.type == spy.DeviceType.metal else BLOCK
         for start in range(0, len(pairs), block):
@@ -264,7 +278,7 @@ class Matcher:
         b["results"].ensure(20 * P)
         ta = np.stack([_normaliser(*sizes[i]) for i in pairs[:, 0]]) if P else np.zeros((0, 3, 3))
         tb = np.stack([_normaliser(*sizes[j]) for j in pairs[:, 1]]) if P else np.zeros((0, 3, 3))
-        if sheets is not None:  # A panorama's points are directions already.
+        if sheets is not None:  # A panorama's or a fisheye's points are directions already.
             ta[sheets[pairs[:, 0]]] = tb[sheets[pairs[:, 1]]] = np.eye(3)
         verify = self._verifier(sheets is not None)
         centre = np.concatenate([sizes[pairs[:, 0]] / 2, sizes[pairs[:, 1]] / 2], 1)

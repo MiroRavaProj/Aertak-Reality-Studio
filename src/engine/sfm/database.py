@@ -15,6 +15,7 @@ from engine.sfm.cube import CUBE
 MAX_IMAGE_ID = 2147483647
 USER_VERSION = 4020100
 OPENCV = 4
+OPENCV_FISHEYE = 5
 CAMERA_SENSOR = 0
 SIFT = 0
 
@@ -59,6 +60,9 @@ SCHEMA = (
     # found in is (1 when they were found at the stored size), per camera; photos of a camera share a size.
     "CREATE TABLE IF NOT EXISTS aertak_extraction (camera_id INTEGER PRIMARY KEY NOT NULL, "
     "pixel_scale REAL NOT NULL)",
+    # Ours too: the image circle of a fisheye camera that shows one, in stored pixels (#55).
+    "CREATE TABLE IF NOT EXISTS aertak_circles (camera_id INTEGER PRIMARY KEY NOT NULL, "
+    "cx REAL NOT NULL, cy REAL NOT NULL, radius REAL NOT NULL)",
 )
 OLD_FEATURE_SIZE = 2000  # Databases without aertak_extraction found every photo's features at this size at most.
 
@@ -166,6 +170,15 @@ class Database:
         """Each camera's pixel scale; 1 for those not written (old databases, see :meth:`settle_scales`)."""
         stored = dict(self.db.execute("select camera_id, pixel_scale from aertak_extraction"))
         return {c: float(stored.get(c, 1.0)) for (c,) in self.db.execute("select camera_id from cameras")}
+
+    def set_circle(self, camera: int, circle) -> None:
+        """A fisheye camera's image circle (cx, cy, radius in stored pixels; None: it fills the frame)."""
+        if circle is not None:
+            self.db.execute("insert or replace into aertak_circles values (?, ?, ?, ?)",
+                            (int(camera), float(circle.cx), float(circle.cy), float(circle.radius)))
+
+    def circles(self) -> dict[int, tuple[float, float, float]]:
+        return {int(c): (x, y, r) for c, x, y, r in self.db.execute("select camera_id, cx, cy, radius from aertak_circles")}
 
     def set_pixel_scale(self, camera: int, scale: float) -> None:
         self.db.execute("insert or replace into aertak_extraction values (?, ?)", (int(camera), float(scale)))
