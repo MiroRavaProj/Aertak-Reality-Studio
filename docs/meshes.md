@@ -39,6 +39,23 @@ mesh from rendered heights get only slightly closer to the reference survey's ti
 training never saw (median 0.40 m against 0.41, 95th percentile the same): it tightens surfaces that were
 already close, and does not remove large errors.
 
+**More geometry losses** (#52), all off by default, for surface work such as meshing. They did not improve
+every scene, so plain training does not use them.
+
+- `--depth-distortion WEIGHT` gathers each ray's weight in depth: it penalises the spread of the depths the
+  splats along a ray contribute (in the logarithm of the depth, so near and far count alike). On Charlie,
+  weight 1 brings the held-out photos' depth closer to the alignment's points (median error 0.37% of the
+  distance against 0.38%) at the same colour (23.96 dB against 23.92), but on Paestum the colour drops by
+  0.8 dB. At 0.1 Papi gains 0.3 dB and Paestum loses 0.2 dB.
+- `--flatness-reg WEIGHT` shrinks each splat's shortest axis, so splats become flat discs that have a
+  normal. On Charlie, 10,000,000 makes a third of the splats flat (shortest axis under a tenth of the middle
+  one) at about the same colour (23.90 dB); 100,000,000 makes almost all of them flat but costs 0.1 dB and
+  doubles the depth error.
+- `--normal-consistency WEIGHT` holds the normal the splats render (their shortest axes, turned toward the
+  camera) to the normal of the depth they render, in each pixel that is covered. Use it with flat splats.
+  On Charlie with `--flatness-reg 10000000`, weight 0.04 brings the depth error from 0.38% to 0.29% at the
+  same colour (23.94 dB against 23.92, SSIM 0.712 against 0.720); 0.1 brings it to 0.27% at 23.87 dB.
+
 ## Files
 
 In the model's folder, under `mesh`:

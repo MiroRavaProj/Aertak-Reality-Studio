@@ -32,7 +32,7 @@ class Regularizer(ComputePass):
 
     def record(self) -> None:
         config = self.config
-        if config.scale_weight <= 0 and config.anisotropy_weight <= 0:
+        if config.scale_weight <= 0 and config.anisotropy_weight <= 0 and config.flatness_weight <= 0:
             return
         grads = self._gradients.params
         self._dispatch(self._k.regularization, "regularization",
@@ -45,4 +45,5 @@ class Regularizer(ComputePass):
             cluster_visible=self._cluster_visible.storage,
             w_scale=config.scale_weight,
             w_anisotropy=config.anisotropy_weight,
-            log_max_anisotropy=math.log(max(config.max_anisotropy, 1.0)))
+            log_max_anisotropy=math.log(max(config.max_anisotropy, 1.0)),
+            w_flatness=config.flatness_weight)

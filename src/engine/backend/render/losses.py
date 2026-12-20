@@ -88,7 +88,7 @@ class ImageLoss(ComputePass):
 
 
 def pack_depth_points(views: list[np.ndarray | None], width: int, height: int) -> tuple[np.ndarray, np.ndarray]:
-    """The alignment's points of every training view in one array for :class:`DepthPointLoss`.
+    """The alignment's points of every training view in one array for :class:`DepthLoss`.
 
     ``views[k]``: (n, 5) rows of pixel x, pixel y (in this resolution) and world x, y, z, or None. Returns the
     float4 rows (world x, y, z, the pixel packed as x | y << 16) and each view's (first, count). Points outside
@@ -119,15 +119,17 @@ def pack_depth_points(views: list[np.ndarray | None], width: int, height: int) -
     return data, ranges
 
 
-class DepthPointLoss(ComputePass):
-    """The alignment-points depth loss (#52): writes dL/d(median depth) at the points this photo saw.
-
-    The points of all training views are uploaded once (:func:`pack_depth_points`); ``select`` picks the
-    step's view. Without points for a view the step writes zeros only."""
+class DepthLoss(ComputePass):
+    """The depth losses (#52). The alignment-points loss writes dL/d(median depth) at the points this photo saw:
+    the points of all training views are uploaded once (:func:`pack_depth_points`), ``select`` picks the step's
+    view, and without points the step writes zeros only. The distortion loss, when on, writes its dL/dD where
+    the colour loss looks."""
 
     KERNELS = {
         "clear": ("losses/depth_points.slang", "clearDepthGradient"),
         "grad": ("losses/depth_points.slang", "depthPointsGrad"),
+        "distortion": ("losses/depth_distortion.slang", "depthDistortionGrad"),
+        "normals": ("losses/depth_normal.slang", "normalConsistencyGrad"),
     }
 
     def __init__(self, commands: CommandRecorder, kernels: KernelLibrary, *,
@@ -136,14 +138,19 @@ class DepthPointLoss(ComputePass):
         self._r = resources
         self._width = width
         self._height = height
+        self._size = (width, height)  # the allocated frame: the points' pixels are in it
         self.config = config
         self._points: spy.Buffer | None = None
         self._ranges = np.zeros((0, 2), dtype=np.int64)
         self._view = -1
 
+    def set_frame(self, width: int, height: int) -> None:
+        """The losses cover frames of this size from now on (views of several sizes, #53)."""
+        self._width, self._height = int(width), int(height)
+
     def upload(self, views: list[np.ndarray | None]) -> int:
         """Every training view's points, in training-view order; returns how many are kept."""
-        data, self._ranges = pack_depth_points(views, self._width, self._height)
+        data, self._ranges = pack_depth_points(views, *self._size)
         self._points = None
         if len(data):
             self._points = self._commands.runtime.device.create_buffer(
@@ -154,8 +161,22 @@ class DepthPointLoss(ComputePass):
     def select(self, view: int | None) -> None:
         self._view = -1 if view is None else int(view)
 
-    def record(self, *, camera: spy.Buffer, depth_origin: float, stbn_kwargs: dict) -> None:
+    def record(self, *, camera: spy.Buffer, depth_origin: float, target: spy.Texture, stbn_kwargs: dict,
+               rendered: spy.Texture | None = None) -> None:
         r = self._r
+        if r.normals is not None:
+            self._dispatch(self._k.normals, "normal_consistency_grad",
+                thread_count=[self._width, self._height, 1],
+                target_image=target, output_image=rendered, depth_image=r.image, normal_image=r.normals.image,
+                camera=camera, normal_grad=r.normals.gradient, normal_aux=r.normals.aux,
+                frame_dim=spy.uint2(self._width, self._height), depth_origin=float(depth_origin),
+                weight=float(self.config.normal_consistency_weight), **stbn_kwargs)
+        if r.distortion_gradient is not None:
+            self._dispatch(self._k.distortion, "depth_distortion_grad",
+                thread_count=[self._width, self._height, 1],
+                target_image=target, dL_dDist=r.distortion_gradient,
+                frame_dim=spy.uint2(self._width, self._height),
+                weight=float(self.config.depth_distortion_weight), **stbn_kwargs)
         with self._marker_group("depth_points"):
             self._dispatch(self._k.clear, "depth_clear",
                 thread_count=[self._width, self._height, 1],

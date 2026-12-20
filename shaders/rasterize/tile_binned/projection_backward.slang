@@ -25,6 +25,12 @@ void projectionBackward(
     // The depth losses' gradient on the splat's view depth (#50), summed by the blend backward.
     RWStructuredBuffer<fixed_t> grad_depth,
 #endif
+#if RASTER_DEPTH && DEPTH_NORMALS
+    // The normal consistency's gradient on the splat's view normal (#52).
+    RWStructuredBuffer<fixed_t> grad_normal_x,
+    RWStructuredBuffer<fixed_t> grad_normal_y,
+    RWStructuredBuffer<fixed_t> grad_normal_z,
+#endif
     // The blend backward already added any direct (opaque_core falloff) term; this adds the amplitude's.
     RWStructuredBuffer<fixed_t> grad_opacity,
     // 3D parameter gradients (this kernel is the sole writer per gaussian).
@@ -75,6 +81,12 @@ void projectionBackward(
 #else
     fixed_t seed_depth = fixed_t(0);
 #endif
+#if RASTER_DEPTH && DEPTH_NORMALS
+    float3 seed_normal = float3(fromFixed(grad_normal_x[gid]), fromFixed(grad_normal_y[gid]),
+                                fromFixed(grad_normal_z[gid]));
+#else
+    float3 seed_normal = float3(0.0);
+#endif
     // Reset for the next step; untouched slots are already zero, so no capacity-wide clear is needed.
 #ifdef FIXED_POINT_FP32
     bool any_seed = seed_mean_x != fixed_t(0) || seed_mean_y != fixed_t(0)
@@ -84,6 +96,7 @@ void projectionBackward(
     bool any_seed = (seed_mean_x | seed_mean_y | seed_conic_a | seed_conic_b | seed_conic_c | seed_amplitude
                      | seed_depth) != fixed_t(0);
 #endif
+    any_seed = any_seed || any(seed_normal != float3(0.0));
     if (any_seed)
     {
         grad_mean2d_x[gid] = fixed_t(0); grad_mean2d_y[gid] = fixed_t(0);
@@ -91,6 +104,9 @@ void projectionBackward(
         grad_conic_c[gid] = fixed_t(0); grad_amplitude[gid] = fixed_t(0);
 #if RASTER_DEPTH
         grad_depth[gid] = fixed_t(0);
+#endif
+#if RASTER_DEPTH && DEPTH_NORMALS
+        grad_normal_x[gid] = fixed_t(0); grad_normal_y[gid] = fixed_t(0); grad_normal_z[gid] = fixed_t(0);
 #endif
     }
     else
@@ -107,7 +123,7 @@ void projectionBackward(
     float f3d = (mip_enabled != 0u) ? filter_3D[gid] : 0.0;
     ProjectionGrad pg = projectionGradient(g, camera[0], f3d, kernel_size, mip_enabled, grad_mean2d, grad_conic,
                                            fromFixed(seed_amplitude), seed_amplitude != fixed_t(0),
-                                           fromFixed(seed_depth));
+                                           fromFixed(seed_depth), seed_normal);
     if (seed_amplitude != fixed_t(0))
         grad_opacity[gid] += toFixed(pg.opacity);
 
