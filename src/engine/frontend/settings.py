@@ -574,9 +574,9 @@ SETTINGS: tuple[Setting, ...] = (
             choices=("auto", "stream", "gpu"), help="stream photos from host RAM and compute structure "
             "fields when needed, or keep all training photos and their structure fields on the GPU. "
             "auto: on the GPU only when plenty of its memory stays free."),
-    Setting("adam_moments", "Adam moments", "perf", str, default="bf16",
-            about="Precision of the optimizer state. bf16: the same quality with "
-                  "0.7-1.7 GiB less memory, and slightly faster.",
+    Setting("adam_moments", "Adam moments", "perf", str, default="sh8",
+            about="Precision of the optimizer state. sh8: the same quality with the "
+                  "least memory; bf16 keeps the colour detail's moments in 16 bits.",
             choices=("fp32", "bf16", "sh8"),
             help="storage precision of the Adam moments. 'bf16' (stochastic "
                  "rounding) halves optimizer memory: 56 B/splat at SH0, "

@@ -4,8 +4,8 @@
 
 A recycling tick keeps the dead splats' slots instead of compacting them away. It draws sources among the live
 splats by weighted sampling without replacement (Efraimidis and Spirakis: the smallest keys -log(u) / s), splits
-each source once, and puts the second half in a dead slot while any is left, else at the tail. Only the last
-tick of the window compacts. Every count is decided on the GPU (``recyclePlan``), so a tick waits for nothing.
+each source once, and puts the second half in a dead slot while any is left, else at the tail. Recycle growth
+compacts the dead left over on every tick, budget growth only on the last tick of the window. Every count is decided on the GPU (``recyclePlan``), so a tick waits for nothing.
 """
 
 from __future__ import annotations
@@ -32,7 +32,7 @@ PLAN_RELOCATED = 1    # second halves that fill a dead slot
 PLAN_ADDED = 2        # second halves appended at the tail
 PLAN_DEAD = 3         # dead slots found
 PLAN_ELIGIBLE = 4     # live splats that may be drawn
-PLAN_OVER = 5         # eligible splats over the gradient threshold (the growth of "recycle")
+PLAN_OVER = 5         # eligible splats over the gradient threshold (the growth of "recycle", relocations included)
 PLAN_EVENTS = 6       # the churn limit E
 PLAN_WORDS = 8
 
@@ -78,7 +78,7 @@ class RecycleTick:
     split_opacity: float        # k
     seed: int
     step: int
-    compact: bool               # the last tick of the window: prune the dead left over
+    compact: bool               # prune the dead left over: every recycle tick, the last budget one
 
 
 @dataclass(frozen=True)
@@ -107,11 +107,13 @@ def plan_tick(*, live: int, dead: int, eligible: int, over: int, capacity: int, 
     """The mirror of recyclePlan: relocations first, then growth, within the churn limit and the capacity."""
     events = scaled_ceil(live, churn)
     relocated = min(dead, events, eligible)
+    if budget == 0:
+        relocated = min(relocated, over)   # as many splits as the threshold's, no more
     if budget > 0:
         target = min(capacity, scaled_ceil(live, budget))
         want = min(max(target - live, 0), events - relocated)
     else:
-        want = over
+        want = over - relocated   # the relocations are the first of the threshold's growth
     added = min(want, max(capacity - live, 0), eligible - relocated)
     return RecyclePlan(sources=relocated + added, relocated=relocated, added=added, dead=dead,
                        eligible=eligible, over=over, events=events)
