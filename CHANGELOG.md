@@ -2,6 +2,35 @@
 
 Each release's section here is the top of its release page on GitHub.
 
+## 0.5.26
+
+This version is for Windows. The Mac app stays at 0.5.2 for now.
+
+With the settings left as they are, the results are the same as before: on the benchmark against 0.5.24, the same scores to the last digit, and alignment and training within 2 %.
+
+**Changed**
+- A scene whose cameras have different sizes trains each view at its own size, instead of stretching them all to the most common size. `--common-size` keeps the old way (#53).
+- The sharper photos for refining a model are made in one step from each photo, at their full resolution, and kept with full colour resolution (#53).
+
+**New**
+- **Fisheye photos.** Set **Lens** to **Fisheye** in the alignment step: photos taken through a fisheye lens, up to 200 degrees across, a full frame or an image circle, are aligned as they are, the lens's focal length and distortion found from the photos, and trained through that lens on every pixel inside the circle, beside and behind the lens's plane too. On fisheye pictures rendered from panoramas with known poses the photos are placed within 0.1° (#55).
+
+**New, off by default**
+- **Training pictures: From the original photos** in the alignment's advanced settings (`--survey-pictures originals`): each training picture is made once from the photo itself, at its full resolution: the lens is removed there with a sharper filter, the picture is reduced to the training size in one step and stored with full colour resolution, a lossless photo losslessly. On Charlie the pictures are 7.8 dB closer to an exact reduction of the photos; the alignment takes 16 to 25 % longer on the benchmark (1 to 5 s), as every photo is read again at its full resolution. The default, From the working copies, makes the same pictures as before (#53).
+- **Lens in training** in the alignment's advanced settings (`--survey-lens keep`): each camera keeps the distortion the alignment measured, and training draws every splat through it, on every pixel the photo has, with no undistortion and no crop. Pinhole cameras train exactly as before. On Charlie the held-out pictures come 0.07 dB closer, and training takes 4 % longer (#54).
+
+**Fixed**
+- A COLMAP model in binary form with OPENCV or fisheye cameras was read wrong from the first such camera on. Scenes with SIMPLE_RADIAL, RADIAL, OPENCV and FULL_OPENCV cameras now load, text or binary, and train through their lens (#54).
+
+## 0.5.25
+
+This version is for Windows. The Mac app stays at 0.5.2 for now.
+
+**Better**
+- **Training needs about 140 MB less graphics memory on every scene,** with the same quality and the same speed. The scratch space that densification uses between steps now lives inside the rasterizer's per-tile buffer, which is free between steps: about 53 bytes less per splat. Peak graphics memory against 0.5.24: Charlie 4,428 to 4,289 MB, Papi 3,477 to 3,338 MB, Paestum 4,408 to 4,271 MB, Frana 13,164 to 13,027 MB (#121).
+- **A view that needs more tile pairs than there is room for no longer loses splats for the rest of the run.** Training checks after every step, without waiting for the graphics card, how many pairs of splat and screen tile the views needed. When a view used more than 90 % of the room, the buffers grow before the next views need it. With the room forced down to a third of what Papi needs, 5 renders in the whole run missed splats instead of 168. On the benchmark scenes the room is already enough, so nothing changes there (#120).
+- The memory report at the end of training also gives the most splats any view saw against the capacity: 72 % on Charlie and 78 % on Frana (#119).
+
 ## 0.5.24
 
 This version is for Windows. The Mac app stays at 0.5.2 for now.
