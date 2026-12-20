@@ -79,7 +79,7 @@ class RunConfig:
     dead_splats: DeadSplatConfig = DeadSplatConfig()
     recycle: RecycleConfig = RecycleConfig()
     mean_noise: MeanNoiseConfig = MeanNoiseConfig()
-    # The fused per-splat step (#94); arguments without it read as off.
+    # The fused per-splat step (#94), on by default on the command line; arguments without it read as off.
     fused_step: bool = False
 
     @classmethod
