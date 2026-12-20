@@ -6,9 +6,10 @@ cross check, then per pair RANSAC for F and H (4 px of the image the features we
 confidence 0.999) and COLMAP's choice of
 configuration. Pairs with a panorama are verified on the directions of their points, in the same way
 (the shader's SFM_RAYS). Without a focal length prior on the GPU the epipolar model is F, not E.
-The nearest neighbours run where they are fastest on this computer, timed once per GPU: on the
-GPU with DP4A or with the bytes multiplied by hand (some drivers emulate DP4A slowly), or on the
-CPU (numpy); all three give the same matches."""
+The nearest neighbours run on the GPU with DP4A, unless a probe, once per GPU, finds another route
+clearly faster: the bytes multiplied by hand (some drivers emulate DP4A, ten times slower) or the
+CPU (numpy). All three give the same matches; the margins keep a near tie from flipping the route
+between identical runs (#135)."""
 from __future__ import annotations
 
 import time
@@ -40,7 +41,11 @@ DIST_NORM = np.float32(1.0 / (512.0 * 512.0))  # As the shader: descriptors have
 CPU_ROWS = 4096  # Rows of the score matrix at once on the CPU.
 CPU_WORKERS = 8  # Processes that match on the CPU: more only wait for the memory.
 DP4A, BYTES, CPU = "dp4a", "bytes", "cpu"
-_ROUTE: dict[tuple, str] = {}  # (adapter, backend) -> where the nearest neighbours are fastest
+BYTES_MARGIN = 0.5  # Bytes by hand only in under half DP4A's time: emulated DP4A is ten times slower.
+CPU_MARGIN = 0.8  # The CPU only in under 0.8 of the GPU route's time.
+PROBE_DISPATCHES = 8  # Of the probe's descriptors per timing, so that the kernel's time outweighs the submission's.
+_ROUTE: dict[tuple, str] = {}  # (adapter, backend) -> where the nearest neighbours run
+_PROBE: dict[tuple, tuple[float, float, float]] = {}  # (adapter, backend) -> the probe's seconds
 
 
 class MatchKernels(ComputePass):
@@ -129,8 +134,9 @@ def count_cpu(query: np.ndarray, train: np.ndarray, max_ratio: float = 0.8) -> i
 
 
 def _seconds(commands: CommandRecorder, kernels: list, size: int = 4096) -> list[float]:
-    """The best of 5 runs of each nearest kernel (and of the CPU's, for None) on random
-    descriptors, taken in turns so that the GPU's clock ramping up favours none."""
+    """Seconds of each nearest kernel (and of the CPU's, for None) on ``size`` random descriptors
+    against as many: the median of 3 timings, each of ``PROBE_DISPATCHES`` runs, taken in turns so that
+    the GPU's clock ramping up favours none (a first round warms up and is left out)."""
     device = commands.runtime.device
     usage = spy.BufferUsage.shader_resource | spy.BufferUsage.unordered_access
     data = np.random.default_rng(0).integers(0, 256, (2, size, 128), dtype=np.uint8)
@@ -139,18 +145,30 @@ def _seconds(commands: CommandRecorder, kernels: list, size: int = 4096) -> list
     train.copy_from_numpy(data[1])
     best = device.create_buffer(size=4 * size, usage=usage)
     times = [[] for _ in kernels]
-    for _ in range(6):
+    for _ in range(4):
         for kernel, spent in zip(kernels, times):
             started = time.perf_counter()
             if kernel is None:
                 nearest_cpu(data[0], data[1], 0.8, 0.7)
-            else:
-                commands.dispatch(kernel, "sfm_match", thread_count=[size // ROWS * MATCH_GROUP, 1, 1],
-                                  query=query, train=train, best=best, n=size, m=size, offset=0,
-                                  max_ratio=0.8, max_distance=0.7)
-                commands.runtime.wait_for_submit(commands.last_submit_id)
-            spent.append(time.perf_counter() - started)
-    return [min(spent[1:]) for spent in times]
+                spent.append(time.perf_counter() - started)
+                continue
+            with commands.recording("sfm_match"):
+                for _ in range(PROBE_DISPATCHES):
+                    commands.dispatch(kernel, "sfm_match", thread_count=[size // ROWS * MATCH_GROUP, 1, 1],
+                                      query=query, train=train, best=best, n=size, m=size, offset=0,
+                                      max_ratio=0.8, max_distance=0.7)
+            commands.runtime.wait_for_submit(commands.last_submit_id)
+            spent.append((time.perf_counter() - started) / PROBE_DISPATCHES)
+    return [float(np.median(spent[1:])) for spent in times]
+
+
+def choose_route(dp4a: float, bytes_: float, cpu: float) -> str:
+    """Where the nearest neighbours run, from the probe's seconds of one run on each route: DP4A
+    unless another route is clearly faster, so that a near tie gives the same route every time."""
+    gpu = bytes_ if bytes_ < BYTES_MARGIN * dp4a else dp4a
+    if cpu < CPU_MARGIN * gpu:
+        return CPU
+    return BYTES if gpu == bytes_ else DP4A
 
 
 class Matcher:
@@ -166,14 +184,13 @@ class Matcher:
             by_hand = KernelLibrary(device, create_slang_session(device, {**defines, "SFM_BYTE_DOT": "1"}))
             by_hand = by_hand.kernel(_SHADER, "nearest")
             if key not in _ROUTE:
-                dp4a, bytes_, cpu = _seconds(commands, [self.k.nearest, by_hand, None])
-                gpu = min(dp4a, bytes_ / 0.8)  # Bytes by hand only when clearly faster.
-                _ROUTE[key] = CPU if cpu < 0.8 * gpu else DP4A if gpu == dp4a else BYTES
+                _PROBE[key] = tuple(_seconds(commands, [self.k.nearest, by_hand, None]))
+                _ROUTE[key] = choose_route(*_PROBE[key])
             if _ROUTE[key] == BYTES:
                 self.k.nearest = by_hand
                 self.k.countNearest = KernelLibrary(device, create_slang_session(
                     device, {**defines, "SFM_BYTE_DOT": "1"})).kernel(_SHADER, "countNearest")
-        self.route = _ROUTE[key]
+        self.route, self.probe = _ROUTE[key], _PROBE.get(key)
         self.b = {name: _Buffer(device, dtype, commands.runtime) for name, dtype in (
             ("best", "uint"), ("pairs", "uint4"), ("place", "uint"), ("matches", "uint2"), ("counts", "uint"),
             ("kp", "float2"), ("rays", "float4"), ("verify_pairs", "uint4"), ("norms", "float4"), ("scales", "float4"), ("results", "float"), ("flags", "uint"), ("keys", "uint"))}
