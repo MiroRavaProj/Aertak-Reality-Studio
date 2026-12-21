@@ -1,0 +1,115 @@
+# Runs tests on Metal, on GitHub's Mac runners. Their graphics card is virtual: this shows whether Metal gives the
+# right answers, not how fast, and does not replace a real Mac. Mac minutes are dear: keep the tests few.
+#
+# By hand ("Run workflow", once this file is on main): the pytest arguments go in pytest_args.
+# On a pull request with the label "metal": the description may hold these lines (one each, at the start of a line):
+#   Metal tests: tests/test_arena_share.py -x        the pytest arguments (default below)
+#   Metal compare: main                              run the same tests on main's code first, for a before and after
+name: Metal tests
+
+on:
+  workflow_dispatch:
+    inputs:
+      pytest_args:
+        description: pytest arguments
+        default: tests/test_arena_share.py
+      compare:
+        description: Run the same tests on this branch or tag first (empty for none)
+        default: ""
+  pull_request:
+    types: [labeled, synchronize, edited]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: metal-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Our SlangPy, from its page under Releases (made by slangpy-macos.yml), as in macos-app.yml.
+  SLANGPY_URL: https://github.com/MiroRavaProj/Aertak-Reality-Studio/releases/download/slangpy-macos-aertak.4/slangpy-0.44.0.dev0+aertak.4-cp311-cp311-macosx_26_0_arm64.whl
+  SLANGPY_SHA256: "7bfc56b75e4019c34ef7d89aceb4ffb8518af253fee03002e9f377e05c018cbc"
+  DEFAULT_ARGS: tests/test_arena_share.py
+
+jobs:
+  metal:
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'metal')
+    runs-on: macos-26
+    timeout-minutes: 180
+    env:
+      AERTAK_HOME: ${{ github.workspace }}/../home
+      AERTAK_FEEDBACK_URL: http://127.0.0.1:9/none
+      AERTAK_NO_UPDATE_CHECK: "1"
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: |
+            pyproject.toml
+            installer/requirements-macos.lock
+
+      - name: What to run
+        env:
+          INPUT_ARGS: ${{ inputs.pytest_args }}
+          INPUT_COMPARE: ${{ inputs.compare }}
+          BODY: ${{ github.event.pull_request.body }}
+        run: |
+          args="$INPUT_ARGS"; compare="$INPUT_COMPARE"
+          if [ -n "$BODY" ]; then
+            args=$(printf '%s\n' "$BODY" | tr -d '\r' | sed -n 's/^Metal tests:[[:space:]]*//p' | head -1)
+            compare=$(printf '%s\n' "$BODY" | tr -d '\r' | sed -n 's/^Metal compare:[[:space:]]*//p' | head -1)
+          fi
+          echo "PYTEST_ARGS=${args:-$DEFAULT_ARGS}" >> "$GITHUB_ENV"
+          echo "COMPARE=$compare" >> "$GITHUB_ENV"
+          echo "pytest ${args:-$DEFAULT_ARGS}; before it, on: ${compare:-nothing}"
+
+      - name: Install
+        run: |
+          mkdir -p "$RUNNER_TEMP/wheel" "$AERTAK_HOME"
+          (cd "$RUNNER_TEMP/wheel" && curl -fL --retry 3 -O "$SLANGPY_URL" \
+            && echo "$SLANGPY_SHA256  $(basename "$SLANGPY_URL")" | shasum -a 256 -c)
+          python -m pip install -c installer/requirements-macos.lock -e ".[dev]"
+          python -m pip install --force-reinstall --no-deps "$RUNNER_TEMP"/wheel/*.whl
+          python -c "import slangpy; print('SlangPy', slangpy.__version__)"
+
+      - name: Metal probe
+        run: |
+          cat > "$RUNNER_TEMP/probe.slang" <<'END'
+          [shader("compute")]
+          [numthreads(64, 1, 1)]
+          void fill(uint3 tid: SV_DispatchThreadID, RWStructuredBuffer<uint> out)
+          {
+              out[tid.x] = tid.x * 3u + 1u;
+          }
+          END
+          python - <<'END'
+          import os, numpy as np, slangpy as spy
+          device = spy.Device(type=spy.DeviceType.metal)
+          print(device.info.adapter_name, device.info.api_name)
+          program = device.slang_session.load_program(os.path.join(os.environ["RUNNER_TEMP"], "probe.slang"), ["fill"])
+          kernel = device.create_compute_kernel(program)
+          out = device.create_buffer(size=4096 * 4, usage=spy.BufferUsage.unordered_access | spy.BufferUsage.shader_resource)
+          kernel.dispatch(thread_count=[4096, 1, 1], out=out)
+          got = out.to_numpy().view(np.uint32)
+          assert np.array_equal(got, np.arange(4096, dtype=np.uint32) * 3 + 1), got[:8]
+          print("Metal compute works: 4096 values read back")
+          END
+
+      - name: Tests on ${{ env.COMPARE }}
+        if: env.COMPARE != ''
+        continue-on-error: true
+        run: |
+          git worktree add "$RUNNER_TEMP/compare" "origin/$COMPARE" 2>/dev/null || git worktree add "$RUNNER_TEMP/compare" "$COMPARE"
+          cd "$RUNNER_TEMP/compare"
+          read -r -a args <<< "$PYTEST_ARGS"
+          PYTHONPATH="$PWD/src" python -m pytest -q -p no:cacheprovider -rf "${args[@]}"
+
+      - name: Tests
+        run: |
+          read -r -a args <<< "$PYTEST_ARGS"
+          python -m pytest -q -p no:cacheprovider -rf "${args[@]}"
