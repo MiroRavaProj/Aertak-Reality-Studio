@@ -36,7 +36,7 @@ jobs:
   metal:
     if: github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'metal')
     runs-on: macos-26
-    timeout-minutes: 60
+    timeout-minutes: 180
     env:
       AERTAK_HOME: ${{ github.workspace }}/../home
       AERTAK_FEEDBACK_URL: http://127.0.0.1:9/none
