@@ -102,6 +102,11 @@ def _open_device(
         compiler_options["debug_info"] = spy.SlangDebugInfoLevel.standard
     if defines:
         compiler_options["defines"] = dict(defines)
+    if backend == "metal":
+        # Metal compiles with fast math unless told otherwise, and fast math may take every value as finite:
+        # isfinite() then folds to true, and Adam's guard against a gradient that overflowed lets it into the
+        # splats (#151). Vulkan and Direct3D 12 keep IEEE infinities and NaN by default.
+        compiler_options["floating_point_mode"] = spy.SlangFloatingPointMode.precise
     # Hot reload stays off on every backend: slangpy's watcher invalidates live
     # reflection objects non-deterministically when kernels compile lazily at first
     # use, corrupting tensors read afterwards (seen on Metal, Vulkan and D3D12).
@@ -182,7 +187,6 @@ def create_slang_session(device: spy.Device, defines: dict[str, str] | None,
         "disable_warnings": own.disable_warnings,
         "debug_info": own.debug_info,
         "defines": merged,
+        "floating_point_mode": own.floating_point_mode if floating_point_mode is None else floating_point_mode,
     }
-    if floating_point_mode is not None:
-        options["floating_point_mode"] = floating_point_mode
     return device.create_slang_session(compiler_options=spy.SlangCompilerOptions(options))
