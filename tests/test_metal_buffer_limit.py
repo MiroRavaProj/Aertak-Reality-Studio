@@ -4,7 +4,8 @@
 
 Metal gives a kernel buffer slots 0 to 30, and the entry point's uniform values take one of them. A kernel past
 that compiles on Vulkan and Direct3D 12 and fails only on a Mac, so this counts the slots from reflection, with
-the shaders built as the default and as the fullest training builds them (every depth term and the STBN mask).
+the shaders built as the default and as the fullest training builds them (every depth term and the STBN mask), with
+the alignment's real numbers as this device has them (df64 on Metal).
 """
 from __future__ import annotations
 
@@ -16,6 +17,7 @@ import slangpy as spy
 from engine.backend.compute.device import SHADERS_DIR, create_slang_session
 from engine.config.config import ShaderSpecialization
 from engine.frontend.factory import shader_defines
+from engine.sfm.precision import real64_defines
 
 pytestmark = pytest.mark.gpu
 
@@ -53,10 +55,17 @@ def test_the_shaders_have_compute_kernels() -> None:
 
 @pytest.mark.parametrize("build", ["default", "fullest"])
 def test_every_kernel_fits_metals_buffer_slots(gpu_device, build) -> None:
-    session = create_slang_session(gpu_device, shader_defines(_FULLEST) if build == "fullest" else None)
-    over = []
+    defines = {**real64_defines(gpu_device), **((shader_defines(_FULLEST) or {}) if build == "fullest" else {})}
+    session = create_slang_session(gpu_device, defines)
+    over, unbuilt = [], []
     for path, entry in _entries():
-        slots = _slots(session.load_program(path, [entry]))
+        try:
+            slots = _slots(session.load_program(path, [entry]))
+        except RuntimeError as error:
+            lines = str(error).splitlines()
+            unbuilt.append(f"{path}:{entry}: " + next((line for line in lines if "error[" in line), lines[0]))
+            continue
         if slots > METAL_BUFFER_SLOTS:
             over.append(f"{path}:{entry} needs {slots}")
+    assert not unbuilt, "kernels that do not build here: " + "; ".join(unbuilt)
     assert not over, f"more than {METAL_BUFFER_SLOTS} buffer slots, which Metal refuses: " + "; ".join(over)
