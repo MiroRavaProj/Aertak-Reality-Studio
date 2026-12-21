@@ -44,8 +44,8 @@ def _render(rng, width, height):
     return rgba
 
 
-def test_grid_buffers_are_planned_and_off_by_default(gpu_device) -> None:
-    assert IspConfig().grid is False
+def test_grid_buffers_are_planned_and_on_by_default(gpu_device) -> None:
+    assert IspConfig().grid is True
     width, height = 32, 24
     pipeline = _pipeline(gpu_device, width, height, (0, 1, 2), IspConfig(grid=True))
     r = pipeline.buffers.ppisp

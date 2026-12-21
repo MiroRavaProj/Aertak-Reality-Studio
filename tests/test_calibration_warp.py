@@ -50,9 +50,10 @@ def _set_table(pipeline, slot, table):
     pipeline.buffers.warp.table.storage.copy_from_numpy(t.ravel())
 
 
-def test_warp_is_off_by_default_and_planned(gpu_device) -> None:
-    assert WarpConfig().enabled is False
-    plain = TrainingPipeline(gpu_device, WIDTH, HEIGHT, max_splats=1, max_sort_pairs=128, warp_views=(0, 1, 2))
+def test_warp_is_on_by_default_and_planned(gpu_device) -> None:
+    assert WarpConfig().enabled is True
+    plain = TrainingPipeline(gpu_device, WIDTH, HEIGHT, max_splats=1, max_sort_pairs=128, warp_views=(0, 1, 2),
+                             warp_config=WarpConfig(enabled=False))
     assert plain.warp is None and plain.buffers.warp is None
     pipeline = _pipeline(gpu_device)
     args = dict(max_splats=1, max_sort_pairs=128, width=WIDTH, height=HEIGHT, sh_degree=0)
