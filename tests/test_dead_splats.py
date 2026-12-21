@@ -154,12 +154,16 @@ def test_tracking_buffers_follow_the_flags() -> None:
     assert not DeadSplatConfig(stats=True).prunes and DeadSplatConfig(after_epochs=2).prunes
 
 
-def test_flags_are_off_by_default_and_resolve() -> None:
+def test_flags_default_to_0_02_and_resolve() -> None:
+    """On by default since #110, with the not-rendered test at 2 epochs; --opacity-control reset alone turns the
+    peak test off, as before."""
     from engine.config.resolve import RunConfig
     from engine.frontend.cli import build_parser
 
     default = RunConfig.from_args(build_parser().parse_args(["--scene", "x"]), 10.0).dead_splats
-    assert default == DeadSplatConfig() and not default.enabled
+    assert default == DeadSplatConfig(weight=0.02, after_epochs=2.0) and default.enabled
+    resets = RunConfig.from_args(build_parser().parse_args(["--scene", "x", "--opacity-control", "reset"]), 10.0)
+    assert resets.dead_splats == DeadSplatConfig(after_epochs=2.0) and not resets.dead_splats.tracks_peak
     args = build_parser().parse_args(["--scene", "x", "--dead-weight", "0.05", "--dead-after-epochs", "2",
                                       "--max-dead-fraction", "0.03", "--dead-splat-stats"])
     dead = RunConfig.from_args(args, 10.0).dead_splats

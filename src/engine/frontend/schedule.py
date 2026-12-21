@@ -153,10 +153,11 @@ class TrainingSchedule:
 class LearningRateSchedule:
     """Each step's Adam learning rates. The mean LR decays log-linearly to 1% over ``mean_steps``
     (in scene-extent units); scale and rotation go log-linearly from ``scale_rotation_decay[0]``
-    to ``[1]`` times their base over the run."""
+    to ``[1]`` times their base over the run, and the scale LR also to ``scale_final_ratio`` times itself."""
 
     def __init__(self, base: AdamLRs, extent: float, mean_steps: int, iterations: int,
-                 scale_rotation_decay: tuple[float, float], mean_start_scale: float = 1.0) -> None:
+                 scale_rotation_decay: tuple[float, float], mean_start_scale: float = 1.0,
+                 scale_final_ratio: float = 1.0) -> None:
         self._base = base
         self._mean_init = max(base.mean * extent * mean_start_scale, base.mean * 1e-2 * extent)
         self._mean_final = base.mean * 1e-2 * extent
@@ -164,13 +165,16 @@ class LearningRateSchedule:
         self._mean_steps = mean_steps
         self._iterations = iterations
         self._scale_rotation_decay = scale_rotation_decay
+        self._scale_final_ratio = scale_final_ratio
 
     def at(self, step: int) -> AdamLRs:
         first, last = self._scale_rotation_decay
         factor = _log_lerp(first, last, step, self._iterations)
+        # Exactly 1 at a ratio of 1, so the default stays bit for bit.
+        scale_decay = _log_lerp(1.0, self._scale_final_ratio, step, self._iterations)
         return replace(self._base,
                        mean=_log_lerp(self._mean_init, self._mean_final, step, self._mean_steps),
-                       scale=self._base.scale * factor,
+                       scale=self._base.scale * factor * scale_decay,
                        rot=self._base.rot * factor)
 
     def mean_ratio(self, rates: AdamLRs, short: bool = False) -> float:

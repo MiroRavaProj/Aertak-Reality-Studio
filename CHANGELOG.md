@@ -2,6 +2,23 @@
 
 Each release's section here is the top of its release page on GitHub.
 
+## 0.5.35
+
+This version is for Windows. The Mac app stays at 0.5.2 for now.
+
+**Better**, fewer floaters by default (#110):
+- **No more opacity resets.** Training now removes faint splats with a small opacity penalty on every splat that fades out over training (#70), and prunes splats whose largest contribution to any photo is too small (#68). Resets are still there: `--opacity-control reset`, or **Faint splats > Opacity resets** in Studio.
+- **Unseen splats go.** A splat that no photo has rendered for 2 epochs is removed (#68). `--dead-after-epochs 0` keeps them.
+- **No splat larger than 0.3 of a photo** (#71). A splat that grows past it is shrunk, and made more opaque so it still covers what it covered. `--max-view-size 0` turns the limit off.
+- **Colours stay in range** (#74). A colour above white or below black is pulled back while training. `--no-colour-range` turns it off.
+- Splats can now be a little more opaque: at most 0.999, before 0.99 (`--alpha-cap 0.99` for the old value).
+
+On Charlie, Papi and Paestum, large faint floaters drop 5 to 8 times, and training is 8 to 14% faster. Papi has less haze and fewer blotches on the floor. Charlie loses 0.25 dB PSNR; Papi and Paestum stay the same. The sky band over Paestum is still there.
+
+Old projects train as before: a project saved without the new settings keeps opacity resets.
+
+**New** options, off by default: `--adam-eps` (Adam's epsilon, 1e-8) and `--scale-lr-final-ratio` (an extra decay of the scales' learning rate).
+
 ## 0.5.34
 
 This version is for Windows. The Mac app stays at 0.5.2 for now.

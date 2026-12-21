@@ -114,7 +114,10 @@ struct AdamPlanes<let N : int>
 
 static const float ADAM_BETA1   = 0.9;
 static const float ADAM_BETA2   = 0.999;
-static const float ADAM_EPSILON = 1e-8;
+#ifndef ADAM_EPS
+#define ADAM_EPS 1e-8   // as adam.slang: the host defines it for --adam-eps
+#endif
+static const float ADAM_EPSILON = ADAM_EPS;
 
 // Adam step for one primitive that also clears its gradients. A NaN/Inf in any channel
 // skips the update but not the clearing: the gradients are atomically accumulated floats

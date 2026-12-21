@@ -24,7 +24,7 @@ uint bucketWaveLane(uint bucket_lane)
     return (WaveGetLaneIndex() & ~(RASTER_BUCKET_SIZE - 1u)) + bucket_lane;
 }
 
-static const float ALPHA_MAX = 0.99;
+static const float ALPHA_MAX = RASTER_ALPHA_MAX;
 static const float ALPHA_MIN_TRACK = 1.0 / 255.0;
 
 // Equivalent gradients: 0 = fused affine-map scan (blendPrefixExclusive), 1 = separate wave scans for A/B.

@@ -7,11 +7,12 @@
 #include "../../common/math.slang"
 #include "../../primitives/gaussian/project.slang"
 #include "../../primitives/gaussian/eval.slang"
+#include "../../core/compositor.slang"   // RASTER_ALPHA_MAX
 
 #include "common/execution.slang"
 #include "common/waves.slang"
 
-static const float ALPHA_MAX = 0.99;
+static const float ALPHA_MAX = RASTER_ALPHA_MAX;
 static const float ALPHA_MIN_TRACK = 1.0 / 255.0;
 
 static const uint CH_MEAN2D_X  = 0;

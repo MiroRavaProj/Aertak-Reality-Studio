@@ -36,6 +36,7 @@ EXPECTED_DEFAULTS = {
     # 0 == follow --iters (app._resolve_position_lr_max_steps). It used to be a
     # hard 3000 that silently disagreed with any other --iters.
     "position_lr_max_steps": 0,
+    "scale_lr_final_ratio": 1.0,
     "downsample": None,
     "width": None,
     "height": None,
@@ -62,8 +63,8 @@ EXPECTED_DEFAULTS = {
     "prune_blend_weight": 0.2,
     "prune_blend_from": 900,
     # The dead-splat test (#68) is off until a benchmark chooses its defaults.
-    "dead_weight": 0.0,
-    "dead_after_epochs": 0.0,
+    "dead_weight": 0.02,
+    "dead_after_epochs": 2.0,
     "max_dead_fraction": 0.02,
     "dead_splat_stats": False,
     # The long-axis split and dead-splat recycling (#69) are off until the baseline chooses.
@@ -72,18 +73,19 @@ EXPECTED_DEFAULTS = {
     "recycle_churn": 0.0,
     "budget_factor": 0.0,
     "reset_every": 1200,
-    "opacity_reg": 0.0,
+    "opacity_reg": 0.01,
     # The opacity regularizer (#70) and its decay; resets stay the default until a benchmark decides.
     "opacity_reg_decay": 1.0,
-    "opacity_control": "reset",
-    # The opacity-method flags given on the command line, at any value: --scene-size large keeps them (#110).
-    "explicit_settings": (),
+    "opacity_control": "reg",
     # Exploration noise on faint splats (#72), off until a benchmark decides; 0 = until --densify-to.
     "mean_noise": 0.0,
     "mean_noise_until": 0,
     "mean_noise_opacity": 0.005,
     "mean_noise_gate": "opacity",
     "fused_step": "on",
+    # Training-core switches for recipe sweeps, each at today's value.
+    "adam_eps": 1e-8,
+    "alpha_cap": 0.999,
     "scale_reg": 0.0,
     "anisotropy_reg": 0.0,
     "max_anisotropy": 10.0,
@@ -141,15 +143,15 @@ EXPECTED_DEFAULTS = {
     "sh_band_interval": 0,
     # Both colour terms of the Adam step are off until a benchmark chooses their defaults.
     "sh_smoothness": 0.0,
-    "colour_range": False,
-    "colour_range_weight": 4e-3,
+    "colour_range": True,
+    "colour_range_weight": 6.3e-3,
     "colour_grad_stats": "",
     # The view-relative size limit (#71) is off until a benchmark chooses its defaults.
-    "max_view_size": 0.0,
+    "max_view_size": 0.3,
     "view_size_penalty": 1.0,
     "view_size_clip": 1.5,
-    "view_size_hinge": "decoupled",
-    "view_size_clip_opacity": False,
+    "view_size_hinge": "coupled",
+    "view_size_clip_opacity": True,
     "view_size_stats": False,
     "ppisp": True,
     "ppisp_colour": "chroma",
