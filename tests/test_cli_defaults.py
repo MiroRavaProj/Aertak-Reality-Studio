@@ -156,8 +156,8 @@ EXPECTED_DEFAULTS = {
     "ppisp": True,
     "ppisp_colour": "chroma",
     "ppisp_gauge": "gain",
-    "ppisp_response": False,
-    "ppisp_chroma_lr": 0.04,
+    "ppisp_response": True,
+    "ppisp_chroma_lr": 0.01,
     "ppisp_optimizer": "adagrad",
     # The bilateral grid (#76) is off until a benchmark shows it helps.
     "ppisp_grid": True,

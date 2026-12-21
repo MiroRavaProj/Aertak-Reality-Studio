@@ -62,10 +62,11 @@ class IspConfig:
     # seeds 0 and 1: Charlie +0.08 dB, Papi +0.05, Paestum +0.80; SSIM within 0.0015.
     gauge: str = "gain"
     colour: str = "chroma"
-    # No tone response per channel by default: exposure and chroma, then the grid, explain the photos.
-    response: bool = False
-    # AdaGrad takes 2.5 times this, so exposure and chroma both step at 0.1.
-    chroma_lr: float = 0.04
+    # A tone response per channel, and chroma at a quarter of exposure's rate (AdaGrad takes 2.5 times this).
+    # Without the response and at 0.04 (0.1 like exposure), training at 1/100 of the scene's size grows 2 %
+    # more splats than at full size (#149); they stay options until that is fixed.
+    response: bool = True
+    chroma_lr: float = 0.01
     optimizer: str = "adagrad"
     # The per-photo bilateral grid on top of the ISP (#76), after it. Its smoothness (total variation)
     # weight, AdaGrad rate and first step.

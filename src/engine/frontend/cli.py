@@ -465,7 +465,7 @@ def build_parser() -> argparse.ArgumentParser:
     _shared(parser, "ppisp_colour")
     _shared(parser, "ppisp_gauge")
     parser.add_argument("--ppisp-response", action=argparse.BooleanOptionalAction, default=IspConfig.response,
-                        help="let the per-photo ISP fit a tone response per channel (off by default)")
+                        help="let the per-photo ISP fit a tone response per channel (on by default)")
     parser.add_argument("--ppisp-chroma-lr", type=float, default=IspConfig.chroma_lr,
                         help="learning rate of the 8 chroma parameters (with --ppisp-colour chroma)")
     _shared(parser, "ppisp_grid")
