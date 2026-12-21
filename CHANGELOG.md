@@ -4,6 +4,9 @@ Each release's section here is the top of its release page on GitHub.
 
 ## Unreleased
 
+**Changed**
+- **The view leaves out splats longer than half the camera span.** By default the viewer and the live preview no longer draw a splat longer than half the distance between the two cameras farthest apart: no real surface is that large, and such splats only cover the view. A splat's length here is its extent along its longest axis to 3 standard deviations each side, the bound the renderer uses for its footprint on screen. The span comes from the photos, the alignment's cameras or the training's cameras. With no cameras, or all at one spot, nothing is left out. Scene tools > Big splats > "Show all splats" draws them again, and the line that counts invisible and floating splats also counts these. Exports and products keep every splat (#150).
+
 **Fixed**
 - **A view that stayed black when it needed too much memory.** A model with a few splats thousands of times its typical size, seen from inside, needed more sort room than the viewer may take, and only those splats were drawn: the view was black, first seen on a Mac (#150). The viewer now hides the big splats, as "Hide big splats" does, and says so; that option shows them again. The sort buffer also grows in steps of at least 10 %, rather than re-allocating on every frame. And a view that drew only part of the splats no longer flickers: it went back to every splat, which did not fit, on every other frame; it now settles on the most that fit.
 

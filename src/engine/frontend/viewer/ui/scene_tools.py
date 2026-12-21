@@ -1620,8 +1620,14 @@ class SceneToolsUI:
         from imgui_bundle import imgui
         st, ws = self.st, self.ws
         if not st._section("Big splats", self._icon("EYE_SLASH"), default_open=False,
-                           summary="hidden" if ws.hide_big else ""):
+                           summary="hidden" if ws.hide_big else "" if ws.hide_huge else "all shown"):
             return
+        changed, on = imgui.checkbox("Show all splats", not (ws.hide_huge or ws.hide_big))
+        if changed:
+            ws.hide_huge, ws.hide_big = not on, False
+            self._changed()
+        self._tip("Off (the default), the view leaves out splats longer than half the distance between the "
+                  "two cameras farthest apart: no real surface is that large. Exports keep every splat.")
         changed, on = imgui.checkbox("Hide big splats", ws.hide_big)
         if changed:
             ws.hide_big = on

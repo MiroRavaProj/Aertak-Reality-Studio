@@ -47,6 +47,7 @@ from engine.frontend.viewer.camera import (  # noqa: F401 - re-exported for call
     _build_proj_matrix,
     _build_view_matrix,
     _fovy_from_proj,
+    camera_span,
 )
 from engine.frontend.viewer.photo_colours import Look, PhotoColoursPass
 from engine.frontend.viewer.session import ERROR, MODE_HUB, WARN, Session
@@ -333,6 +334,11 @@ PAIR_PROBE_S = 1.0
 # The sort buffer grows by at least this much: each growth re-allocates the viewer, and a room that creeps up
 # with the free memory grew it by 0.06 % a frame (#150).
 PAIR_STEP = 1.1
+# By default the view leaves out splats longer than this share of the camera span (the largest distance between
+# two camera centres). A splat's length is its 3-sigma extent along its longest axis, 6 x exp(largest log
+# scale): the bound the rasterizer takes for its screen footprint. Both are lengths, so any units do.
+SPAN_SHARE = 0.5
+SPLAT_SIGMAS = 3.0
 MEMORY_RETRY_S = 0.5     # after a frame refused for lack of memory
 MOVING_SCALE_FLOOR = 0.6
 
@@ -874,19 +880,40 @@ class Viewer:
 
 
     def _big_limit(self) -> float | None:
-        """The largest log scale drawn while big splats are hidden: big_ratio times the model's
+        """The largest log scale drawn, None for no limit: the smaller of the camera-span limit
+        (:meth:`_span_limit`, on by default) and, while big splats are hidden, big_ratio times the model's
         median splat size, sampled again at most once a second while the splats change."""
         ws = self.workspace
-        if not ws.hide_big or self._pipeline is None:
+        if self._pipeline is None:
             return None
-        key, now = int(getattr(self, "_splat_count", 0) or 0), time.monotonic()
-        if getattr(self, "_big_median", None) is None or (
-                key != getattr(self, "_big_key", -1) and now - getattr(self, "_big_at", 0.0) > 1.0):
-            self._big_median = self._pipeline.rasterizer.median_log_scale()
-            self._big_key, self._big_at = key, now
-        if self._big_median is None:
-            return None
-        return self._big_median + math.log(max(1.0, float(ws.big_ratio)))
+        limits = [self._span_limit()] if ws.hide_huge else []
+        if ws.hide_big:
+            key, now = int(getattr(self, "_splat_count", 0) or 0), time.monotonic()
+            if getattr(self, "_big_median", None) is None or (
+                    key != getattr(self, "_big_key", -1) and now - getattr(self, "_big_at", 0.0) > 1.0):
+                self._big_median = self._pipeline.rasterizer.median_log_scale()
+                self._big_key, self._big_at = key, now
+            if self._big_median is not None:
+                limits.append(self._big_median + math.log(max(1.0, float(ws.big_ratio))))
+        limits = [v for v in limits if v is not None]
+        return min(limits) if limits else None
+
+    def _span_limit(self) -> float | None:
+        """The largest log scale of a splat no longer than SPAN_SHARE of the camera span, its length
+        2 x SPLAT_SIGMAS x exp(largest log scale). None without two cameras apart: a model opened alone."""
+        sets = self._rig.sets
+        cached = getattr(self, "_span_of", None)
+        if cached is None or cached[0] is not sets:
+            self._span_of = cached = (sets, camera_span([c for s in sets for _, c in s.cameras]))
+        span = cached[1]
+        return math.log(SPAN_SHARE * span / (2.0 * SPLAT_SIGMAS)) if span > 0.0 else None
+
+    def _hidden_for_span(self, log_scales: np.ndarray) -> int:
+        """How many of these splats the camera-span limit leaves out of the view."""
+        limit = self._span_limit() if self.workspace.hide_huge else None
+        if limit is None or not len(log_scales):
+            return 0
+        return int((np.asarray(log_scales).reshape(len(log_scales), -1).max(axis=1) > limit).sum())
 
     def _shown_count(self) -> int:
         """Splats to draw at full detail: all of them, less the floaters when they are hidden."""
@@ -1165,8 +1192,9 @@ class Viewer:
             print(f"[Viewer] could not estimate scene bounds: {error}")
         _model_changed(self)
         self.invalidate_scene()
+        hidden = self._floaters + self._hidden_for_span(data["log_scales"])
         print(f"[Viewer] showing a saved model: {count:,} splats, SH degree {degree}"
-              + (f", {self._floaters:,} invisible or floating" if self._floaters else ""))
+              + (f", {hidden:,} invisible, floating or longer than half the camera span" if hidden else ""))
         return count
 
     def _floater_free(self, data: dict) -> np.ndarray | None:

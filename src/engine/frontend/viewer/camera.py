@@ -74,6 +74,21 @@ def camera_pose(view: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     return -R.T @ t, R[2] / (np.linalg.norm(R[2]) + 1e-12)
 
 
+def camera_span(cameras: Sequence[Camera]) -> float:
+    """The largest distance between two camera centres, 0 for fewer than two apart. Exact up to 8,192
+    cameras; past that the diagonal of their bounding box, which is never shorter."""
+    eyes = np.array([camera_pose(c.view_matrix)[0] for c in cameras], dtype=np.float64).reshape(-1, 3)
+    if len(eyes) < 2:
+        return 0.0
+    if len(eyes) > 8192:
+        span = float(np.linalg.norm(eyes.max(axis=0) - eyes.min(axis=0)))
+    else:
+        step = max(1, (1 << 20) // len(eyes))
+        span = math.sqrt(max(float(((eyes[i:i + step, None] - eyes[None]) ** 2).sum(axis=-1).max())
+                             for i in range(0, len(eyes), step)))
+    return span if span > 1e-7 * float(np.abs(eyes).max()) else 0.0   # all at one spot, but for rounding
+
+
 def scene_bounds_from_points(means: np.ndarray) -> tuple[np.ndarray, float] | None:
     """Robust (centre, radius) of a point cloud: the 5-95th percentile box ignores stray points."""
     means = np.asarray(means, dtype=np.float64).reshape(-1, 3)
