@@ -183,7 +183,7 @@ def test_training_with_the_grid_and_the_warp(gpu_device, tmp_path, monkeypatch) 
     root = tmp_path / "exposure_scene"
     _write_exposure_scene(gpu_device, root)
     scores = []
-    for k, toggle in enumerate(((), ("--ppisp-grid", "--ppisp-grid-start", "200", "--calibration-warp",
+    for k, toggle in enumerate((("--no-ppisp-grid", "--no-calibration-warp"), ("--ppisp-grid", "--ppisp-grid-start", "200", "--calibration-warp",
                                      "--calibration-warp-start", "200"))):
         args = parse_args([
             "--scene", str(root), "--no-viewer", "--downsample", "1", "--no-stereo-init",
@@ -198,7 +198,7 @@ def test_training_with_the_grid_and_the_warp(gpu_device, tmp_path, monkeypatch) 
         app.run_training_and_post(hold_viewer=False)
         scores.append(json.loads((app.paths.root / "test_psnr.json").read_text())["psnr_srgb"])
         pipeline = app.pipeline
-        if not toggle:
+        if k == 0:
             assert pipeline.warp is None and not (app.paths.root / "calibration_warp.json").exists()
             continue
         grids = np.load(app.paths.root / "appearance_grid.npy")
