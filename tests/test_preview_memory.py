@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+import slangpy as spy
 
 from aertak.work import gaussians as G
 
@@ -72,7 +73,7 @@ def test_reading_the_splats_reads_only_the_live_ones(gpu_device) -> None:
 
     class Device:
         def create_buffer(self, **desc):
-            staged.append(desc["size"])
+            staged.append((desc["size"], desc["memory_type"]))
             return runtime.device.create_buffer(**desc)
 
     io._commands = SimpleNamespace(runtime=SimpleNamespace(
@@ -81,4 +82,27 @@ def test_reading_the_splats_reads_only_the_live_ones(gpu_device) -> None:
 
     splats = io.read()
     np.testing.assert_array_equal(splats["mean"], means)
-    assert staged == [3 * io.dtype.itemsize]
+    # On the graphics card, then read as a whole buffer: a mapped read-back buffer read black on Metal (#150).
+    assert staged == [(3 * io.dtype.itemsize, spy.MemoryType.device_local)]
+
+
+@pytest.mark.parametrize("count", [1, 1000, 2047, 2048, 4096])
+def test_the_splats_read_are_the_ones_written_record_by_record(gpu_device, count) -> None:
+    """Through the copy (under half the room) and through the whole buffer (half or more), every byte of every
+    field of every live record comes back, and nothing after them (#150)."""
+    from _pipeline_testkit import TestPipeline
+
+    pipeline = TestPipeline(device=gpu_device, width=16, height=16, max_splats=4096)
+    io = pipeline.primitives
+    rng = np.random.default_rng(150)
+    records = np.zeros(count, io.dtype)
+    for name in io.dtype.names:
+        field = records[name]
+        records[name] = rng.standard_normal(field.shape).astype(field.dtype)
+    io.write(records)
+    pipeline.runtime.wait_for_idle()
+
+    read = io.read()
+    assert read.dtype == io.dtype and len(read) == count
+    for name in io.dtype.names:
+        np.testing.assert_array_equal(read[name], records[name], err_msg=name)

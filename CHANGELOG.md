@@ -2,6 +2,11 @@
 
 Each release's section here is the top of its release page on GitHub.
 
+## Unreleased
+
+**Fixed**
+- **The live view of a training on a Mac.** With "Show the model while it trains" on, the view stayed black on a Mac, and so did a training stopped there (#150). Reading the splats back from the graphics card now goes the way every other read does. On Windows the splats read are the same as before.
+
 ## 0.5.34
 
 This version is for Windows. The Mac app stays at 0.5.2 for now.

@@ -69,15 +69,18 @@ class PrimitiveIO:
 
     def read(self) -> np.ndarray:
         """The live primitives as layout-dtype records. Only they are read back, not the room for every splat
-        the training may make: that can take more memory than is free."""
+        the training may make: that can take more memory than is free. They are copied on the graphics card
+        into a buffer of their size, which is then read as every whole buffer is: with a mapped read-back
+        buffer, the live preview on Metal was black (#150). Copy and read hold the splats twice, so with more
+        than half the room used the whole buffer is read, which holds less."""
         n = self.count()
         storage = self.storage.values.storage
         nbytes = n * self.dtype.itemsize
-        if nbytes == 0 or nbytes >= storage.size:
+        if nbytes == 0 or 2 * nbytes >= storage.size:
             return np.frombuffer(storage.to_numpy(), dtype=self.dtype)[:n].copy()
         runtime = self._commands.runtime
-        stage = runtime.device.create_buffer(size=nbytes, memory_type=spy.MemoryType.read_back,
-                                             usage=spy.BufferUsage.copy_destination)
+        stage = runtime.device.create_buffer(size=nbytes, memory_type=spy.MemoryType.device_local,
+                                             usage=spy.BufferUsage.copy_destination | spy.BufferUsage.copy_source)
         batch = runtime.command_batch("read_primitives")
         batch.encoder.copy_buffer(stage, 0, storage, 0, nbytes)
         runtime.wait_for_submit(runtime.submit(batch))
