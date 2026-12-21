@@ -30,6 +30,7 @@ def test_runs_after_a_streamed_run_train_and_give_their_memory_back(gpu_device, 
         "--scene", str(scene), "--no-viewer", "--iters", "60", "--max-splats", "200000", "--seed", "3",
         "--eval-holdout-stride", "8", "--no-write-ground-truths", "--preview-every", "0",
         "--densify-mode", "structure_aware", "--densify-from", "10", "--densify-to", "50", "--densify-every", "20",
+        "--dead-weight", "0",   # main's floor of 0.02 prunes most of this small scene at its second tick
     ])
     monkeypatch.setattr("engine.frontend.app.create_training_device", lambda _args: gpu_device)
     monkeypatch.setattr("engine.frontend.app.available_bytes", lambda *_: None)
