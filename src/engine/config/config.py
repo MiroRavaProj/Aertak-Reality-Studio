@@ -62,12 +62,15 @@ class IspConfig:
     # seeds 0 and 1: Charlie +0.08 dB, Papi +0.05, Paestum +0.80; SSIM within 0.0015.
     gauge: str = "gain"
     colour: str = "chroma"
+    # A tone response per channel, and chroma at a quarter of exposure's rate (AdaGrad takes 2.5 times this).
+    # Without the response and at 0.04 (0.1 like exposure), training at 1/100 of the scene's size grows 2 %
+    # more splats than at full size (#149); they stay options until that is fixed.
     response: bool = True
     chroma_lr: float = 0.01
     optimizer: str = "adagrad"
-    # The per-photo bilateral grid on top of the ISP (#76): off until it measurably helps. Its smoothness
-    # (total variation) weight, AdaGrad rate and first step.
-    grid: bool = False
+    # The per-photo bilateral grid on top of the ISP (#76), after it. Its smoothness (total variation)
+    # weight, AdaGrad rate and first step.
+    grid: bool = True
     grid_tv: float = 10.0
     grid_lr: float = 0.04
     grid_start: int = 1000
@@ -84,7 +87,7 @@ class WarpConfig:
     ``start``; ``step`` is the fraction of each Gauss-Newton step taken, ``smooth`` the neighbour prior
     relative to the photo's curvature."""
 
-    enabled: bool = False
+    enabled: bool = True
     grid: int = 9
     start: int = 1000
     step: float = 0.5

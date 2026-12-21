@@ -50,9 +50,10 @@ def _set_table(pipeline, slot, table):
     pipeline.buffers.warp.table.storage.copy_from_numpy(t.ravel())
 
 
-def test_warp_is_off_by_default_and_planned(gpu_device) -> None:
-    assert WarpConfig().enabled is False
-    plain = TrainingPipeline(gpu_device, WIDTH, HEIGHT, max_splats=1, max_sort_pairs=128, warp_views=(0, 1, 2))
+def test_warp_is_on_by_default_and_planned(gpu_device) -> None:
+    assert WarpConfig().enabled is True
+    plain = TrainingPipeline(gpu_device, WIDTH, HEIGHT, max_splats=1, max_sort_pairs=128, warp_views=(0, 1, 2),
+                             warp_config=WarpConfig(enabled=False))
     assert plain.warp is None and plain.buffers.warp is None
     pipeline = _pipeline(gpu_device)
     args = dict(max_splats=1, max_sort_pairs=128, width=WIDTH, height=HEIGHT, sh_degree=0)
@@ -182,7 +183,7 @@ def test_training_with_the_grid_and_the_warp(gpu_device, tmp_path, monkeypatch) 
     root = tmp_path / "exposure_scene"
     _write_exposure_scene(gpu_device, root)
     scores = []
-    for k, toggle in enumerate(((), ("--ppisp-grid", "--ppisp-grid-start", "200", "--calibration-warp",
+    for k, toggle in enumerate((("--no-ppisp-grid", "--no-calibration-warp"), ("--ppisp-grid", "--ppisp-grid-start", "200", "--calibration-warp",
                                      "--calibration-warp-start", "200"))):
         args = parse_args([
             "--scene", str(root), "--no-viewer", "--downsample", "1", "--no-stereo-init",
@@ -197,7 +198,7 @@ def test_training_with_the_grid_and_the_warp(gpu_device, tmp_path, monkeypatch) 
         app.run_training_and_post(hold_viewer=False)
         scores.append(json.loads((app.paths.root / "test_psnr.json").read_text())["psnr_srgb"])
         pipeline = app.pipeline
-        if not toggle:
+        if k == 0:
             assert pipeline.warp is None and not (app.paths.root / "calibration_warp.json").exists()
             continue
         grids = np.load(app.paths.root / "appearance_grid.npy")

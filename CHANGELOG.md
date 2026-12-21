@@ -2,6 +2,18 @@
 
 Each release's section here is the top of its release page on GitHub.
 
+## 0.5.36
+
+This version is for Windows. The Mac app stays at 0.5.2 for now.
+
+**Better**, photos whose exposure and colour differ, by default:
+- **Local photo corrections** (#76). Each photo now has a small bilateral grid on top of its exposure and colour: the correction can vary across the image and with brightness, as when the sky is exposed apart from the ground, a cloud shadow passes, or the camera tone-maps locally. It starts at step 1000. Evaluation and export never use it. It costs 147 KiB of graphics memory per training photo. Studio: **Local photo corrections**; `--no-ppisp-grid` turns it off.
+- **Calibration warp** (#77). Each photo may shift by up to 3 pixels, smoothly across the image, to sit exactly on the model: rolling shutter, gimbal motion, focus breathing, a pose a little off. It starts at step 1000, and the run report lists each photo's shift. `--no-calibration-warp` turns it off.
+
+On Papi, held-out PSNR rises by 0.47 dB and SSIM by 0.024. Charlie gains 0.09 dB, Paestum loses 0.21 dB. Training takes 5 to 10% longer.
+
+The per-photo colour fit keeps its tone response and its chroma rate. Without the response and with chroma at exposure's rate (`--no-ppisp-response --ppisp-chroma-lr 0.04`), training at a hundredth of a scene's size grows 2% more splats than at full size. They become the default once that is fixed (#149).
+
 ## 0.5.35
 
 This version is for Windows. The Mac app stays at 0.5.2 for now.

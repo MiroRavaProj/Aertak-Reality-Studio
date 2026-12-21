@@ -33,7 +33,7 @@ def test_ppisp_backward_matches_finite_differences(gpu_device, force_int32, colo
     session = get_slang_session(gpu_device, {INT32_DEFINE: "1"} if force_int32 else None)
     pipeline = TrainingPipeline(gpu_device, width, height, max_splats=1, max_sort_pairs=128,
                                 ppisp_views=(1, 3), slang_session=session,
-                                ppisp_config=IspConfig(gauge=gauge, colour=colour))
+                                ppisp_config=IspConfig(gauge=gauge, colour=colour, grid=False))
     r = pipeline.buffers.ppisp
     output = pipeline.buffers.raster.output_image
     gradient = pipeline.buffers.loss.image_gradient
