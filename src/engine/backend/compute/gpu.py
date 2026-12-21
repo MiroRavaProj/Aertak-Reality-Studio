@@ -76,16 +76,17 @@ class CommandBatch:
         fresh encoder. Correct at the price of a queue sync per indirect dispatch;
         the native path returns on its own once the probe starts passing. The open
         marker groups close in the flushed command buffer and open again in the new
-        one: Metal pops a group from the command buffer it was pushed in (#151).
+        one: Metal pops a group from the command buffer it was pushed in (#151). The new one opens before the
+        wait, so that a wait that fails leaves the groups to close where they are open, and its error is told.
         """
         for _ in self._groups:
             self._encoder.pop_debug_group()
         handle = self._runtime.flush_encoder(self._encoder)
-        self._runtime.wait_for_submit(handle)
-        groups_x, groups_y, groups_z = read_dispatch_args(args_buf, offset)
         self._encoder = self._runtime.device.create_command_encoder()
         for label in self._groups:
             self._encoder.push_debug_group(label, spy.math.float3(*marker_color(label)))
+        self._runtime.wait_for_submit(handle)
+        groups_x, groups_y, groups_z = read_dispatch_args(args_buf, offset)
         if groups_x == 0 or groups_y == 0 or groups_z == 0:
             return  # zero groups: no work either way
         self._encoder.insert_debug_marker(marker, spy.math.float3(*marker_color(marker)))
