@@ -381,6 +381,7 @@ def _model_changed(viewer) -> None:
         workspace.model_changed()
     viewer._big_median = None
     viewer._big_hidden_for_room = False
+    viewer._prefix_bounds = None
 
 
 def _recent_projects() -> list[str]:
@@ -695,7 +696,7 @@ class Viewer:
         if not told:
             self.state.notify(NOT_SHOWN, ERROR)
 
-    def _check_sort_overflow(self) -> bool:
+    def _check_sort_overflow(self, camera=None) -> bool:
         """Keep the last frame's tile pairs within the sort buffer; True if it must redraw.
 
         Pairs are emitted front to back, so an overflow silently drops the *farthest*
@@ -708,6 +709,11 @@ class Viewer:
         Before that, the big splats are hidden, as "Hide big splats" does: a few splats thousands of times
         the typical size, seen from inside, each cover the whole frame and are also first in level-of-detail
         order, so no prefix fits and only they were drawn (#150).
+
+        From one ``camera``, the longest prefix seen to fit and the shortest seen to overflow bound the next
+        try, which goes halfway between them: the guess of how many pairs a longer prefix needs is low when
+        the largest splats come first, so a view that fit at 2 % went back to every splat, overflowed, and so
+        on, every other frame (#150).
         """
         stats = self._pipeline.buffers.sort.stats
         try:
@@ -719,6 +725,20 @@ class Viewer:
         current = self._pipeline.max_sort_pairs
         fraction = self._pair_fraction
         need = int(peak / max(fraction, 1e-3) ** PREFIX_PAIR_EXP)
+        view = None     # what was drawn: the bounds below hold only while it stays the same
+        if camera is not None:
+            raster = self._pipeline.rasterizer
+            view = (np.asarray(camera.view_matrix).tobytes(), np.asarray(camera.proj_matrix).tobytes(),
+                    current, raster.max_log_scale, repr(raster.clip_box))
+        bounds = getattr(self, "_prefix_bounds", None)     # (view, longest that fit, shortest that overflowed)
+        if view is None or bounds is None or bounds[0] != view:
+            bounds = (view, 0.0, 2.0)
+        fits, too_many = bounds[1:]
+        if overflows:
+            too_many = min(too_many, fraction)
+        else:
+            fits = max(fits, fraction)
+        self._prefix_bounds = (view, fits, too_many) if view is not None else None
         if not overflows:
             if fraction >= 1.0:
                 return False
@@ -729,6 +749,8 @@ class Viewer:
                 if want > PAIR_STEP * current and self._grow_pairs(want, need):
                     current = want
             better = self._prefix_fraction(0.85 * current, need)
+            if too_many <= 1.0:     # halfway to the prefix that overflowed, not past it
+                better = min(better, (fraction + too_many) / 2)
             if better > fraction + 0.01:
                 self._pair_fraction = better
                 self._scene_dirty.set()
@@ -750,7 +772,7 @@ class Viewer:
         if self._lod_ready:
             self._pair_fraction = min(0.9 * fraction,
                                       self._prefix_fraction(0.85 * current, need))
-            self._pair_fraction = max(0.02, self._pair_fraction)
+            self._pair_fraction = max(0.02, fits, self._pair_fraction)
             if not self._pair_warned:
                 self._pair_warned = True
                 print(f"[Viewer] far view needs {need:,} sort pairs; drawing the most visible "
@@ -1054,7 +1076,7 @@ class Viewer:
                     img = self._pipeline.read_output_image()[:height, :width, :4 if alpha else 3].copy()
                     if depth_origin is not None:
                         depth = self._pipeline.read_depth_image()
-                if not self._check_sort_overflow():
+                if not self._check_sort_overflow(camera):
                     break
         self.invalidate_scene()
         img = np.clip(img, 0.0, 1.0)
@@ -2030,7 +2052,7 @@ class Viewer:
                     # controller kept lowering the quality frames after it was fast enough.
                     self._scene_cost_ms = cost
                     try:
-                        self._check_sort_overflow()
+                        self._check_sort_overflow(camera)
                     except Exception as exc:
                         if out_of_memory(exc):     # perhaps this frame's
                             raise

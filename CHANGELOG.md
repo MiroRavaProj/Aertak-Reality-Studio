@@ -5,7 +5,7 @@ Each release's section here is the top of its release page on GitHub.
 ## Unreleased
 
 **Fixed**
-- **A view that stayed black when it needed too much memory.** A model with a few splats thousands of times its typical size, seen from inside, needed more sort room than the viewer may take, and only those splats were drawn: the view was black, first seen on a Mac (#150). The viewer now hides the big splats, as "Hide big splats" does, and says so; that option shows them again. The sort buffer also grows in steps of at least 10 %, rather than re-allocating on every frame.
+- **A view that stayed black when it needed too much memory.** A model with a few splats thousands of times its typical size, seen from inside, needed more sort room than the viewer may take, and only those splats were drawn: the view was black, first seen on a Mac (#150). The viewer now hides the big splats, as "Hide big splats" does, and says so; that option shows them again. The sort buffer also grows in steps of at least 10 %, rather than re-allocating on every frame. And a view that drew only part of the splats no longer flickers: it went back to every splat, which did not fit, on every other frame; it now settles on the most that fit.
 
 ## 0.5.34
 

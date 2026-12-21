@@ -60,3 +60,46 @@ def test_a_view_within_the_sort_room_hides_nothing(gpu_device) -> None:
     viewer = Viewer(gpu_device, width=SIZE, height=SIZE, max_splats=32_000)
     _view(viewer, _without_giants(_model(np.random.default_rng(150))))
     assert not viewer.workspace.hide_big
+
+
+def test_a_view_past_the_sort_room_settles_instead_of_flickering(gpu_device) -> None:
+    """Splats of one size, none of them big, from a view that needs 5 times the room. A 2 % prefix fit, the
+    guess for a longer one came out low, every splat was drawn and overflowed, back to 2 %: every other
+    frame, for as long as the view stayed (#150). Now it settles on one prefix that fits."""
+    rng = np.random.default_rng(151)
+    n = 20_000
+    means = np.c_[rng.uniform(-3, 3, (n, 2)), rng.uniform(5, 15, n)].astype(np.float32)
+    data = dict(means=means, log_scales=np.full((n, 3), np.log(0.3), np.float32),
+                rot_quats=np.tile(np.array([1, 0, 0, 0], np.float32), (n, 1)),
+                opacities=np.full(n, 0.5, np.float32), color_logits=rng.uniform(-1, 1, (n, 3)).astype(np.float32),
+                features_rest=None)
+    viewer = Viewer(gpu_device, width=SIZE, height=SIZE, max_splats=n, max_sort_pairs=ROOM // 2)
+    viewer._pair_cap = lambda: ROOM // 2
+    viewer.show_model(data)
+    camera = simple_camera(SIZE, SIZE, eye=(0.0, 0.0, 0.0), target=(0.0, 0.0, 1.0), z_far=1000.0)
+    overflowed = []
+    for _ in range(20):
+        overflowed.append(_window_frame(viewer, camera))
+
+    assert overflowed[0], "the whole view should not fit the room"
+    assert not any(overflowed[-6:]), f"still overflowing: {overflowed}"
+    assert 0.02 < viewer._pair_fraction < 1.0
+
+
+def _window_frame(viewer, camera) -> int:
+    """One frame as the window draws it: the level-of-detail prefix, then the sort-room check. Whether it
+    overflowed."""
+    with viewer._render_lock, viewer.runtime.queue_scope():
+        viewer._pipeline.rasterizer.set_frame_size(SIZE, SIZE)
+        viewer._pipeline.rasterizer.max_log_scale = viewer._big_limit()
+        lod = viewer._lod_count(False, camera)
+        counter = viewer._pipeline.buffers.primitive.active_count.storage
+        if lod is not None:
+            counter.copy_from_numpy(np.array([lod], np.uint32))
+        viewer._pipeline.rasterize(camera)
+        viewer.runtime.wait_for_idle()
+        if lod is not None:
+            counter.copy_from_numpy(np.array([viewer._splat_count], np.uint32))
+    overflowed = int(viewer._pipeline.buffers.sort.stats.storage.to_numpy().view(np.uint32)[1])
+    viewer._check_sort_overflow(camera)
+    return overflowed
