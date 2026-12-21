@@ -190,6 +190,7 @@ def test_a_refused_larger_sort_buffer_is_not_lost_work(gpu_device, monkeypatch, 
     viewer = Viewer(gpu_device, width=64, height=64, max_splats=64, max_sort_pairs=256)
     _loads_again(viewer, 20)
     viewer._lod_ready = True
+    viewer.workspace.hide_big = True     # big splats already hidden: the viewer's first answer (#150)
     allocate = buffers.allocate_viewer
     stats = viewer._pipeline.buffers.sort.stats.storage
     stats.copy_from_numpy(np.array([900, 1], np.uint32))

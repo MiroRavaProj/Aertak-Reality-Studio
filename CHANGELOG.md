@@ -5,7 +5,7 @@ Each release's section here is the top of its release page on GitHub.
 ## Unreleased
 
 **Fixed**
-- **The live view of a training on a Mac.** With "Show the model while it trains" on, the view stayed black on a Mac, and so did a training stopped there (#150). Reading the splats back from the graphics card now goes the way every other read does. On Windows the splats read are the same as before.
+- **A view that stayed black when it needed too much memory.** A model with a few splats thousands of times its typical size, seen from inside, needed more sort room than the viewer may take, and only those splats were drawn: the view was black, first seen on a Mac (#150). The viewer now hides the big splats, as "Hide big splats" does, and says so; that option shows them again. The sort buffer also grows in steps of at least 10 %, rather than re-allocating on every frame.
 
 ## 0.5.34
 

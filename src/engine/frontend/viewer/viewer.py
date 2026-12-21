@@ -330,6 +330,9 @@ PAIR_VRAM_SHARE = 0.15
 # most visible splats are also the largest (measured on a 9.4M-splat survey model).
 PREFIX_PAIR_EXP = 0.4
 PAIR_PROBE_S = 1.0
+# The sort buffer grows by at least this much: each growth re-allocates the viewer, and a room that creeps up
+# with the free memory grew it by 0.06 % a frame (#150).
+PAIR_STEP = 1.1
 MEMORY_RETRY_S = 0.5     # after a frame refused for lack of memory
 MOVING_SCALE_FLOOR = 0.6
 
@@ -377,6 +380,7 @@ def _model_changed(viewer) -> None:
     if workspace is not None:
         workspace.model_changed()
     viewer._big_median = None
+    viewer._big_hidden_for_room = False
 
 
 def _recent_projects() -> list[str]:
@@ -454,6 +458,7 @@ class Viewer:
 
         self._has_data = False
         self._pair_warned = False
+        self._big_hidden_for_room = False
         self._pair_fraction = 1.0
         self._pair_probe_s = 0.0
         self._moving_lod = 1.0
@@ -699,6 +704,10 @@ class Viewer:
         visible splats in such views (:attr:`_pair_fraction`), so the whole scene still shows
         and the VRAM stays bounded. While reduced, it keeps checking whether every splat fits
         again (a closer view, or VRAM freed by the finished training run).
+
+        Before that, the big splats are hidden, as "Hide big splats" does: a few splats thousands of times
+        the typical size, seen from inside, each cover the whole frame and are also first in level-of-detail
+        order, so no prefix fits and only they were drawn (#150).
         """
         stats = self._pipeline.buffers.sort.stats
         try:
@@ -717,7 +726,7 @@ class Viewer:
             if need > 0.85 * current and now - self._pair_probe_s >= PAIR_PROBE_S:
                 self._pair_probe_s = now
                 want = min(self._pair_cap(), int(need * 1.25))
-                if want > current and self._grow_pairs(want, need):
+                if want > PAIR_STEP * current and self._grow_pairs(want, need):
                     current = want
             better = self._prefix_fraction(0.85 * current, need)
             if better > fraction + 0.01:
@@ -726,7 +735,17 @@ class Viewer:
                 return True
             return False
         want = min(self._pair_cap(), max(int(need * 1.25), current * 3 // 2))
-        if want > current and self._grow_pairs(want, need):
+        if want > PAIR_STEP * current and self._grow_pairs(want, need):
+            return True
+        ws = getattr(self, "workspace", None)     # tests drive bare shells
+        if ws is not None and not ws.hide_big and not self._big_hidden_for_room:
+            self._big_hidden_for_room = True     # once a model: the user may show them again
+            ws.hide_big = True
+            print(f"[Viewer] this view needs {need:,} sort pairs, more than the {current:,} the viewer "
+                  f"may hold: big splats hidden")
+            self.state.notify("Big splats hidden: this view needed more graphics memory than the viewer "
+                              "may use. Scene tools > Big splats shows them again.")
+            self._scene_dirty.set()
             return True
         if self._lod_ready:
             self._pair_fraction = min(0.9 * fraction,
