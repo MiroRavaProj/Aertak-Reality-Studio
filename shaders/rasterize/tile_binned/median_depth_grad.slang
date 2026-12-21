@@ -45,14 +45,13 @@
 #define DEPTH_DISTORTION_PARAMS
 #endif
 #if DEPTH_NORMALS
+// grad_normal: x y z of splat g at 3g .. 3g + 2, one buffer, as Metal binds at most 31 per kernel (#151).
 #define DEPTH_NORMAL_PARAMS \
     Texture2D<float4> normal_grad_texture, \
     Texture2D<float4> normal_aux_texture, \
     StructuredBuffer<float4> normal_checkpoints, \
     StructuredBuffer<float4> splat_normals, \
-    RWStructuredBuffer<fixed_t> grad_normal_x, \
-    RWStructuredBuffer<fixed_t> grad_normal_y, \
-    RWStructuredBuffer<fixed_t> grad_normal_z,
+    RWStructuredBuffer<fixed_t> grad_normal,
 #else
 #define DEPTH_NORMAL_PARAMS
 #endif

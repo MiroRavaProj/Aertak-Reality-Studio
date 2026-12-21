@@ -630,7 +630,7 @@ def allocate(
         live_bucket_count=allocator.uint_buffer("live_bucket_count", num_tiles),
         live_bucket_offsets=allocator.uint_buffer("live_bucket_offsets", num_tiles),
         live_bucket_total=allocator.uint_buffer("live_bucket_total", 1),
-        live_buckets=allocator.typed_buffer("live_buckets", "uint2", max_buckets),
+        live_buckets=allocator.typed_buffer("live_buckets", "uint2", 1 + max_buckets),  # [0]: their number
         dispatch_args=allocator.indirect_buffer("bucket_dispatch_args"),
     )
     output_image = allocator.tex(spy.Format.rgba32_float, "output_image")
@@ -665,10 +665,11 @@ def allocate(
                        f"grad_buffers[{name}]",
                        max_splats if geometry_gradients or name not in GRAD_GEOMETRY_COMPONENTS else 1)
                    for name in GRAD_SCALAR_COMPONENTS}
-    seed_names = (GRAD_2D_SEED_COMPONENTS + (("depth",) if depth_gradients else ())
-                  + (("normal_x", "normal_y", "normal_z") if depth_gradients and depth_normals else ()))
+    seed_names = GRAD_2D_SEED_COMPONENTS + (("depth",) if depth_gradients else ())
     grad_seeds = {name: allocator.fixed_buffer(f"grad_2d_seed_buffers[{name}]", max_splats)
                   for name in seed_names}
+    if depth_gradients and depth_normals:  # x y z in one buffer: Metal binds at most 31 per kernel (#151)
+        grad_seeds["normal"] = allocator.fixed_buffer("grad_2d_seed_buffers[normal]", 3 * max_splats)
     depth = None
     if depth_gradients:
         depth = DepthResources(
@@ -907,7 +908,7 @@ def grow_pair_buffers(device: spy.Device, shared_data_module: spy.Module, b: Gau
     arena = b.densification.scratch_arena if b.densification is not None else None
     checkpoints = allocator.typed_buffer("raster_checkpoints", "uint2", _checkpoint_records(
         max_sort_pairs, b.num_tiles, arena.capacity_bytes if arena is not None else 0))
-    live_buckets = (allocator.typed_buffer("live_buckets", "uint2", max_buckets)
+    live_buckets = (allocator.typed_buffer("live_buckets", "uint2", 1 + max_buckets)
                     if b.backward is not None else None)
     allocator.complete(commands)
     for resource in fields(SortResources):

@@ -49,9 +49,7 @@ void fusedBackwardAdam(
     RWStructuredBuffer<fixed_t> grad_depth,
 #endif
 #if RASTER_DEPTH && DEPTH_NORMALS
-    RWStructuredBuffer<fixed_t> grad_normal_x,
-    RWStructuredBuffer<fixed_t> grad_normal_y,
-    RWStructuredBuffer<fixed_t> grad_normal_z,
+    RWStructuredBuffer<fixed_t> grad_normal,   // x y z of splat g at 3g .. 3g + 2
 #endif
     RWStructuredBuffer<fixed_t> grad_opacity,
     RWStructuredBuffer<fixed_t> grad_color_r,
@@ -92,8 +90,8 @@ void fusedBackwardAdam(
     fixed_t seed_depth = fixed_t(0);
 #endif
 #if RASTER_DEPTH && DEPTH_NORMALS
-    float3 seed_normal = float3(fromFixed(grad_normal_x[idx]), fromFixed(grad_normal_y[idx]),
-                                fromFixed(grad_normal_z[idx]));
+    float3 seed_normal = float3(fromFixed(grad_normal[3u * idx]), fromFixed(grad_normal[3u * idx + 1u]),
+                                fromFixed(grad_normal[3u * idx + 2u]));
 #else
     float3 seed_normal = float3(0.0);
 #endif
@@ -125,7 +123,7 @@ void fusedBackwardAdam(
         grad_depth[idx] = fixed_t(0);
 #endif
 #if RASTER_DEPTH && DEPTH_NORMALS
-        grad_normal_x[idx] = fixed_t(0); grad_normal_y[idx] = fixed_t(0); grad_normal_z[idx] = fixed_t(0);
+        grad_normal[3u * idx] = fixed_t(0); grad_normal[3u * idx + 1u] = fixed_t(0); grad_normal[3u * idx + 2u] = fixed_t(0);
 #endif
         float f3d = (fc.mip_enabled != 0u) ? filter_3D[idx] : 0.0;
         ProjectionGrad pg = projectionGradient(

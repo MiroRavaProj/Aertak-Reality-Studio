@@ -52,7 +52,8 @@ void tileMaxProcessed(
     }
 }
 
-// Pass 3, after the exclusive scan of live_bucket_count: one thread per tile writes its live buckets.
+// Pass 3, after the exclusive scan of live_bucket_count: one thread per tile writes its live buckets. They start
+// at slot 1: slot 0 holds their number (pass 4), so the backward binds one buffer fewer (Metal binds 31, #151).
 [shader("compute")]
 [numthreads(256, 1, 1)]
 void scatterLiveBuckets(
@@ -67,18 +68,20 @@ void scatterLiveBuckets(
     uint cnt = live_bucket_count[t];
     uint off = live_bucket_offsets[t];
     for (uint k = 0u; k < cnt; ++k)
-        live_buckets[off + k] = uint2(t, k);
+        live_buckets[1u + off + k] = uint2(t, k);
 }
 
-// Pass 4: indirect-dispatch args for the flat backward.
+// Pass 4: indirect-dispatch args for the flat backward, and the number of live buckets in live_buckets[0].x.
 [shader("compute")]
 [numthreads(1, 1, 1)]
 void prepareBucketDispatchArgs(
     RWStructuredBuffer<uint> live_bucket_total,
     RWStructuredBuffer<uint> dispatch_args,
+    RWStructuredBuffer<uint2> live_buckets,
     uniform uint max_buckets)   // defensive cap: never queue more than we sized
 {
     uint total = min(live_bucket_total[0], max_buckets);
+    live_buckets[0] = uint2(total, 0u);
     uint groups = (total + FLAT_WARPS_PER_WG - 1u) / FLAT_WARPS_PER_WG;
     // Vulkan/D3D12 require at least one group; the in-kernel slot >= total guard makes it a no-op.
     if (groups == 0u) groups = 1u;

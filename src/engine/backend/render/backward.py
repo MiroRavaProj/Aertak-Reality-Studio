@@ -222,11 +222,11 @@ class RasterBackward(ComputePass):
                     thread_count=[1, 1, 1],
                     live_bucket_total=live.live_bucket_total.storage,
                     dispatch_args=live.dispatch_args.storage,
+                    live_buckets=live.live_buckets.storage,
                     max_buckets=max_raster_buckets(self.max_sort_pairs, num_tiles))
             self._dispatch_indirect(k.backward_persbucket, "backward_persbucket",
                 args_buf=live.dispatch_args,
                 live_buckets=live.live_buckets.storage,
-                live_bucket_total=live.live_bucket_total.storage,
                 **self._blend_kwargs(),
                 **tracking,
                 pixel_phase=self._pixel_phase,
