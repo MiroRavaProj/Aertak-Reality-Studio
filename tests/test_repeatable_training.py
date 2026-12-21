@@ -12,6 +12,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
+from _gpu_testkit import exact_app_sums
 from _pipeline_testkit import TestPipeline
 from engine.backend.compute.fixed_point import fixed_point_format
 from engine.config.config import AppearanceConfig, DensificationMode, DensifyConfig, StructureConfig
@@ -175,6 +176,7 @@ def _train(device, scene, mode: DensificationMode, monkeypatch) -> tuple[bytes, 
         "--sad-tau-split", "0.2", "--sad-tau-prune", "1.0", "--sad-grad-threshold", "0",
         "--sad-max-split-factor", "4", "--sad-structure-min-opacity", "0", "--sad-freq-grad-threshold", "0",
     ])
+    exact_app_sums(monkeypatch, device)
     monkeypatch.setattr("engine.frontend.app.create_training_device", lambda _args: device)
     monkeypatch.setattr("engine.frontend.app.available_bytes", lambda *_: None)
     monkeypatch.setattr("engine.frontend.factory.TrainingPipeline",

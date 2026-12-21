@@ -387,12 +387,13 @@ def test_every_off_value_leaves_the_adam_step_bit_identical(gpu_device) -> None:
 
 
 def test_tracking_only_trains_like_off(gpu_device) -> None:
-    """--view-size-stats keeps the distances and changes nothing else (up to float atomics' order)."""
+    """--view-size-stats keeps the distances and changes nothing else."""
+    from _gpu_testkit import exact_sums
     from engine.config.config import AdamLRs
 
     models = []
     for config in (None, ViewSizeConfig(stats=True)):
-        p = _pipeline(gpu_device, config)
+        p = _pipeline(gpu_device, config, slang_session=exact_sums(gpu_device))
         _splats(p, [[0.1, 0.0, 1.5], [-0.2, 0.1, 2.5]], [0.3] * 6, colour=0.5)
         p.targets.set_image(np.full((32, 32, 3), 0.2, np.float32))
         for _ in range(10):
