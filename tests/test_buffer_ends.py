@@ -65,35 +65,6 @@ class _Tails:
                 if (buffer.to_numpy().view(np.uint8).reshape(-1)[size:] != self.byte).any()]
 
 
-@pytest.mark.parametrize("mode", [DensificationMode.SIMPLE, DensificationMode.STRUCTURE_AWARE])
-def test_a_training_writes_nothing_past_the_end_of_its_buffers(gpu_device, mode, tmp_path, monkeypatch) -> None:
-    monkeypatch.chdir(tmp_path)
-    tails = _Tails(monkeypatch, 0xA5)
-    args = build_parser().parse_args([
-        "--scene", str(_write_scene(tmp_path / "scene")), "--no-viewer", "--iters", "70", "--max-splats", "60000",
-        "--max-sort-pairs", "2000000", "--sh-degree", "1", "--seed", "3", "--no-evaluation",
-        "--no-write-ground-truths", "--preview-every", "0", "--densify-mode", mode.value, "--grad-thresh", "0.00005",
-        "--densify-from", "10", "--densify-to", "55", "--densify-every", "20", "--reset-every", "60", "--morton-every", "25",
-        "--sad-accum-every", "1", "--sad-structure-every", "20", "--sad-tau-split", "0.2", "--sad-tau-prune", "1.0",
-        "--sad-grad-threshold", "0", "--sad-max-split-factor", "4", "--sad-structure-min-opacity", "0",
-        "--sad-freq-grad-threshold", "0"])
-    monkeypatch.setattr("engine.frontend.app.create_training_device", lambda _args: gpu_device)
-    monkeypatch.setattr("engine.frontend.app.available_bytes", lambda *_: None)
-    app = TrainingApplication(args)
-    app.prepare_training_context()
-    try:
-        app.pipeline.runtime.wait_for_idle()
-        assert app.pipeline.fused_step and len(tails.made) > 50
-        assert tails.changed() == [], "written past their end while the pipeline was set up"
-        started = app.pipeline.primitives.count()
-        app.build_training_loop().launch_training_loop()
-        app.pipeline.runtime.wait_for_idle()
-        assert app.pipeline.primitives.count() > started, "the densify ticks should have added splats"
-        assert tails.changed() == [], "written past their end while training"
-    finally:
-        app.runtime.artifacts.close_all()
-
-
 @pytest.mark.parametrize("room", [600_000, 3_000_000, 6_000_000])
 def test_the_first_splats_arrive_whole(gpu_device, room) -> None:
     """Setting up a training leaves the splats it was given as they were. On an M5 Max a run started with thousands
@@ -124,3 +95,33 @@ def test_the_first_splats_arrive_whole(gpu_device, room) -> None:
               f"{room * pipeline.buffers.gradients.params['mean_x'].storage.size:,} long", flush=True)
         assert len(records) == n and zeroed == 0
         assert (records["mean"] == means).all() and (records["log_scale"] == log_scales).all()
+
+
+@pytest.mark.parametrize("mode", [DensificationMode.SIMPLE, DensificationMode.STRUCTURE_AWARE])
+def test_a_training_writes_nothing_past_the_end_of_its_buffers(gpu_device, mode, tmp_path, monkeypatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    tails = _Tails(monkeypatch, 0xA5)
+    args = build_parser().parse_args([
+        "--scene", str(_write_scene(tmp_path / "scene")), "--no-viewer", "--iters", "70", "--max-splats", "60000",
+        "--max-sort-pairs", "2000000", "--sh-degree", "1", "--seed", "3", "--no-evaluation",
+        "--no-write-ground-truths", "--preview-every", "0", "--densify-mode", mode.value, "--grad-thresh", "0.00005",
+        "--densify-from", "10", "--densify-to", "55", "--densify-every", "20", "--reset-every", "60", "--morton-every", "25",
+        "--sad-accum-every", "1", "--sad-structure-every", "20", "--sad-tau-split", "0.2", "--sad-tau-prune", "1.0",
+        "--sad-grad-threshold", "0", "--sad-max-split-factor", "4", "--sad-structure-min-opacity", "0",
+        "--sad-freq-grad-threshold", "0",
+        "--dead-weight", "0"])   # main's floor of 0.02 prunes most of this small scene
+    monkeypatch.setattr("engine.frontend.app.create_training_device", lambda _args: gpu_device)
+    monkeypatch.setattr("engine.frontend.app.available_bytes", lambda *_: None)
+    app = TrainingApplication(args)
+    app.prepare_training_context()
+    try:
+        app.pipeline.runtime.wait_for_idle()
+        assert app.pipeline.fused_step and len(tails.made) > 50
+        assert tails.changed() == [], "written past their end while the pipeline was set up"
+        started = app.pipeline.primitives.count()
+        app.build_training_loop().launch_training_loop()
+        app.pipeline.runtime.wait_for_idle()
+        assert app.pipeline.primitives.count() > started, "the densify ticks should have added splats"
+        assert tails.changed() == [], "written past their end while training"
+    finally:
+        app.runtime.artifacts.close_all()
