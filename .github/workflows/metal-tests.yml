@@ -119,6 +119,21 @@ jobs:
           done <<< "$PYTEST_ARGS"
           exit $failed
 
+      - name: What Apple's compiler makes of the kernel
+        continue-on-error: true
+        run: |
+          xcodebuild -version; xcrun metal --version || xcodebuild -downloadComponent MetalToolchain
+          xcrun metal --version
+          for k in pairs split_errors fix; do xcrun metal -O2 -S -emit-llvm -o "diag/$k.ll" "diag/$k.metal" || xcrun metal -std=metal3.2 -O2 -S -emit-llvm -o "diag/$k.ll" "diag/$k.metal"; done
+          python diag/air.py diag/*.ll
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: air
+          path: diag/*.ll
+          if-no-files-found: ignore
+
       - name: Tests
         run: |
           failed=0
