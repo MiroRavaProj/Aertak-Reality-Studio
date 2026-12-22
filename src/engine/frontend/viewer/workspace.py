@@ -125,6 +125,8 @@ class Workspace:
         # Hide splats more than big_ratio times the model's median size (floaters, blobs).
         self.hide_big = False
         self.big_ratio = BIG_RATIO
+        # Hide splats longer than half the camera span (viewer.SPAN_SHARE); "Show all splats" turns it off.
+        self.hide_huge = True
         # The owner of the reconstruction region the clip box stands for, with a reset().
         self.region = None
         self.refine = RefineOptions()

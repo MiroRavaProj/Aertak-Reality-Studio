@@ -225,7 +225,7 @@ real3 loadVector(StructuredBuffer<real> buffer, uint p)
 // --- per-image reductions over the camera columns --------------------------------------------
 
 static const uint PART_GROUP = 64;
-groupshared real _sums[PART_GROUP * MAX_D * 2];
+SHARED_REAL(_sums, [PART_GROUP * MAX_D * 2]);
 
 // Workgroup q reduces over part q, at most PART_GROUP * k observations of one image: its D column
 // sums of J^T t, and of J_k^2 in mode 0, where t is the residual (mode 0), Jp V^-1 g_x (mode 1) or
@@ -285,19 +285,20 @@ void partReduce(
     [ForceUnroll]
     for (uint k = 0; k < MAX_D; k++)
     {
-        _sums[(2 * k) * PART_GROUP + lid] = acc[k];
-        _sums[(2 * k + 1) * PART_GROUP + lid] = sq[k];
+        PUT(_sums, [(2 * k) * PART_GROUP + lid], acc[k]);
+        PUT(_sums, [(2 * k + 1) * PART_GROUP + lid], sq[k]);
     }
     for (uint step = PART_GROUP / 2; step > 0; step >>= 1)
     {
         GroupMemoryBarrierWithGroupSync();
         if (lid < step)
             for (uint k = 0; k < 2 * width; k++)
-                _sums[k * PART_GROUP + lid] += _sums[k * PART_GROUP + lid + step];
+                PUT(_sums, [k * PART_GROUP + lid],
+                    GET(_sums, [k * PART_GROUP + lid]) + GET(_sums, [k * PART_GROUP + lid + step]));
     }
     GroupMemoryBarrierWithGroupSync();
     if (lid < 2 * width)
-        partial[2 * q * width + lid] = _sums[lid * PART_GROUP];
+        partial[2 * q * width + lid] = GET(_sums, [lid * PART_GROUP]);
 }
 
 // One thread per row of the reduced system: the sum over its parts (an image's for a pose row, a
@@ -469,10 +470,10 @@ int64_t denseValue(StructuredBuffer<uint> dense, uint k)
 
 static const uint SLOT_GROUP = 256;
 static const uint SLOT_BATCH = 8;
-groupshared real3 _wa[SLOT_BATCH][MAX_D];
-groupshared real3 _xa[SLOT_BATCH][MAX_D];
-groupshared real3 _wb[SLOT_BATCH][MAX_D];
-groupshared real2 _ja[SLOT_BATCH][MAX_D];
+SHARED_REAL3(_wa, [SLOT_BATCH][MAX_D]);
+SHARED_REAL3(_xa, [SLOT_BATCH][MAX_D]);
+SHARED_REAL3(_wb, [SLOT_BATCH][MAX_D]);
+SHARED_REAL2(_ja, [SLOT_BATCH][MAX_D]);
 groupshared uint _same[SLOT_BATCH];
 
 // One workgroup per image pair (i, j): G[rows i, rows j] += sum of its terms, Jacobi-scaled. A term
@@ -520,10 +521,10 @@ void assembleSlots(
             real3 pb0 = real3(real(jp[6 * b]), real(jp[6 * b + 1]), real(jp[6 * b + 2]));
             real3 pb1 = real3(real(jp[6 * b + 3]), real(jp[6 * b + 4]), real(jp[6 * b + 5]));
             real3 wb = pb0 * real(jc[2 * b * width + k]) + pb1 * real(jc[(2 * b + 1) * width + k]);
-            _wa[term][k] = wa;
-            _xa[term][k] = rmul(loadInverse(v_inv, obs_index[2 * a + 1]), wa);
-            _wb[term][k] = wb;
-            _ja[term][k] = ja;
+            PUT(_wa, [term][k], wa);
+            PUT(_xa, [term][k], rmul(loadInverse(v_inv, obs_index[2 * a + 1]), wa));
+            PUT(_wb, [term][k], wb);
+            PUT(_ja, [term][k], ja);
             if (k == 0)
                 _same[term] = a == b ? 1u : 0u;
         }
@@ -538,9 +539,10 @@ void assembleSlots(
             for (uint term = 0; term < count; term++)
             {
                 if (_same[term] != 0u)
-                    acc[e] += real(0.5) * (rdot(_ja[term][k], _ja[term][l]) - rdot(_xa[term][k], _wa[term][l]));
+                    acc[e] += real(0.5) * (rdot(GET(_ja, [term][k]), GET(_ja, [term][l]))
+                                           - rdot(GET(_xa, [term][k]), GET(_wa, [term][l])));
                 else
-                    acc[e] -= rdot(_xa[term][k], _wb[term][l]);
+                    acc[e] -= rdot(GET(_xa, [term][k]), GET(_wb, [term][l]));
             }
         }
     }
@@ -585,20 +587,20 @@ void convertDense(
 
 static const uint PCG_GROUP = 1024;
 static const uint SHARED_SOLVE = 4096;
-groupshared real _red[PCG_GROUP];
+SHARED_REAL(_red, [PCG_GROUP]);
 
 real groupSum(real value, uint lid)
 {
     GroupMemoryBarrierWithGroupSync();
-    _red[lid] = value;
+    PUT(_red, [lid], value);
     for (uint step = PCG_GROUP / 2; step > 0; step >>= 1)
     {
         GroupMemoryBarrierWithGroupSync();
         if (lid < step)
-            _red[lid] += _red[lid + step];
+            PUT(_red, [lid], GET(_red, [lid]) + GET(_red, [lid + step]));
     }
     GroupMemoryBarrierWithGroupSync();
-    return _red[0];
+    return GET(_red, [0]);
 }
 
 int blockRow(StructuredBuffer<int> pose_rows, StructuredBuffer<int> camera_rows, uint b, uint k,
@@ -943,8 +945,8 @@ real inverseSqrt(real a)
     return y;
 }
 
-groupshared real _block[BLOCK][BLOCK + 1];
-groupshared real _pivot[2];
+SHARED_REAL(_block, [BLOCK][BLOCK + 1]);
+SHARED_REAL(_pivot, [2]);
 
 [shader("compute")]
 [numthreads(BLOCK, BLOCK, 1)]
@@ -959,36 +961,36 @@ void cholDiagonal(
     uint i = lid.y, j = lid.x;
     uint count = min(BLOCK, size - start);
     bool inside = i < count && j < count;
-    _block[i][j] = inside ? s[(start + i) * size + start + j] : real(i == j ? 1.0 : 0.0);
+    PUT(_block, [i][j], inside ? s[(start + i) * size + start + j] : real(i == j ? 1.0 : 0.0));
     for (uint k = 0; k < BLOCK; k++)
     {
         GroupMemoryBarrierWithGroupSync();
         if (i == k && j == k)
         {
-            real pivot = _block[k][k];
+            real pivot = GET(_block, [k][k]);
             if (!(pivot > real(0.0)))
             {
                 flags[0] = 1u;
                 pivot = real(1.0);
             }
             real inv = inverseSqrt(pivot);
-            _block[k][k] = pivot * inv;
-            _pivot[0] = inv;
+            PUT(_block, [k][k], pivot * inv);
+            PUT(_pivot, [0], inv);
             if (k < count)
                 inv_diag[start + k] = inv;
         }
         GroupMemoryBarrierWithGroupSync();
         if (j == k && i > k)
-            _block[i][k] *= _pivot[0];
+            PUT(_block, [i][k], GET(_block, [i][k]) * GET(_pivot, [0]));
         GroupMemoryBarrierWithGroupSync();
         if (i > k && j > k && j <= i)
-            _block[i][j] -= _block[i][k] * _block[j][k];
+            PUT(_block, [i][j], GET(_block, [i][j]) - GET(_block, [i][k]) * GET(_block, [j][k]));
     }
     GroupMemoryBarrierWithGroupSync();
     if (inside && j <= i)
     {
-        s[(start + i) * size + start + j] = _block[i][j];
-        s[(start + j) * size + start + i] = _block[i][j];
+        s[(start + i) * size + start + j] = GET(_block, [i][j]);
+        s[(start + j) * size + start + i] = GET(_block, [i][j]);
     }
 }
 
@@ -1006,7 +1008,7 @@ void cholPanel(
     uniform uint start)
 {
     for (uint t = lid; t < BLOCK * BLOCK; t += PANEL_GROUP)
-        _block[t / BLOCK][t % BLOCK] = s[(start + t / BLOCK) * size + start + t % BLOCK];
+        PUT(_block, [t / BLOCK][t % BLOCK], s[(start + t / BLOCK) * size + start + t % BLOCK]);
     GroupMemoryBarrierWithGroupSync();
     uint r = start + BLOCK + tid.x;
     if (r >= size) return;
@@ -1015,7 +1017,7 @@ void cholPanel(
     {
         real value = s[r * size + start + j];
         for (uint l = 0; l < j; l++)
-            value -= row[l] * _block[j][l];
+            value -= row[l] * GET(_block, [j][l]);
         row[j] = value * inv_diag[start + j];
         s[r * size + start + j] = row[j];
         s[(start + j) * size + r] = row[j];
@@ -1023,8 +1025,8 @@ void cholPanel(
 }
 
 static const uint TILE = 16;
-groupshared real _rows[TILE][BLOCK + 1];
-groupshared real _cols[TILE][BLOCK + 1];
+SHARED_REAL(_rows, [TILE][BLOCK + 1]);
+SHARED_REAL(_cols, [TILE][BLOCK + 1]);
 
 // Trailing lower triangle: A_ij -= L_i . L_j over the panel's columns.
 [shader("compute")]
@@ -1043,8 +1045,8 @@ void cholUpdate(
     for (uint t = index; t < TILE * BLOCK; t += TILE * TILE)
     {
         uint a = t / BLOCK, l = t % BLOCK;
-        _rows[a][l] = row0 + a < size ? s[(row0 + a) * size + start + l] : real(0.0);
-        _cols[a][l] = col0 + a < size ? s[(col0 + a) * size + start + l] : real(0.0);
+        PUT(_rows, [a][l], row0 + a < size ? s[(row0 + a) * size + start + l] : real(0.0));
+        PUT(_cols, [a][l], col0 + a < size ? s[(col0 + a) * size + start + l] : real(0.0));
     }
     GroupMemoryBarrierWithGroupSync();
     uint r = row0 + lid.y, c = col0 + lid.x;
@@ -1052,11 +1054,11 @@ void cholUpdate(
     real acc = real(0.0);
     [ForceUnroll]
     for (uint l = 0; l < BLOCK; l++)
-        acc += _rows[lid.y][l] * _cols[lid.x][l];
+        acc += GET(_rows, [lid.y][l]) * GET(_cols, [lid.x][l]);
     s[r * size + c] -= acc;
 }
 
-groupshared real _z[SHARED_SOLVE];
+SHARED_REAL(_z, [SHARED_SOLVE]);
 
 // L L^T x = scale * rhs by forward and back substitution; writes delta_y = scale * x.
 [shader("compute")]
@@ -1074,32 +1076,32 @@ void cholSolve(
 {
     if (flags[0] != 0u) return;
     for (uint i = lid; i < size; i += SOLVE_GROUP)
-        _z[i] = rhs[i] * real(scale[i]);
+        PUT(_z, [i], rhs[i] * real(scale[i]));
     GroupMemoryBarrierWithGroupSync();
     for (uint k = 0; k < size; k++)
     {
-        real value = _z[k] * inv_diag[k];
+        real value = GET(_z, [k]) * inv_diag[k];
         GroupMemoryBarrierWithGroupSync();
         if (lid == 0)
-            _z[k] = value;
+            PUT(_z, [k], value);
         for (uint i = k + 1 + lid; i < size; i += SOLVE_GROUP)
-            _z[i] -= s[k * size + i] * value;
+            PUT(_z, [i], GET(_z, [i]) - s[k * size + i] * value);
         GroupMemoryBarrierWithGroupSync();
     }
     for (uint k = size; k-- > 0;)
     {
-        real value = _z[k] * inv_diag[k];
+        real value = GET(_z, [k]) * inv_diag[k];
         GroupMemoryBarrierWithGroupSync();
         if (lid == 0)
-            _z[k] = value;
+            PUT(_z, [k], value);
         for (uint i = lid; i < k; i += SOLVE_GROUP)
-            _z[i] -= s[k * size + i] * value;
+            PUT(_z, [i], GET(_z, [i]) - s[k * size + i] * value);
         GroupMemoryBarrierWithGroupSync();
     }
     for (uint i = lid; i < size; i += SOLVE_GROUP)
     {
-        x[i] = _z[i];
-        delta_y[i] = _z[i] * real(scale[i]);
+        x[i] = GET(_z, [i]);
+        delta_y[i] = GET(_z, [i]) * real(scale[i]);
     }
 }
 
@@ -1244,7 +1246,7 @@ void applyPoints(
 // --- reductions to scalars ------------------------------------------------------------------
 
 
-groupshared real _realTotal[PCG_GROUP];
+SHARED_REAL(_realTotal, [PCG_GROUP]);
 
 // scalars[slot] = sum (mode 0) or max |.| (mode 1) of values[0, count), in one workgroup.
 [shader("compute")]
@@ -1260,16 +1262,16 @@ void reduceReal(
     real acc = real(0.0);
     for (uint i = lid; i < count; i += PCG_GROUP)
         acc = mode == 0u ? acc + values[i] : rmax(acc, rabs(values[i]));
-    _realTotal[lid] = acc;
+    PUT(_realTotal, [lid], acc);
     for (uint step = PCG_GROUP / 2; step > 0; step >>= 1)
     {
         GroupMemoryBarrierWithGroupSync();
         if (lid < step)
-            _realTotal[lid] = mode == 0u ? _realTotal[lid] + _realTotal[lid + step]
-                                         : rmax(_realTotal[lid], _realTotal[lid + step]);
+            PUT(_realTotal, [lid], mode == 0u ? GET(_realTotal, [lid]) + GET(_realTotal, [lid + step])
+                                              : rmax(GET(_realTotal, [lid]), GET(_realTotal, [lid + step])));
     }
     if (lid == 0)
-        scalars[slot] = float(_realTotal[0]);
+        scalars[slot] = float(GET(_realTotal, [0]));
 }
 
 groupshared float _total[PCG_GROUP];

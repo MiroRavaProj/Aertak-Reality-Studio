@@ -2,9 +2,12 @@
 Keystone's in ``engine.sfm.reference``."""
 from __future__ import annotations
 
+import re
+
 import numpy as np
 import pytest
 
+from engine.backend.compute.device import SHADERS_DIR
 from engine.sfm import reference as ref
 from engine.sfm import tracks as tracks_module
 from engine.sfm.state import SceneState
@@ -101,6 +104,33 @@ def test_alignment_steps_match_the_reference(gpu_device, name):
     gpu.remove_dead(), cpu.remove_dead()
     gpu.compact(), cpu.compact()
     assert_same(gpu, cpu)
+
+
+def test_the_same_photos_give_the_same_points_every_time(gpu_device):
+    """The same photos triangulated 40 times: every run gives the reference's points. On an M5 Max many
+    runs had a few wrong ones while the lanes of a group exchanged their error sums as pairs (#151)."""
+    scene = make_track_scene("PINHOLE", 5)
+    gpu, cpu = gpu_tracks(gpu_device, scene), reference_tracks(scene)
+    images = np.ones(len(scene["rotations"]), bool)
+    images[3] = False
+    cpu.triangulate_images(images)
+    wrong = {}
+    for run in range(40):
+        gpu.num_points = gpu.stream = 0
+        gpu.point_of.write(np.full(gpu.num_keypoints, -1, np.int32))
+        gpu.triangulate_images(images)
+        point_of, xyz, _ = gpu.read()
+        if not np.array_equal(point_of, cpu.point_of):
+            wrong[run] = f"{len(xyz)} points, the reference has {len(cpu.xyz)}"
+        elif (off := ~(np.abs(xyz - cpu.xyz).max(1) < 1e-6)).any():
+            wrong[run] = np.flatnonzero(off).tolist()
+    assert not wrong
+
+
+def test_shared_reals_are_never_pairs():
+    """Reals that lanes exchange go through SHARED_REAL, which keeps the high and low parts apart (#151)."""
+    for path in (SHADERS_DIR / "sfm").glob("*.slang"):
+        assert not re.search(r"groupshared\s+(real|df64)", path.read_text(encoding="utf-8")), path.name
 
 
 def test_points_are_the_true_ones(gpu_device):

@@ -441,4 +441,30 @@ void df64_store(RWStructuredBuffer<float> buf, uint i, df64 x)
     buf[2u * i + 1u] = x.lo;
 }
 
+// --- group memory -----------------------------------------------------------------
+// Reals that the lanes of a group exchange. Kept as pairs, they gave wrong results now and then on an M5 Max, why is
+// not known (#151); with the high and the low parts in arrays of their own they did not. `at` is the indices: [i][j].
+
+#ifdef SFM_DF64
+float df64_hi(df64 v) { return v.hi; }
+float df64_lo(df64 v) { return v.lo; }
+float2 df64_hi(df64_2 v) { return float2(v.x.hi, v.y.hi); }
+float2 df64_lo(df64_2 v) { return float2(v.x.lo, v.y.lo); }
+float3 df64_hi(df64_3 v) { return float3(v.x.hi, v.y.hi, v.z.hi); }
+float3 df64_lo(df64_3 v) { return float3(v.x.lo, v.y.lo, v.z.lo); }
+df64_2 df64_join(float2 h, float2 l) { return df64_2(df64(h.x, l.x), df64(h.y, l.y)); }
+df64_3 df64_join(float3 h, float3 l) { return df64_3(df64(h.x, l.x), df64(h.y, l.y), df64(h.z, l.z)); }
+#define SHARED_REAL(name, size) groupshared float name##_hi size; groupshared float name##_lo size
+#define SHARED_REAL2(name, size) groupshared float2 name##_hi size; groupshared float2 name##_lo size
+#define SHARED_REAL3(name, size) groupshared float3 name##_hi size; groupshared float3 name##_lo size
+#define PUT(name, at, value) { let put_ = value; name##_hi at = df64_hi(put_); name##_lo at = df64_lo(put_); }
+#define GET(name, at) df64_join(name##_hi at, name##_lo at)
+#else
+#define SHARED_REAL(name, size) groupshared real name size
+#define SHARED_REAL2(name, size) groupshared real2 name size
+#define SHARED_REAL3(name, size) groupshared real3 name size
+#define PUT(name, at, value) { name at = value; }
+#define GET(name, at) name at
+#endif
+
 #endif // TRAINER_DF64_SLANG
