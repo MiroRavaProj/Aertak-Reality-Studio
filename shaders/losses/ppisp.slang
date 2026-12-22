@@ -1,5 +1,8 @@
 // Copyright (c) 2026 Electronic Arts Inc. All rights reserved.
 
+// The per-photo ISP keeps Adam's default epsilon: --adam-eps (ADAM_EPS) is the splats' alone.
+#undef ADAM_EPS
+#define ADAM_EPS 1e-8
 #include "optimizers/adam.slang"
 
 // Per view: exposure in stops; 8 chroma latents (or, in the white-balance model, red and blue stops in the

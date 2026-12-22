@@ -69,7 +69,7 @@ def validate_training_config(args: argparse.Namespace, *, n_cams: int, n_train: 
     control = getattr(args, "opacity_control", "reset")
     if control != "reset" and opacity_reg <= 0.0:
         raise ConfigError(f"--opacity-control {control} replaces resets with the opacity regularizer: "
-                          f"it needs --opacity-reg > 0 (0.01 measured best on large surveys).")
+                          f"it needs --opacity-reg > 0 (default 0.01).")
     if float(getattr(args, "mean_noise", 0.0)) < 0.0:
         raise ConfigError(f"--mean-noise must be >= 0 (0 = off), got {args.mean_noise}.")
     if int(getattr(args, "mean_noise_until", 0) or 0) < 0:

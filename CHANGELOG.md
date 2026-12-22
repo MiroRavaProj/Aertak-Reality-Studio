@@ -10,6 +10,35 @@ Each release's section here is the top of its release page on GitHub.
 **Fixed**
 - **A view that stayed black when it needed too much memory.** A model with a few splats thousands of times its typical size, seen from inside, needed more sort room than the viewer may take, and only those splats were drawn: the view was black, first seen on a Mac (#150). The viewer now hides the big splats, as "Hide big splats" does, and says so; that option shows them again. The sort buffer also grows in steps of at least 10 %, rather than re-allocating on every frame. And a view that drew only part of the splats no longer flickers: it went back to every splat, which did not fit, on every other frame; it now settles on the most that fit.
 
+## 0.5.36
+
+This version is for Windows. The Mac app stays at 0.5.2 for now.
+
+**Better**, photos whose exposure and colour differ, by default:
+- **Local photo corrections** (#76). Each photo now has a small bilateral grid on top of its exposure and colour: the correction can vary across the image and with brightness, as when the sky is exposed apart from the ground, a cloud shadow passes, or the camera tone-maps locally. It starts at step 1000. Evaluation and export never use it. It costs 147 KiB of graphics memory per training photo. Studio: **Local photo corrections**; `--no-ppisp-grid` turns it off.
+- **Calibration warp** (#77). Each photo may shift by up to 3 pixels, smoothly across the image, to sit exactly on the model: rolling shutter, gimbal motion, focus breathing, a pose a little off. It starts at step 1000, and the run report lists each photo's shift. `--no-calibration-warp` turns it off.
+
+On Papi, held-out PSNR rises by 0.47 dB and SSIM by 0.024. Charlie gains 0.09 dB, Paestum loses 0.21 dB. Training takes 5 to 10% longer.
+
+The per-photo colour fit keeps its tone response and its chroma rate. Without the response and with chroma at exposure's rate (`--no-ppisp-response --ppisp-chroma-lr 0.04`), training at a hundredth of a scene's size grows 2% more splats than at full size. They become the default once that is fixed (#149).
+
+## 0.5.35
+
+This version is for Windows. The Mac app stays at 0.5.2 for now.
+
+**Better**, fewer floaters by default (#110):
+- **No more opacity resets.** Training now removes faint splats with a small opacity penalty on every splat that fades out over training (#70), and prunes splats whose largest contribution to any photo is too small (#68). Resets are still there: `--opacity-control reset`, or **Faint splats > Opacity resets** in Studio.
+- **Unseen splats go.** A splat that no photo has rendered for 2 epochs is removed (#68). `--dead-after-epochs 0` keeps them.
+- **No splat larger than 0.3 of a photo** (#71). A splat that grows past it is shrunk, and made more opaque so it still covers what it covered. `--max-view-size 0` turns the limit off.
+- **Colours stay in range** (#74). A colour above white or below black is pulled back while training. `--no-colour-range` turns it off.
+- Splats can now be a little more opaque: at most 0.999, before 0.99 (`--alpha-cap 0.99` for the old value).
+
+On Charlie, Papi and Paestum, large faint floaters drop 5 to 8 times, and training is 8 to 14% faster. Papi has less haze and fewer blotches on the floor. Charlie loses 0.25 dB PSNR; Papi and Paestum stay the same. The sky band over Paestum is still there.
+
+Old projects train as before: a project saved without the new settings keeps opacity resets.
+
+**New** options, off by default: `--adam-eps` (Adam's epsilon, 1e-8) and `--scale-lr-final-ratio` (an extra decay of the scales' learning rate).
+
 ## 0.5.34
 
 This version is for Windows. The Mac app stays at 0.5.2 for now.

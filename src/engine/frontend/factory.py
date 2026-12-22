@@ -13,7 +13,7 @@ import slangpy as spy
 from engine.backend.compute.device import create_device, create_slang_session
 from engine.backend.render.pipeline import TrainingPipeline
 from engine.backend.render.stbn_table import pixels_per_tile
-from engine.config.config import ShaderSpecialization
+from engine.config.config import ADAM_EPS, ALPHA_CAP, ShaderSpecialization
 from engine.config.config_types import SplatKernel
 from engine.config.resolve import RunConfig, shader_specialization
 from engine.frontend.scene import SceneContext
@@ -43,6 +43,10 @@ def shader_defines(spec: ShaderSpecialization) -> dict[str, str] | None:
         defines["SPLAT_PROFILE_ONSET"] = repr(float(spec.splat_profile_onset))
     if spec.raster_depth:
         defines["RASTER_DEPTH"] = "1"
+    if spec.adam_eps != ADAM_EPS:
+        defines["ADAM_EPS"] = repr(float(spec.adam_eps))
+    if spec.alpha_cap != ALPHA_CAP:
+        defines["RASTER_ALPHA_MAX"] = repr(float(spec.alpha_cap))
     if spec.depth_distortion:
         defines["DEPTH_DISTORTION"] = "1"
     if spec.depth_normals:
