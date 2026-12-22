@@ -124,7 +124,7 @@ static const float SH8_R0 = 1e-8 / 64.0;
 static const float SH8_L_LO = -32.5754247;              // log2(SH8_R0)
 static const float SH8_L_STEP = -SH8_L_LO / 255.0;      // up to log2(1 + R0) ~ 0
 static const float SH8_U_MAX = 4.0;
-static const float SH8_EPS = 1e-8;                      // Adam's epsilon (adam_scalar)
+static const float SH8_EPS = 1e-8;                      // Adam's default epsilon; part of the code, so --adam-eps keeps it
 
 float rngUnit(inout uint rng)
 {

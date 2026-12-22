@@ -159,8 +159,11 @@ def test_on_sends_the_hinge() -> None:
 
 
 def test_flags_reach_the_run_config() -> None:
-    off = RunConfig.from_args(build_parser().parse_args([]), 1.0).view_size
-    assert off == ViewSizeConfig()
+    default = RunConfig.from_args(build_parser().parse_args([]), 1.0).view_size
+    # The default: 0.3, the hinge in the gradient, the clip raising opacity.
+    assert default == ViewSizeConfig(limit=0.3, hinge="coupled", clip_opacity=True)
+    off = RunConfig.from_args(build_parser().parse_args(["--max-view-size", "0"]), 1.0).view_size
+    assert not off.enabled and not off.tracked
     on = RunConfig.from_args(build_parser().parse_args(
         ["--max-view-size", "0.1", "--view-size-penalty", "2", "--view-size-clip", "1.1",
          "--view-size-hinge", "coupled", "--view-size-clip-opacity", "--view-size-stats"]), 526.0).view_size
@@ -171,16 +174,16 @@ def test_flags_reach_the_run_config() -> None:
         == RunConfig.from_args(build_parser().parse_args(["--max-view-size", "0.1"]), 1e4).view_size.limit
 
 
-def test_settings_are_listed_and_old_setups_read_as_off() -> None:
+def test_settings_are_listed_and_old_setups_read() -> None:
     limit, penalty, clip = (SETTINGS_MAP[name] for name in ("max_view_size", "view_size_penalty",
                                                             "view_size_clip"))
-    assert (limit.flag, limit.default, limit.group) == ("--max-view-size", 0.0, "densify")
+    assert (limit.flag, limit.default, limit.group) == ("--max-view-size", 0.3, "densify")
     assert (penalty.flag, penalty.default) == ("--view-size-penalty", 1.0)
     assert (clip.flag, clip.default) == ("--view-size-clip", 1.5)
     assert limit.about and penalty.about and clip.about
-    setup = TrainingSetup({"sh_degree": 3})          # saved before these settings existed
-    assert setup.get("max_view_size") == 0.0
-    assert TrainingSetup({"max_view_size": 0.3}).get("max_view_size") == 0.3
+    setup = TrainingSetup({"sh_degree": 3})          # saved before these settings existed: today's default
+    assert setup.get("max_view_size") == 0.3
+    assert TrainingSetup({"max_view_size": 0.0}).get("max_view_size") == 0.0
     assert TrainingSetup({"max_view_size": -1.0}).get("max_view_size") == 0.0
 
 

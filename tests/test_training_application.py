@@ -247,22 +247,24 @@ def test_pipeline_factory_separates_configuration_ownership(monkeypatch) -> None
     assert captured["loss_config"] == LossConfig(
         alpha_weight=0.4, ssim_weight=0.3, l2_weight=1.5, solid_weight=0.2)
     assert captured["regularization_config"] == RegularizationConfig(
-        opacity_weight=0.03, scale_weight=0.07)
+        opacity_weight=0.03, scale_weight=0.07, colour_range=True)
     assert captured["appearance_config"] == AppearanceConfig(
         sh_degree=0, band_interval=1000)
 
 
 def test_colour_terms_reach_the_regularization_config() -> None:
-    """--sh-smoothness, --colour-range and --colour-range-weight become the Adam step's colour terms;
-    without them both terms are off, so old command lines train as before."""
-    off = RunConfig.from_args(_parse(), 1.0).regularization
-    assert off.sh_smoothness == 0.0 and off.colour_range is False
-    assert off.colour_range_weights == (0.0, 0.0)
+    """--sh-smoothness, --colour-range and --colour-range-weight become the Adam step's colour terms. The colour
+    range is on by default; --no-colour-range turns it off."""
+    default = RunConfig.from_args(_parse(), 1.0).regularization
+    assert default.sh_smoothness == 0.0 and default.colour_range is True
+    assert default.colour_range_weights == pytest.approx((6.3e-3, 26 * 6.3e-3))
+    off = RunConfig.from_args(_parse("--no-colour-range"), 1.0).regularization
+    assert off.colour_range is False and off.colour_range_weights == (0.0, 0.0)
 
     on = RunConfig.from_args(_parse("--sh-smoothness", "1.5", "--colour-range",
                                     "--colour-range-weight", "0.01"), 1.0).regularization
     assert on.sh_smoothness == 1.5 and on.colour_range is True
-    assert on.colour_range_weights == pytest.approx((0.01, 0.04))
+    assert on.colour_range_weights == pytest.approx((0.01, 0.26))
 
 
 def test_pipeline_factory_ensures_stbn_before_constructing_pipeline(monkeypatch) -> None:

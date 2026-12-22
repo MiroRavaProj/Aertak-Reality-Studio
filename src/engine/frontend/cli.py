@@ -11,6 +11,8 @@ from collections.abc import Sequence
 from engine.backend.compute.device import default_backend
 from engine.common.lens import parse_strength
 from engine.config.config import (
+    ADAM_EPS,
+    ALPHA_CAP,
     DENSIFY_GROWTHS,
     MEAN_NOISE_GATES,
     SPLIT_RULES,
@@ -28,7 +30,7 @@ from engine.config.config import (
     ViewSizeConfig,
     VIEW_SIZE_HINGES,
 )
-from engine.frontend.settings import EXPLICIT_SETTINGS, LARGE_SCENE_OPACITY, PRESET, SETTINGS_MAP, preset_values
+from engine.frontend.settings import LARGE_SCENE_OPACITY, OPACITY_RESETS, PRESET, SETTINGS_MAP, preset_values
 
 
 def _shared(parser: argparse.ArgumentParser, dest: str) -> None:
@@ -60,14 +62,25 @@ class _TrainerParser(argparse.ArgumentParser):
             self.error(f"--survey-steps: unknown step {', '.join(unknown) or '(none)'}; "
                        "use align, train and/or ortho")
         result.survey_steps = steps
+        if not result.adam_eps > 0.0:
+            self.error(f"--adam-eps must be above 0, not {result.adam_eps}")
+        if not 0.0 < result.alpha_cap < 1.0:
+            self.error(f"--alpha-cap must be between 0 and 1, not {result.alpha_cap}")
+        if not result.scale_lr_final_ratio > 0.0:
+            self.error(f"--scale-lr-final-ratio must be above 0, not {result.scale_lr_final_ratio}")
         if result.scene is None and not result.hub:
             result.scene = "datasets/360_v2/bicycle"
         if result.lens_strength is not None or result.natural_vignetting:
             result.auto_lens = False
-        # Which opacity-method flags were given, at any value: --scene-size large keeps those.
+        # Which opacity-method flags were given, at any value.
         unset = object()
         given = self.parse_known_args(args, argparse.Namespace(**dict.fromkeys(LARGE_SCENE_OPACITY, unset)))[0]
-        setattr(result, EXPLICIT_SETTINGS, tuple(d for d in LARGE_SCENE_OPACITY if getattr(given, d) is not unset))
+        explicit = tuple(d for d in LARGE_SCENE_OPACITY if getattr(given, d) is not unset)
+        # --opacity-control reset means the resets as before #110: the weights it does not give are off.
+        if "opacity_control" in explicit and result.opacity_control == "reset":
+            for dest in ("opacity_reg", "dead_weight"):
+                if dest not in explicit:
+                    setattr(result, dest, OPACITY_RESETS[dest])
         return result
 
 
@@ -85,6 +98,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--position-lr-max-steps", type=int, default=0,
                     help="horizon for exponential position LR decay. 0 follows the preset schedule "
                          "(--iters, or 100 camera passes with a 3,500-step minimum for Quality+).")
+    parser.add_argument("--scale-lr-final-ratio", type=float, default=1.0,
+                    help="decay the scale learning rate exponentially over the run to this times its start, "
+                         "on top of the --lr-recipe (0.25 goes from 0.02 to 0.005). Default 1, off: the short "
+                         "recipe already cools it, and both together slow the splats' growth.")
     parser.add_argument("--downsample", type=int, default=None,
                     help="downsample factor (1=full res, 2=half, 4=quarter). "
                          "Defaults to 2 for indoor Mip-NeRF 360 scenes and 4 otherwise. "
@@ -161,9 +178,9 @@ def build_parser() -> argparse.ArgumentParser:
     dead = parser.add_argument_group(
         "dead-splat test (#68): prune the splats that are never the main contribution to any pixel")
     SETTINGS_MAP["dead_weight"].add_to(dead)
-    dead.add_argument("--dead-after-epochs", type=float, default=DeadSplatConfig.after_epochs,
+    dead.add_argument("--dead-after-epochs", type=float, default=2.0,
                       help="on densify ticks, prune splats no view rendered for this many epochs "
-                           "(2 to start). 0 = off (default).")
+                           "(default 2). 0 = off.")
     dead.add_argument("--max-dead-fraction", type=float, default=DeadSplatConfig.max_dead_fraction,
                       help="share of splats dead by --dead-weight on one tick above which the floor "
                            "backs off for the next tick (default 0.02).")
@@ -229,14 +246,14 @@ def build_parser() -> argparse.ArgumentParser:
     _shared(parser, "max_view_size")
     _shared(parser, "view_size_penalty")
     _shared(parser, "view_size_clip")
-    parser.add_argument("--view-size-hinge", default=ViewSizeConfig.hinge, choices=list(VIEW_SIZE_HINGES),
-                        help="how the --max-view-size hinge acts: 'decoupled' on the log-scales after the "
-                             "Adam update (the moments keep the photo loss alone), 'coupled' added to the "
-                             "gradient, scaled by Adam's denominator.")
-    parser.add_argument("--view-size-clip-opacity", default=ViewSizeConfig.clip_opacity,
+    parser.add_argument("--view-size-hinge", default="coupled", choices=list(VIEW_SIZE_HINGES),
+                        help="how the --max-view-size hinge acts: 'coupled' (default) added to the "
+                             "gradient, scaled by Adam's denominator; 'decoupled' on the log-scales after the "
+                             "Adam update (the moments keep the photo loss alone).")
+    parser.add_argument("--view-size-clip-opacity", default=True,
                         action=argparse.BooleanOptionalAction,
                         help="a splat the view-size clip shrinks by f also gets 3 ln f more logit opacity, "
-                             "up to max(logit, 5), so it can still be split.")
+                             "up to max(logit, 5), so it can still be split (default on).")
     parser.add_argument("--view-size-stats", default=ViewSizeConfig.stats,
                         action=argparse.BooleanOptionalAction,
                         help="debug: on every densify tick print the share of splats whose view size is over "
@@ -428,12 +445,18 @@ def build_parser() -> argparse.ArgumentParser:
     _shared(parser, "colour_range")
     parser.add_argument("--colour-range-weight", type=float,
                         default=RegularizationConfig.colour_range_weight,
-                        help="weight of --colour-range above 1 (below 0 it is four times this): the "
+                        help="weight of --colour-range above 1 (below 0 it is 26 times this): the "
                              "gradient on sh0 is 2 * SH_C0 * w * (how far the colour is out of range).")
     parser.add_argument("--fused-step", choices=("on", "off"), default="on",
                         help="on (default): the projection and SH backward, the regularizers and Adam "
                              "run as one kernel per splat, without the 3D gradient buffers (80 B per splat less, "
                              "#94). off: the separate kernels, as before.")
+    parser.add_argument("--adam-eps", type=float, default=ADAM_EPS,
+                        help="Adam's epsilon in every splat Adam step: the split and fused steps and the SH "
+                             "colours (default 1e-8). A shader constant: a value other than 1e-8 compiles its own shaders.")
+    parser.add_argument("--alpha-cap", type=float, default=ALPHA_CAP,
+                        help="the largest alpha one splat has at a pixel, in the forward, every backward and "
+                             "the removal cost (default 0.999). A shader constant, as --adam-eps.")
     parser.add_argument("--colour-grad-stats", default="", metavar="STEPS",
                         help="debug: at these comma-separated steps (e.g. 500,1500,3000) print the "
                              "50th/90th/99th percentile of the colour gradients Adam sees, per SH band, "

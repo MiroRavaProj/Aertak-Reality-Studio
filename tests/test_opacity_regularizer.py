@@ -106,8 +106,12 @@ def test_flags_resolve() -> None:
     from engine.frontend.cli import build_parser
 
     default = RunConfig.from_args(build_parser().parse_args(["--scene", "x"]), 10.0)
-    assert default.regularization.opacity_weight == 0.0 and default.regularization.opacity_decay == 1.0
-    assert default.schedule.opacity_control == "reset"
+    assert default.regularization.opacity_weight == 0.01 and default.regularization.opacity_decay == 1.0
+    assert default.schedule.opacity_control == "reg"                       # the default since #110
+    resets = RunConfig.from_args(build_parser().parse_args(["--scene", "x", "--opacity-control", "reset"]), 10.0)
+    assert resets.regularization.opacity_weight == 0.0 and resets.schedule.opacity_control == "reset"
+    given = build_parser().parse_args(["--scene", "x", "--opacity-control", "reset", "--opacity-reg", "0.002"])
+    assert (given.opacity_reg, given.dead_weight) == (0.002, 0.0)
     args = build_parser().parse_args(["--scene", "x", "--opacity-reg", "0.005", "--opacity-reg-decay", "2",
                                       "--opacity-control", "both"])
     config = RunConfig.from_args(args, 10.0)
@@ -116,8 +120,8 @@ def test_flags_resolve() -> None:
 
 
 @pytest.mark.parametrize(("flags", "message"), [
-    (["--opacity-control", "reg"], "needs --opacity-reg"),
-    (["--opacity-control", "both"], "needs --opacity-reg"),
+    (["--opacity-control", "reg", "--opacity-reg", "0"], "needs --opacity-reg"),
+    (["--opacity-control", "both", "--opacity-reg", "0"], "needs --opacity-reg"),
     (["--opacity-reg", "-0.1"], "--opacity-reg must be"),
     (["--opacity-reg", "0.01", "--opacity-reg-decay", "-1"], "--opacity-reg-decay"),
 ])

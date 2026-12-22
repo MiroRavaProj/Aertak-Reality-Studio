@@ -9,7 +9,7 @@
 #include "common/execution.slang"
 
 static const float BLEND_T_EARLY_BREAK = 1e-4;
-static const float BLEND_ALPHA_MAX = 0.99;
+static const float BLEND_ALPHA_MAX = RASTER_ALPHA_MAX;
 static const float BLEND_ALPHA_MIN = 1.0 / 255.0;
 
 // Shared front-to-back tile blend (compositing, checkpoints, early-out) for any IPrimitiveSource, over
