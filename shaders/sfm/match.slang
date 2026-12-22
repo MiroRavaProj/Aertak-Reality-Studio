@@ -555,9 +555,10 @@ void rowOf(bool homography, uint half, Point p, Point q, out real r[9])
 #endif
 }
 
-groupshared real _sum[VERIFY_GROUP][15];
-groupshared real _normal[45];
-groupshared Score _score[VERIFY_GROUP];
+SHARED_REAL(_sum, [VERIFY_GROUP][15]);
+SHARED_REAL(_normal, [45]);
+groupshared uint _count[VERIFY_GROUP];  // Scores, in two arrays for the same reason as the reals.
+groupshared float _cost[VERIFY_GROUP];
 groupshared float _model[VERIFY_GROUP][9];
 groupshared float _best[9];
 groupshared uint _flag[2];
@@ -588,15 +589,15 @@ void refine(Points pts, uint n, bool homography, float thr2, uint lid, inout Sco
                             if (index / 15 == part) acc[index % 15] += row[i] * row[j];
                 }
             }
-            for (uint e = 0; e < 15; e++) _sum[lid][e] = acc[e];
+            for (uint e = 0; e < 15; e++) PUT(_sum, [lid][e], acc[e]);
             GroupMemoryBarrierWithGroupSync();
             for (uint stride = VERIFY_GROUP / 2; stride > 0; stride /= 2)
             {
                 if (lid < stride)
-                    for (uint e = 0; e < 15; e++) _sum[lid][e] += _sum[lid + stride][e];
+                    for (uint e = 0; e < 15; e++) PUT(_sum, [lid][e], GET(_sum, [lid][e]) + GET(_sum, [lid + stride][e]));
                 GroupMemoryBarrierWithGroupSync();
             }
-            if (lid < 15) _normal[part * 15 + lid] = _sum[0][lid];
+            if (lid < 15) PUT(_normal, [part * 15 + lid], GET(_sum, [0][lid]));
             GroupMemoryBarrierWithGroupSync();
         }
         if (lid == 0)
@@ -604,7 +605,7 @@ void refine(Points pts, uint n, bool homography, float thr2, uint lid, inout Sco
             real m[9][9];
             uint index = 0;
             for (uint i = 0; i < 9; i++)
-                for (uint j = i; j < 9; j++, index++) { m[i][j] = _normal[index]; m[j][i] = _normal[index]; }
+                for (uint j = i; j < 9; j++, index++) { m[i][j] = GET(_normal, [index]); m[j][i] = m[i][j]; }
             real v[9];
             jacobiSmallest(m, v);
             for (uint i = 0; i < 9; i++) _model[0][i] = float(v[i]);
@@ -632,18 +633,19 @@ void refine(Points pts, uint n, bool homography, float thr2, uint lid, inout Sco
             if (r <= thr2) { partial.count++; partial.cost += r; }
             else partial.cost += thr2;
         }
-        _score[lid] = partial;
+        _count[lid] = partial.count;
+        _cost[lid] = partial.cost;
         GroupMemoryBarrierWithGroupSync();
         for (uint stride = VERIFY_GROUP / 2; stride > 0; stride /= 2)
         {
             if (lid < stride)
             {
-                _score[lid].count += _score[lid + stride].count;
-                _score[lid].cost += _score[lid + stride].cost;
+                _count[lid] += _count[lid + stride];
+                _cost[lid] += _cost[lid + stride];
             }
             GroupMemoryBarrierWithGroupSync();
         }
-        Score s = _score[0];
+        Score s = { _count[0], _cost[0] };
         GroupMemoryBarrierWithGroupSync();
         if (!better(s, best)) break;
         best = s;
@@ -749,21 +751,25 @@ Score ransac(Points pts, uint n, bool homography, float thr2, uint seed, uint li
                 }
             }
         }
-        _score[lid] = mine;
+        _count[lid] = mine.count;
+        _cost[lid] = mine.cost;
         for (uint i = 0; i < 9; i++) _model[lid][i] = model[i];
         GroupMemoryBarrierWithGroupSync();
         if (lid == 0)
         {
             uint winner = NONE;
             for (uint t = 0; t < VERIFY_GROUP; t++)
-                if (better(_score[t], best)) { best = _score[t]; winner = t; }
+            {
+                Score s = { _count[t], _cost[t] };
+                if (better(s, best)) { best = s; winner = t; }
+            }
             _flag[0] = winner;
         }
         GroupMemoryBarrierWithGroupSync();
         uint winner = _flag[0];
         if (winner != NONE)
         {
-            best = _score[winner];
+            best = { _count[winner], _cost[winner] };
             if (lid < 9) _best[lid] = _model[winner][lid];
             GroupMemoryBarrierWithGroupSync();
             if (best.count >= sample_size + 1)

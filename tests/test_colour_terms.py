@@ -332,6 +332,7 @@ def test_optimizer_passes_the_colour_terms(gpu_device) -> None:
 
 
 def _train(gpu_device, steps: int, *, stats_at=frozenset(), regularization=None):
+    from _gpu_testkit import exact_sums
     from _pipeline_testkit import TestPipeline
     from engine.config.config import AdamLRs, AppearanceConfig, LossConfig
     from engine.data.dataset import simple_camera
@@ -340,7 +341,7 @@ def _train(gpu_device, steps: int, *, stats_at=frozenset(), regularization=None)
     p = TestPipeline(device=gpu_device, width=size, height=size, max_splats=4,
                      loss_config=LossConfig(ssim_weight=0.0, alpha_weight=0.0),
                      appearance_config=AppearanceConfig(sh_degree=2),
-                     regularization_config=regularization)
+                     regularization_config=regularization, slang_session=exact_sums(gpu_device))
     camera = simple_camera(size, size, eye=(-1.0, -1.0, 0.0), target=(0.0, 0.0, 3.0), fovy_degrees=60.0)
     p.set_primitive_from_numpy(
         means=np.float32([[0.0, 0.0, 3.0], [0.2, 0.1, 3.5]]),
