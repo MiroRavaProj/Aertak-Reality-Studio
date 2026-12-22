@@ -517,8 +517,9 @@ def _allocate_depth_order(allocator: _Alloc, max_splats: int) -> dict:
     }
 
 
-def _allocate_scan(allocator: _Alloc, max_splats: int, with_work: bool) -> ScanResources:
-    num_l1_blocks = max(1, ceil_div(max_splats, SCAN_BLOCK_SIZE))
+def _allocate_scan(allocator: _Alloc, max_splats: int, num_tiles: int, with_work: bool) -> ScanResources:
+    # One scan runs over the splats, another over the tiles: a small model in a large picture has more tiles.
+    num_l1_blocks = max(1, ceil_div(max(max_splats, num_tiles), SCAN_BLOCK_SIZE))
     num_l2_blocks = max(1, ceil_div(num_l1_blocks, SCAN_BLOCK_SIZE))
     return ScanResources(
         work=allocator.uint_buffer("scan.work", max_splats) if with_work else None,
@@ -704,7 +705,7 @@ def allocate(
     scratch_arena = _make_scratch_arena(allocator, arena_bytes, raster_checkpoints)
     actions = allocator.uint_buffer("densification.actions", max_splats)
     valid_mask = allocator.uint_buffer("densification.valid_mask", max_splats)
-    scan = _allocate_scan(allocator, max_splats, with_work=True)
+    scan = _allocate_scan(allocator, max_splats, num_tiles, with_work=True)
     view_slots = max_splats if view_size else 1
     view_distance = allocator.uint_buffer("densification.view_distance", view_slots)
     # Filled with VIEW_DISTANCE_UNSEEN on the GPU by DensifyStatistics.reset_view_distances.
@@ -841,7 +842,7 @@ def allocate_viewer(
         "raster_checkpoints", "uint2", max_buckets * TILE_AREA)
     output_image = allocator.tex(spy.Format.rgba32_float, "output_image")
     gaussian_count_per_pixel = allocator.tex(spy.Format.r32_uint, "gaussian_count_per_pixel")
-    scan = _allocate_scan(allocator, max_splats, with_work=False)
+    scan = _allocate_scan(allocator, max_splats, num_tiles, with_work=False)
     raster = RasterResources(
         projected_2d=projected_2d,
         blend_data=blend_data,
