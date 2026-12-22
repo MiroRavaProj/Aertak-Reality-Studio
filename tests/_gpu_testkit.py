@@ -103,6 +103,38 @@ def get_slang_session(
     return session
 
 
+def use_fp32_sums() -> None:
+    """Every device adds up its gradients in fp32 atomics, as Metal does (``--fp32-sums``)."""
+    import engine.backend.compute.fixed_point as fixed_point
+
+    int64, fp32 = fixed_point.supports_int64_atomics, fixed_point._uses_fp32_accumulator
+    fixed_point.supports_int64_atomics = lambda device: not isinstance(device, spy.Device) and int64(device)
+    fixed_point._uses_fp32_accumulator = lambda device: isinstance(device, spy.Device) or fp32(device)
+
+
+def exact_sums(device: spy.Device) -> spy.SlangSession:
+    """A session whose gradient sums do not depend on the order the GPU adds them in.
+
+    Metal adds them up in fp32 atomics, and a float sum changes with the order of its terms, so two runs of the
+    same step differ in the last bits there (#151). A test that compares two runs bit for bit, or within one
+    fixed-point quantum, runs on the int32 fixed point on such a device; elsewhere on the device's own."""
+    from engine.backend.compute.fixed_point import FIXED_POINT_FP32, INT32_DEFINE, fixed_point_format
+
+    if fixed_point_format(device) is FIXED_POINT_FP32:
+        return get_slang_session(device, {INT32_DEFINE: "1"})
+    return device.slang_session
+
+
+def exact_app_sums(monkeypatch: pytest.MonkeyPatch, device: spy.Device) -> None:
+    """:func:`exact_sums` for a training application on ``device``: its sessions take the int32 fixed point."""
+    from engine.backend.compute.fixed_point import FIXED_POINT_FP32, INT32_DEFINE, fixed_point_format
+    from engine.frontend import factory
+
+    if fixed_point_format(device) is FIXED_POINT_FP32:
+        defines = factory.shader_defines
+        monkeypatch.setattr(factory, "shader_defines", lambda spec: {**(defines(spec) or {}), INT32_DEFINE: "1"})
+
+
 def pooled_devices() -> frozenset[spy.Device]:
     return frozenset(_devices.values())
 

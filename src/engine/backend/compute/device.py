@@ -146,6 +146,10 @@ def create_device(
 _DERIVED: dict[tuple[int, tuple[tuple[str, str], ...]], tuple[spy.SlangSession, spy.SlangSession]] = {}
 
 
+_COMPILER_OPTIONS = ("include_paths", "shader_model", "matrix_layout", "enable_warnings", "disable_warnings",
+                     "warnings_as_errors", "floating_point_mode", "debug_info", "optimization", "downstream_args")
+
+
 def derived_session(device: spy.Device, session: spy.SlangSession, defines: dict[str, str]) -> spy.SlangSession:
     """A session compiling like ``session``, with ``defines`` added to its own; made once per session,
     so its kernels compile once for every pipeline that shares the base session."""
@@ -153,19 +157,9 @@ def derived_session(device: spy.Device, session: spy.SlangSession, defines: dict
     if key in _DERIVED:
         return _DERIVED[key][1]
     own = session.desc.compiler_options
-    options = {
-        "include_paths": own.include_paths,
-        "defines": {**dict(own.defines), **defines},
-        "shader_model": own.shader_model,
-        "matrix_layout": own.matrix_layout,
-        "enable_warnings": own.enable_warnings,
-        "disable_warnings": own.disable_warnings,
-        "warnings_as_errors": own.warnings_as_errors,
-        "floating_point_mode": own.floating_point_mode,
-        "debug_info": own.debug_info,
-        "optimization": own.optimization,
-        "downstream_args": own.downstream_args,
-    }
+    # Only the fields this SlangPy has: the Mac's has no shader_model (#151).
+    options = {name: getattr(own, name) for name in _COMPILER_OPTIONS if hasattr(own, name)}
+    options["defines"] = {**dict(own.defines), **defines}
     derived = device.create_slang_session(compiler_options=spy.SlangCompilerOptions(options))
     _DERIVED[key] = (session, derived)
     return derived

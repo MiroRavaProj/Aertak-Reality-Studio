@@ -532,9 +532,9 @@ void backwardRasterizePerSplat(
 #if DEPTH_TERMS && DEPTH_NORMALS
             if (any(acc_normal != float3(0.0)))
             {
-                InterlockedAdd(grad_normal_x[g_idx], toFixed(acc_normal.x));
-                InterlockedAdd(grad_normal_y[g_idx], toFixed(acc_normal.y));
-                InterlockedAdd(grad_normal_z[g_idx], toFixed(acc_normal.z));
+                InterlockedAdd(grad_normal[3u * g_idx], toFixed(acc_normal.x));
+                InterlockedAdd(grad_normal[3u * g_idx + 1u], toFixed(acc_normal.y));
+                InterlockedAdd(grad_normal[3u * g_idx + 2u], toFixed(acc_normal.z));
             }
 #endif
 #if SPLAT_KERNEL == 3
@@ -566,8 +566,7 @@ void backwardRasterizePerBucket(
     StructuredBuffer<uint> tile_end,
     StructuredBuffer<uint> sorted_gaussian_ids,
     StructuredBuffer<uint> bucket_offsets,
-    StructuredBuffer<uint2> live_buckets,        // (tile, local_bucket) per slot
-    StructuredBuffer<uint> live_bucket_total,    // [1]: number of live buckets
+    StructuredBuffer<uint2> live_buckets,        // [0].x: number of live buckets; then (tile, local_bucket) per slot
     StructuredBuffer<uint2> raster_checkpoints,
     StructuredBuffer<CameraData> camera,
     RWTexture2D<float4> output_image,
@@ -611,7 +610,7 @@ void backwardRasterizePerBucket(
     uint warp_idx = tid / RASTER_BUCKET_SIZE;
 
     // Tail warps (slot >= live_total) must still reach the staging barrier, so they return after it.
-    uint live_total = live_bucket_total[0];
+    uint live_total = live_buckets[0].x;
     uint group = gid.x + gid.y * LINEAR_DISPATCH_WIDTH;
     // Skip whole padded groups before the staging barrier; a partial group must still reach it.
     if (live_total == 0u || group > (live_total - 1u) / NUM_WARPS) return;
@@ -628,7 +627,7 @@ void backwardRasterizePerBucket(
     uint cp_bucket = 0u, bucket_first_splat = 0u;
     if (bucket_valid)
     {
-        uint2 lb = live_buckets[slot];
+        uint2 lb = live_buckets[1u + slot];
         tile_idx = lb.x;
         local_bucket = lb.y;
         uint tile_x = tile_idx % grid_tiles.x;
@@ -917,9 +916,9 @@ void backwardRasterizePerBucket(
 #if DEPTH_TERMS && DEPTH_NORMALS
         if (any(acc_normal != float3(0.0)))
         {
-            InterlockedAdd(grad_normal_x[g_idx], toFixed(acc_normal.x));
-            InterlockedAdd(grad_normal_y[g_idx], toFixed(acc_normal.y));
-            InterlockedAdd(grad_normal_z[g_idx], toFixed(acc_normal.z));
+            InterlockedAdd(grad_normal[3u * g_idx], toFixed(acc_normal.x));
+            InterlockedAdd(grad_normal[3u * g_idx + 1u], toFixed(acc_normal.y));
+            InterlockedAdd(grad_normal[3u * g_idx + 2u], toFixed(acc_normal.z));
         }
 #endif
 #if SPLAT_KERNEL == 3

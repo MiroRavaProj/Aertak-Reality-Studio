@@ -11,6 +11,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
+from _gpu_testkit import exact_sums
 from _pipeline_testkit import TestPipeline
 from engine.data.dataset import simple_camera
 
@@ -36,7 +37,8 @@ def _target(width: int, height: int) -> np.ndarray:
 
 
 def _trained(device, allocation, camera, target: np.ndarray, resident: bool, steps: int = 3):
-    pipeline = TestPipeline(device=device, width=allocation[0], height=allocation[1], max_splats=256)
+    pipeline = TestPipeline(device=device, width=allocation[0], height=allocation[1], max_splats=256,
+                            slang_session=exact_sums(device))
     pipeline.set_gaussians(**_splats())
     texture = pipeline.targets.create(target) if resident else None
     for _ in range(steps):

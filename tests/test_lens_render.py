@@ -225,6 +225,27 @@ def test_the_fisheye_projects_by_angle_past_90_degrees(gpu_device) -> None:
             np.testing.assert_allclose(jac[:, axis], fd, rtol=2e-3, atol=2e-4)
 
 
+def test_the_fisheyes_closed_form_jacobian_is_its_derivative(gpu_device) -> None:
+    """The renderer takes the fisheye's D = dd/dx in closed form (#151): it must be the derivative of the
+    fisheye at x = p.xy / p.z."""
+    module = _module(gpu_device)
+    x = np.random.default_rng(12).uniform(-1.5, 1.5, (96, 2))
+    k = np.tile(np.float32(FISHEYE_K), (len(x), 1))
+    tensors = [spy.Tensor.from_numpy(gpu_device, a) for a in (x.astype(np.float32), k)]
+
+    def distort(q):
+        rho = np.hypot(q[:, 0], q[:, 1])
+        return fisheye_theta_d(np.arctan(rho), FISHEYE_K)[:, None] * q / rho[:, None]
+
+    np.testing.assert_allclose(module.fisheyeDistort(*tensors).to_numpy(), distort(x), rtol=2e-5, atol=2e-6)
+    jac = module.fisheyeDistortJacobian(*tensors).to_numpy().reshape(-1, 2, 2)
+    for axis in range(2):
+        step = np.zeros(2)
+        step[axis] = 1e-6
+        fd = (distort(x + step) - distort(x - step)) / 2e-6
+        np.testing.assert_allclose(jac[:, :, axis], fd, rtol=2e-3, atol=2e-4)
+
+
 def _fisheye_camera(theta_max: float, focal: float = 30.0) -> Camera:
     base = simple_camera(W, H, eye=(0.0, 0.0, -3.0), target=(0.0, 0.0, 0.0))
     proj = _projection_matrix(focal, focal, W / 2, H / 2, W, H, 0.01, 100.0)

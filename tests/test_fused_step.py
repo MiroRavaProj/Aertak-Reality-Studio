@@ -16,9 +16,11 @@ pytestmark = pytest.mark.gpu
 
 
 def _pipeline(gpu_device, fused: bool, sh_degree: int, **kwargs):
+    from _gpu_testkit import exact_sums
     from _pipeline_testkit import TestPipeline
     from engine.config.config import AppearanceConfig, LossConfig
 
+    kwargs.setdefault("slang_session", exact_sums(gpu_device))
     p = TestPipeline(device=gpu_device, width=40, height=32, max_splats=256,
                      loss_config=LossConfig(ssim_weight=0.0, alpha_weight=0.0),
                      appearance_config=AppearanceConfig(sh_degree=sh_degree), fused_step=fused, **kwargs)

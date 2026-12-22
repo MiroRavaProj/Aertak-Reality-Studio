@@ -23,6 +23,7 @@ from _gpu_testkit import (  # noqa: E402
     install_kernel_cache,
     pooled_devices,
     unrequested_backends,
+    use_fp32_sums,
 )
 
 _GPU_FIXTURE_NAMES = frozenset({"gpu_device", "math_module", "copy_gpu", "sh_pipeline"})
@@ -36,10 +37,18 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         help="Comma-separated GPU backends (e.g. 'vulkan,d3d12') to test; they fail instead of skipping when "
         "unavailable. Without it the GPU tests run on Vulkan only (Metal on a Mac).",
     )
+    parser.addoption(
+        "--fp32-sums",
+        action="store_true",
+        help="Add up the gradients in fp32 atomics, as on Metal, on any backend (#151): the order the GPU adds "
+        "them in then changes the sums, as it does on a Mac.",
+    )
 
 
 def pytest_configure(config: pytest.Config) -> None:
     configure_required_backends(str(config.getoption("--require-backends") or ""))
+    if config.getoption("--fp32-sums"):
+        use_fp32_sums()
     install_kernel_cache()
 
 
