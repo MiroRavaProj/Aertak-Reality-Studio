@@ -66,6 +66,18 @@ float2 fisheyeProject(float3 p, float4 k)
     return FisheyeLens.projectDirection(p, _fisheye(k));
 }
 
+// The fisheye seen as a perspective lens, at x = p.xy / p.z, and its D in closed form, row by row.
+float2 fisheyeDistort(float2 x, float4 k)
+{
+    return FisheyeLens.distort(x, _fisheye(k));
+}
+
+float4 fisheyeDistortJacobian(float2 x, float4 k)
+{
+    float2x2 D = lensJacobian<FisheyeLens>(x, _fisheye(k));
+    return float4(D[0][0], D[0][1], D[1][0], D[1][1]);
+}
+
 // Row ``row`` of dm/dp.
 float3 fisheyeJacobianRow(float3 p, float4 k, uint row)
 {

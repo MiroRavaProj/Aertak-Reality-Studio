@@ -34,11 +34,13 @@ def test_growth_stays_within_free_memory() -> None:
 
 
 def _pipeline(gpu_device, max_sort_pairs: int):
+    from _gpu_testkit import exact_sums
     from _pipeline_testkit import TestPipeline
     from engine.config.config import LossConfig
 
     p = TestPipeline(device=gpu_device, width=64, height=48, max_splats=512, max_sort_pairs=max_sort_pairs,
-                     loss_config=LossConfig(ssim_weight=0.0, alpha_weight=0.0))
+                     loss_config=LossConfig(ssim_weight=0.0, alpha_weight=0.0),
+                     slang_session=exact_sums(gpu_device))
     rng = np.random.default_rng(3)
     n = 400
     p.set_primitive_from_numpy(

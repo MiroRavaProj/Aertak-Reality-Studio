@@ -64,11 +64,13 @@ def test_large_live_bucket_dispatch(gpu_device) -> None:
     kernel = device.create_compute_kernel(program)
     total = spy.Tensor.empty(device=device, dtype="uint", shape=(1,))
     args = spy.Tensor.empty(device=device, dtype="uint", shape=(3,))
+    live = spy.Tensor.empty(device=device, dtype="uint", shape=(2,))
     for count, expected in ((0, [1, 1, 1]), (131070, [65535, 1, 1]), (131071, [65535, 2, 1])):
-        total.storage.copy_from_numpy(np.array([count], dtype=np.uint32))
+        total.storage.copy_from_numpy(np.array([count + 5], dtype=np.uint32))
         kernel.dispatch(thread_count=[1, 1, 1], live_bucket_total=total.storage,
-                        dispatch_args=args.storage, max_buckets=count)
+                        dispatch_args=args.storage, live_buckets=live.storage, max_buckets=count)
         np.testing.assert_array_equal(args.storage.to_numpy().view(np.uint32), expected)
+        assert live.storage.to_numpy().view(np.uint32)[0] == count, "the backward reads the capped number"
 
 
 def _grads_with(pipeline: TestPipeline, scene, camera):

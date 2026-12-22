@@ -27,9 +27,7 @@ void projectionBackward(
 #endif
 #if RASTER_DEPTH && DEPTH_NORMALS
     // The normal consistency's gradient on the splat's view normal (#52).
-    RWStructuredBuffer<fixed_t> grad_normal_x,
-    RWStructuredBuffer<fixed_t> grad_normal_y,
-    RWStructuredBuffer<fixed_t> grad_normal_z,
+    RWStructuredBuffer<fixed_t> grad_normal,   // x y z of splat g at 3g .. 3g + 2
 #endif
     // The blend backward already added any direct (opaque_core falloff) term; this adds the amplitude's.
     RWStructuredBuffer<fixed_t> grad_opacity,
@@ -82,8 +80,8 @@ void projectionBackward(
     fixed_t seed_depth = fixed_t(0);
 #endif
 #if RASTER_DEPTH && DEPTH_NORMALS
-    float3 seed_normal = float3(fromFixed(grad_normal_x[gid]), fromFixed(grad_normal_y[gid]),
-                                fromFixed(grad_normal_z[gid]));
+    float3 seed_normal = float3(fromFixed(grad_normal[3u * gid]), fromFixed(grad_normal[3u * gid + 1u]),
+                                fromFixed(grad_normal[3u * gid + 2u]));
 #else
     float3 seed_normal = float3(0.0);
 #endif
@@ -106,7 +104,7 @@ void projectionBackward(
         grad_depth[gid] = fixed_t(0);
 #endif
 #if RASTER_DEPTH && DEPTH_NORMALS
-        grad_normal_x[gid] = fixed_t(0); grad_normal_y[gid] = fixed_t(0); grad_normal_z[gid] = fixed_t(0);
+        grad_normal[3u * gid] = fixed_t(0); grad_normal[3u * gid + 1u] = fixed_t(0); grad_normal[3u * gid + 2u] = fixed_t(0);
 #endif
     }
     else

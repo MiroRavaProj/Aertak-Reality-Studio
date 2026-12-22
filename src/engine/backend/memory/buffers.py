@@ -517,8 +517,9 @@ def _allocate_depth_order(allocator: _Alloc, max_splats: int) -> dict:
     }
 
 
-def _allocate_scan(allocator: _Alloc, max_splats: int, with_work: bool) -> ScanResources:
-    num_l1_blocks = max(1, ceil_div(max_splats, SCAN_BLOCK_SIZE))
+def _allocate_scan(allocator: _Alloc, max_splats: int, num_tiles: int, with_work: bool) -> ScanResources:
+    # One scan runs over the splats, another over the tiles: a small model in a large picture has more tiles.
+    num_l1_blocks = max(1, ceil_div(max(max_splats, num_tiles), SCAN_BLOCK_SIZE))
     num_l2_blocks = max(1, ceil_div(num_l1_blocks, SCAN_BLOCK_SIZE))
     return ScanResources(
         work=allocator.uint_buffer("scan.work", max_splats) if with_work else None,
@@ -630,7 +631,7 @@ def allocate(
         live_bucket_count=allocator.uint_buffer("live_bucket_count", num_tiles),
         live_bucket_offsets=allocator.uint_buffer("live_bucket_offsets", num_tiles),
         live_bucket_total=allocator.uint_buffer("live_bucket_total", 1),
-        live_buckets=allocator.typed_buffer("live_buckets", "uint2", max_buckets),
+        live_buckets=allocator.typed_buffer("live_buckets", "uint2", 1 + max_buckets),  # [0]: their number
         dispatch_args=allocator.indirect_buffer("bucket_dispatch_args"),
     )
     output_image = allocator.tex(spy.Format.rgba32_float, "output_image")
@@ -665,10 +666,11 @@ def allocate(
                        f"grad_buffers[{name}]",
                        max_splats if geometry_gradients or name not in GRAD_GEOMETRY_COMPONENTS else 1)
                    for name in GRAD_SCALAR_COMPONENTS}
-    seed_names = (GRAD_2D_SEED_COMPONENTS + (("depth",) if depth_gradients else ())
-                  + (("normal_x", "normal_y", "normal_z") if depth_gradients and depth_normals else ()))
+    seed_names = GRAD_2D_SEED_COMPONENTS + (("depth",) if depth_gradients else ())
     grad_seeds = {name: allocator.fixed_buffer(f"grad_2d_seed_buffers[{name}]", max_splats)
                   for name in seed_names}
+    if depth_gradients and depth_normals:  # x y z in one buffer: Metal binds at most 31 per kernel (#151)
+        grad_seeds["normal"] = allocator.fixed_buffer("grad_2d_seed_buffers[normal]", 3 * max_splats)
     depth = None
     if depth_gradients:
         depth = DepthResources(
@@ -703,7 +705,7 @@ def allocate(
     scratch_arena = _make_scratch_arena(allocator, arena_bytes, raster_checkpoints)
     actions = allocator.uint_buffer("densification.actions", max_splats)
     valid_mask = allocator.uint_buffer("densification.valid_mask", max_splats)
-    scan = _allocate_scan(allocator, max_splats, with_work=True)
+    scan = _allocate_scan(allocator, max_splats, num_tiles, with_work=True)
     view_slots = max_splats if view_size else 1
     view_distance = allocator.uint_buffer("densification.view_distance", view_slots)
     # Filled with VIEW_DISTANCE_UNSEEN on the GPU by DensifyStatistics.reset_view_distances.
@@ -840,7 +842,7 @@ def allocate_viewer(
         "raster_checkpoints", "uint2", max_buckets * TILE_AREA)
     output_image = allocator.tex(spy.Format.rgba32_float, "output_image")
     gaussian_count_per_pixel = allocator.tex(spy.Format.r32_uint, "gaussian_count_per_pixel")
-    scan = _allocate_scan(allocator, max_splats, with_work=False)
+    scan = _allocate_scan(allocator, max_splats, num_tiles, with_work=False)
     raster = RasterResources(
         projected_2d=projected_2d,
         blend_data=blend_data,
@@ -907,7 +909,7 @@ def grow_pair_buffers(device: spy.Device, shared_data_module: spy.Module, b: Gau
     arena = b.densification.scratch_arena if b.densification is not None else None
     checkpoints = allocator.typed_buffer("raster_checkpoints", "uint2", _checkpoint_records(
         max_sort_pairs, b.num_tiles, arena.capacity_bytes if arena is not None else 0))
-    live_buckets = (allocator.typed_buffer("live_buckets", "uint2", max_buckets)
+    live_buckets = (allocator.typed_buffer("live_buckets", "uint2", 1 + max_buckets)
                     if b.backward is not None else None)
     allocator.complete(commands)
     for resource in fields(SortResources):

@@ -51,8 +51,7 @@ void backwardRasterizePerBucket(
     StructuredBuffer<uint> tile_end,
     StructuredBuffer<uint> sorted_gaussian_ids,
     StructuredBuffer<uint> bucket_offsets,
-    StructuredBuffer<uint2> live_buckets,        // (tile, local_bucket) per slot
-    StructuredBuffer<uint> live_bucket_total,    // [1]: number of live buckets
+    StructuredBuffer<uint2> live_buckets,        // [0].x: number of live buckets; then (tile, local_bucket) per slot
     StructuredBuffer<uint2> raster_checkpoints,
     StructuredBuffer<CameraData> camera,
     RWTexture2D<float4> output_image,
@@ -94,7 +93,7 @@ void backwardRasterizePerBucket(
     uint lane = gtid.x % RASTER_BUCKET_SIZE;
     uint bucket = gtid.x / RASTER_BUCKET_SIZE;
 
-    uint live_total = live_bucket_total[0];
+    uint live_total = live_buckets[0].x;
     uint group = gid.x + gid.y * LINEAR_DISPATCH_WIDTH;
     if (live_total == 0u || group > (live_total - 1u) / NUM_BUCKETS) return;
     uint live_slot = group * NUM_BUCKETS + bucket;
@@ -114,7 +113,7 @@ void backwardRasterizePerBucket(
 #endif
     if (bucket_valid)
     {
-        uint2 live = live_buckets[live_slot];
+        uint2 live = live_buckets[1u + live_slot];
         uint tile_idx = live.x;
         origin = uint2(tile_idx % grid_tiles.x, tile_idx / grid_tiles.x) * uint2(TILE_WIDTH, TILE_HEIGHT);
         uint t_start = tile_start[tile_idx];
@@ -325,9 +324,9 @@ void backwardRasterizePerBucket(
 #if DEPTH_TERMS && DEPTH_NORMALS
     if (any(acc_normal != float3(0.0)))
     {
-        InterlockedAdd(grad_normal_x[g_idx], toFixed(acc_normal.x * s));
-        InterlockedAdd(grad_normal_y[g_idx], toFixed(acc_normal.y * s));
-        InterlockedAdd(grad_normal_z[g_idx], toFixed(acc_normal.z * s));
+        InterlockedAdd(grad_normal[3u * g_idx], toFixed(acc_normal.x * s));
+        InterlockedAdd(grad_normal[3u * g_idx + 1u], toFixed(acc_normal.y * s));
+        InterlockedAdd(grad_normal[3u * g_idx + 2u], toFixed(acc_normal.z * s));
     }
 #endif
 #if SPLAT_KERNEL == 3

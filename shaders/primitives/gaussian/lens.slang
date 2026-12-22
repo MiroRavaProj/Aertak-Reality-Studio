@@ -58,6 +58,10 @@ interface ILens
     // Distorted normalised coordinates of the view-space point p.
     [Differentiable]
     static float2 projectDirection(float3 p, no_diff LensCoefficients c);
+    // D = dd/dx of distort, in closed form: the backward pass differentiates it once more, and Slang's
+    // forward-mode autodiff inside a backward pass crashes the Mac's compiler (#151).
+    [Differentiable]
+    static float2x2 distortJacobian(float2 x, no_diff LensCoefficients c);
 }
 
 struct PinholeLens : ILens
@@ -68,10 +72,11 @@ struct PinholeLens : ILens
     static float2 distort(float2 x, no_diff LensCoefficients c) { return x; }
     [Differentiable]
     static float2 projectDirection(float3 p, no_diff LensCoefficients c) { return p.xy / p.z; }
+    [Differentiable]
+    static float2x2 distortJacobian(float2 x, no_diff LensCoefficients c) { return float2x2(1.0, 0.0, 0.0, 1.0); }
 }
 
-// The fisheye's projection as a free function. Slang's forward-mode autodiff (lensJacobian, inside the
-// backward pass) fails on a lens method whose body is a call: OpenCVLens.distort keeps its body inline.
+// The fisheye's projection as a free function.
 [Differentiable]
 float2 fisheyeDirection(float3 p, no_diff LensCoefficients c)
 {
@@ -100,6 +105,22 @@ struct OpenCVLens : ILens
                           c.p.x * (r2 + 2.0 * x.y * x.y) + 2.0 * c.p.y * x.x * x.y);
         return x * (num / den) + t;
     }
+    // d = s x + t with s = num / den, both of r2 = |x|^2: D = s I + x (ds/dr2 2x)^T + dt/dx.
+    [Differentiable]
+    static float2x2 distortJacobian(float2 x, no_diff LensCoefficients c)
+    {
+        float r2 = dot(x, x);
+        float num = 1.0 + r2 * (c.k_num.x + r2 * (c.k_num.y + r2 * c.k_num.z));
+        float den = 1.0 + r2 * (c.k_den.x + r2 * (c.k_den.y + r2 * c.k_den.z));
+        float dnum = c.k_num.x + r2 * (2.0 * c.k_num.y + r2 * 3.0 * c.k_num.z);
+        float dden = c.k_den.x + r2 * (2.0 * c.k_den.y + r2 * 3.0 * c.k_den.z);
+        float s = num / den;
+        float2 ds = 2.0 * (dnum * den - num * dden) / (den * den) * x;
+        return float2x2(s + x.x * ds.x + 2.0 * c.p.x * x.y + 6.0 * c.p.y * x.x,
+                        x.x * ds.y + 2.0 * c.p.x * x.x + 2.0 * c.p.y * x.y,
+                        x.y * ds.x + 2.0 * c.p.x * x.x + 2.0 * c.p.y * x.y,
+                        s + x.y * ds.y + 6.0 * c.p.x * x.y + 2.0 * c.p.y * x.x);
+    }
     // Not used: perspective lenses project through distort(p.xy / p.z) (projectMeanThroughLens).
     [Differentiable]
     static float2 projectDirection(float3 p, no_diff LensCoefficients c) { return p.xy / p.z; }
@@ -115,16 +136,19 @@ struct FisheyeLens : ILens
     static float2 distort(float2 x, no_diff LensCoefficients c) { return fisheyeDirection(float3(x, 1.0), c); }
     [Differentiable]
     static float2 projectDirection(float3 p, no_diff LensCoefficients c) { return fisheyeDirection(p, c); }
+    [Differentiable]
+    static float2x2 distortJacobian(float2 x, no_diff LensCoefficients c)
+    {
+        float2x3 J = fisheyeJacobian(float3(x, 1.0), c);
+        return float2x2(J[0][0], J[0][1], J[1][0], J[1][1]);
+    }
 }
 
-// D = dd/dx (rows: output, columns: input) from two forward-mode passes.
+// D = dd/dx (rows: output, columns: input).
 [Differentiable]
 float2x2 lensJacobian<L : ILens>(float2 x, no_diff LensCoefficients c)
 {
-    float2 dx = fwd_diff(L.distort)(diffPair(x, float2(1.0, 0.0)), c).d;
-    float2 dy = fwd_diff(L.distort)(diffPair(x, float2(0.0, 1.0)), c).d;
-    return float2x2(dx.x, dy.x,
-                    dx.y, dy.y);
+    return L.distortJacobian(x, c);
 }
 
 // dm/dp of the fisheye (rows: output, columns: input), in closed form so that the backward pass can

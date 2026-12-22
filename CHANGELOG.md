@@ -10,6 +10,21 @@ Each release's section here is the top of its release page on GitHub.
 **Fixed**
 - **A view that stayed black when it needed too much memory.** A model with a few splats thousands of times its typical size, seen from inside, needed more sort room than the viewer may take, and only those splats were drawn: the view was black, first seen on a Mac (#150). The viewer now hides the big splats, as "Hide big splats" does, and says so; that option shows them again. The sort buffer also grows in steps of at least 10 %, rather than re-allocating on every frame. And a view that drew only part of the splats no longer flickers: it went back to every splat, which did not fit, on every other frame; it now settles on the most that fit.
 
+## 0.5.37
+
+This version is for Windows. The Mac app stays at 0.5.2 for now.
+
+**Fixed**, for anyone who runs Aertak from source on a Mac (#151):
+- **Training no longer loses splats at the start.** Setting up a training cleared ten small buffers as if they were full size. On a Mac the zeros could land on the first splats, which were then lost, or covered the whole picture. Versions 0.5.19 to 0.5.36 have this fault, and 0.5.12 to 0.5.18 only with `--fused-step on`. **If you trained on a Mac with one of them, train again: the model may have lost splats.** The Mac app, 0.5.2, does not have it.
+- **A training in four tiles finishes on an M5 Max.** Before, it stopped with a GPU fault. It now runs through without one, in 30 minutes.
+- **`--survey-lens keep` and `--normal-consistency` work on Metal.** Their shaders did not build there.
+
+**Fixed**, on every system: showing or rendering a very small model in a large picture wrote past the end of a buffer. It happened in the compare view, and in the mesh and orthophoto steps with models of up to 15,360 splats. On Windows the graphics card ignores such writes, and in my tests the pictures were the same.
+
+**Still open** (#151): on an M5 Max, alignment now and then puts a few points in the wrong place. I have not found the cause yet.
+
+On Windows training does not change. Charlie and Papi give the same model byte for byte, and Paestum scores within 0.01 dB, in the same time.
+
 ## 0.5.36
 
 This version is for Windows. The Mac app stays at 0.5.2 for now.
