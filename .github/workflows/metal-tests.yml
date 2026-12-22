@@ -3,7 +3,7 @@
 #
 # By hand ("Run workflow", once this file is on main): the pytest arguments go in pytest_args.
 # On a pull request with the label "metal": the description may hold these lines (one each, at the start of a line):
-#   Metal tests: tests/test_arena_share.py -x        the pytest arguments (default below)
+#   Metal tests: tests/test_arena_share.py -x        the pytest arguments (default below); several lines, several runs
 #   Metal compare: main                              run the same tests on main's code first, for a before and after
 #   Metal env: MTL_SHADER_VALIDATION=1               variables for the test runs (MTL_* and SLANG_RHI_* only)
 name: Metal tests
@@ -62,14 +62,14 @@ jobs:
         run: |
           args="$INPUT_ARGS"; compare="$INPUT_COMPARE"
           if [ -n "$BODY" ]; then
-            args=$(printf '%s\n' "$BODY" | tr -d '\r' | sed -n 's/^Metal tests:[[:space:]]*//p' | head -1)
+            args=$(printf '%s\n' "$BODY" | tr -d '\r' | sed -n 's/^Metal tests:[[:space:]]*//p')
             compare=$(printf '%s\n' "$BODY" | tr -d '\r' | sed -n 's/^Metal compare:[[:space:]]*//p' | head -1)
             for pair in $(printf '%s\n' "$BODY" | tr -d '\r' | sed -n 's/^Metal env:[[:space:]]*//p' | head -1); do
               if [[ "$pair" =~ ^(MTL|SLANG_RHI)_[A-Z0-9_]*=[A-Za-z0-9_.-]*$ ]]; then echo "$pair" >> "$GITHUB_ENV"; echo "env: $pair"
               else echo "::warning::not passed on: $pair"; fi
             done
           fi
-          echo "PYTEST_ARGS=${args:-$DEFAULT_ARGS}" >> "$GITHUB_ENV"
+          { echo "PYTEST_ARGS<<END_OF_ARGS"; echo "${args:-$DEFAULT_ARGS}"; echo "END_OF_ARGS"; } >> "$GITHUB_ENV"
           echo "COMPARE=$compare" >> "$GITHUB_ENV"
           echo "pytest ${args:-$DEFAULT_ARGS}; before it, on: ${compare:-nothing}"
 
@@ -111,10 +111,20 @@ jobs:
         run: |
           git worktree add "$RUNNER_TEMP/compare" "origin/$COMPARE" 2>/dev/null || git worktree add "$RUNNER_TEMP/compare" "$COMPARE"
           cd "$RUNNER_TEMP/compare"
-          read -r -a args <<< "$PYTEST_ARGS"
-          PYTHONPATH="$PWD/src" python -m pytest -q -p no:cacheprovider -rf "${args[@]}"
+          failed=0
+          while IFS= read -r line; do
+            read -r -a args <<< "$line"
+            echo "=== pytest $line"
+            PYTHONPATH="$PWD/src" python -m pytest -q -p no:cacheprovider -rf "${args[@]}" < /dev/null || failed=1
+          done <<< "$PYTEST_ARGS"
+          exit $failed
 
       - name: Tests
         run: |
-          read -r -a args <<< "$PYTEST_ARGS"
-          python -m pytest -q -p no:cacheprovider -rf "${args[@]}"
+          failed=0
+          while IFS= read -r line; do
+            read -r -a args <<< "$line"
+            echo "=== pytest $line"
+            python -m pytest -q -p no:cacheprovider -rf "${args[@]}" < /dev/null || failed=1
+          done <<< "$PYTEST_ARGS"
+          exit $failed
