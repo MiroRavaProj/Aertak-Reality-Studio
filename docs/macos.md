@@ -66,6 +66,39 @@ native alignment above is the better path.
 
 Viewer controls: left-drag pan, right-drag orbit, wheel zoom, WASD/QE fly.
 
+## Testing and validating on macOS
+
+The full test suite runs on Metal with the project's own Python:
+
+```bash
+export AERTAK_HOME=/tmp/aertak-test
+export AERTAK_FEEDBACK_URL=http://127.0.0.1:9/none
+.venv/bin/python -m pytest -q -rA tests/
+```
+
+On an Apple M5 Max the suite takes about ten minutes. A few things to know:
+
+- **A crash dialog can be the test itself.** `tests/test_crash.py` kills a worker on
+  purpose to check the service survives it, and macOS shows a crash report dialog for
+  that worker — at address 0x0, filed in `~/Library/Logs/DiagnosticReports`. The suite
+  simply goes on; the dialog can be closed.
+- **One GPU job at a time.** The viewer, a training and the test suite share the one
+  GPU; do not run them together.
+- **End-to-end validation without the interface**: the command line runs a whole step
+  and waits for it, and the service starts itself inheriting the shell's environment —
+  so the diagnostic variables below reach the training too:
+
+  ```bash
+  .venv/bin/aertak run <project> --step perfgs:quality=balanced --from alignment-2 --wait
+  ```
+
+- **`MTL_DEBUG_LAYER=1`** turns on Metal's own validation layer. It serializes the GPU
+  work and slows it several times over, so a failure that disappears under it is
+  timing-sensitive — a diagnostic hint, not a cure.
+- **`SLANG_RHI_METAL_NO_RESIDENCY_SET=1`** makes slang-rhi fall back from the Metal
+  residency set (used on macOS 15 and later) to per-encoder `useResource` calls —
+  a diagnostic for resource-residency problems, at some speed cost.
+
 ## Metal-specific engine details
 
 1. **Gradient accumulation in fp32 atomics**: Metal has no 64-bit integer atomics, so
