@@ -17,7 +17,7 @@ import numpy as np
 import pytest
 import slangpy as spy
 
-from engine.backend.memory import arena, buffers
+from engine.backend.memory import arena, budget, buffers
 from engine.config.config import DensificationMode
 from engine.frontend.app import TrainingApplication
 from engine.frontend.cli import build_parser
@@ -94,17 +94,21 @@ def test_a_training_writes_nothing_past_the_end_of_its_buffers(gpu_device, mode,
         app.runtime.artifacts.close_all()
 
 
-@pytest.mark.parametrize("room", [600_000, 1_500_000, 3_000_000])
+@pytest.mark.parametrize("room", [600_000, 3_000_000, 6_000_000])
 def test_the_first_splats_arrive_whole(gpu_device, room) -> None:
     """Setting up a training leaves the splats it was given as they were. On an M5 Max a run started with thousands
     of them zeroed: a zero rotation projects to a splat over the whole picture. Only a graphics card that lets a
     write past an end land can fail here, and only when the splats lie behind that buffer."""
-    n = 400_000
+    n = 457_061
+    free = budget.available_bytes(0, gpu_device.info.adapter_name)
+    if free is not None and free < 600 * room:
+        pytest.skip(f"needs {600 * room / budget.GIB:.1f} GiB free on the graphics card, {free / budget.GIB:.1f} GiB is")
     rng = np.random.default_rng(151)
     means = rng.uniform(1.0, 9.0, (n, 3)).astype(np.float32)
     log_scales = rng.uniform(-4.0, -1.0, (n, 3)).astype(np.float32)
     rot_quats = np.tile(np.array([1, 0, 0, 0], np.float32), (n, 1))
     for _ in range(3):
+        pipeline = None   # one at a time in memory
         pipeline = TrainingPipeline(
             gpu_device, 640, 360, room, 2_000_000, fused_step=True, densify_mode=DensificationMode.STRUCTURE_AWARE,
             initial_state=dict(means=means, log_scales=log_scales, rot_quats=rot_quats,
@@ -112,6 +116,11 @@ def test_the_first_splats_arrive_whole(gpu_device, room) -> None:
         assert pipeline.fused_step
         records = pipeline.primitives.read()
         zeroed = int((records["rot_quat"] == 0).all(axis=1).sum())
-        print(f"[ends] room {room:,}: {len(records):,} splats, {zeroed:,} zeroed", flush=True)
+        splats = pipeline.buffers.primitive.values.storage.device_address
+        ahead = [splats - pipeline.buffers.gradients.params[name].storage.device_address
+                 for name in buffers.GRAD_GEOMETRY_COMPONENTS]
+        print(f"[ends] room {room:,}: {len(records):,} splats, {zeroed:,} zeroed; the one-element gradients lie "
+              f"{min(ahead):,} to {max(ahead):,} bytes ahead of them, a clear over the room is "
+              f"{room * pipeline.buffers.gradients.params['mean_x'].storage.size:,} long", flush=True)
         assert len(records) == n and zeroed == 0
         assert (records["mean"] == means).all() and (records["log_scale"] == log_scales).all()
