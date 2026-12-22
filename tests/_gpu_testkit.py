@@ -112,8 +112,8 @@ def use_fp32_sums() -> None:
     fixed_point._uses_fp32_accumulator = lambda device: isinstance(device, spy.Device) or fp32(device)
 
 
-def exact_sums(device: spy.Device) -> spy.SlangSession:
-    """A session whose gradient sums do not depend on the order the GPU adds them in.
+def exact_sums(device: spy.Device, defines: dict[str, str] | None = None) -> spy.SlangSession:
+    """A session with ``defines`` whose gradient sums do not depend on the order the GPU adds them in.
 
     Metal adds them up in fp32 atomics, and a float sum changes with the order of its terms, so two runs of the
     same step differ in the last bits there (#151). A test that compares two runs bit for bit, or within one
@@ -121,8 +121,8 @@ def exact_sums(device: spy.Device) -> spy.SlangSession:
     from engine.backend.compute.fixed_point import FIXED_POINT_FP32, INT32_DEFINE, fixed_point_format
 
     if fixed_point_format(device) is FIXED_POINT_FP32:
-        return get_slang_session(device, {INT32_DEFINE: "1"})
-    return device.slang_session
+        return get_slang_session(device, {**(defines or {}), INT32_DEFINE: "1"})
+    return get_slang_session(device, defines)
 
 
 def exact_app_sums(monkeypatch: pytest.MonkeyPatch, device: spy.Device) -> None:

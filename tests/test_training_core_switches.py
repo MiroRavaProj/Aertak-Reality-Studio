@@ -192,14 +192,14 @@ SH_DEGREE = 2
 
 
 def _pipeline(device, defines: dict[str, str], fused: bool, **kwargs):
-    from _gpu_testkit import get_slang_session
+    from _gpu_testkit import exact_sums
     from _pipeline_testkit import TestPipeline
     from engine.config.config import AppearanceConfig, LossConfig
 
     p = TestPipeline(device=device, width=40, height=32, max_splats=256,
                      loss_config=LossConfig(ssim_weight=0.2, alpha_weight=0.0),
                      appearance_config=AppearanceConfig(sh_degree=SH_DEGREE), fused_step=fused,
-                     slang_session=get_slang_session(device, defines or None), **kwargs)
+                     slang_session=exact_sums(device, defines), **kwargs)
     rng = np.random.default_rng(11)
     n = 200
     p.set_primitive_from_numpy(

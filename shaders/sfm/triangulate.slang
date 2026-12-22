@@ -306,24 +306,24 @@ bool better(uint c1, real e1, uint h1, uint c2, real e2, uint h2)
 }
 
 groupshared uint gs_count[SET_GROUP];
-groupshared real gs_error[SET_GROUP];
+SHARED_REAL(gs_error, [SET_GROUP]);
 groupshared uint gs_index[SET_GROUP];
-groupshared real gs_matrix[SET_GROUP][10];
+SHARED_REAL(gs_matrix, [SET_GROUP][10]);
 
 // Group-wide best of (count, error, index); index NONE for none.
 void groupBest(uint lid, inout uint count, inout real error, inout uint index)
 {
     gs_count[lid] = count;
-    gs_error[lid] = error;
+    PUT(gs_error, [lid], error);
     gs_index[lid] = index;
     GroupMemoryBarrierWithGroupSync();
     for (uint i = 0; i < SET_GROUP; i++)
     {
         uint h = gs_index[i];
-        if (h != NONE && (index == NONE || better(gs_count[i], gs_error[i], h, count, error, index)))
+        if (h != NONE && (index == NONE || better(gs_count[i], GET(gs_error, [i]), h, count, error, index)))
         {
             count = gs_count[i];
-            error = gs_error[i];
+            error = GET(gs_error, [i]);
             index = h;
         }
     }
@@ -333,14 +333,14 @@ void groupBest(uint lid, inout uint count, inout real error, inout uint index)
 void groupSum(uint lid, inout uint count, inout real error)
 {
     gs_count[lid] = count;
-    gs_error[lid] = error;
+    PUT(gs_error, [lid], error);
     GroupMemoryBarrierWithGroupSync();
     count = 0;
     error = 0.0;
     for (uint i = 0; i < SET_GROUP; i++)
     {
         count += gs_count[i];
-        error += gs_error[i];
+        error += GET(gs_error, [i]);
     }
     GroupMemoryBarrierWithGroupSync();
 }
@@ -458,7 +458,7 @@ void estimateSets(
         }
         [ForceUnroll]
         for (uint i = 0; i < 10; i++)
-            gs_matrix[lid][i] = part[i];
+            PUT(gs_matrix, [lid][i], part[i]);
         GroupMemoryBarrierWithGroupSync();
         Sym4 matrix;
         [ForceUnroll]
@@ -466,7 +466,7 @@ void estimateSets(
         {
             real sum = 0.0;
             for (uint l = 0; l < SET_GROUP; l++)
-                sum += gs_matrix[l][i];
+                sum += GET(gs_matrix, [l][i]);
             matrix[i] = sum;
         }
         GroupMemoryBarrierWithGroupSync();
