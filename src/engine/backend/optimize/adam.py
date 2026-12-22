@@ -284,7 +284,9 @@ class AdamOptimizer(ComputePass):
         Training steps never need it: projection and Adam reset what they consume.
         """
         for buffer in (*self._gradients.params.values(), *self._gradients.seeds.values()):
+            # Its own length: one element for the fused step's unused ones. Metal writes past an end (#151).
+            count = buffer.shape[0]
             self._dispatch(self._k.clear_grad, "grad_clear",
-                thread_count=[self._capacity, 1, 1],
+                thread_count=[count, 1, 1],
                 grad_buffer=buffer.storage,
-                max_splats=self._capacity)
+                max_splats=count)
