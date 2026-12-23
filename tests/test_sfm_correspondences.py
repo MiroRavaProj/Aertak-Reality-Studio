@@ -10,12 +10,15 @@ from PIL import Image
 
 from engine.backend.compute.gpu import CommandRecorder, GpuRuntime
 from engine.backend.compute.kernels import KernelLibrary
+from engine.data.colmap import ColmapImageEntry, read_colmap_image
 from engine.sfm.correspondences import Correspondences, camera_prior
 from engine.sfm.database import Database, pair_id
 from engine.sfm.features import Features, Sift
 from engine.sfm.gpu import Gpu
 from engine.sfm import matching
 from engine.sfm.matching import Matcher
+from engine.sfm.undistort import read_photo
+from engine.survey.appearance import read_picture
 
 W, H = 640, 480
 WARP = np.array([[0.97, 0.06, 18.0], [-0.05, 0.98, -11.0], [2e-5, -1e-5, 1.0]])
@@ -150,6 +153,23 @@ def test_a_photo_without_features_gets_no_matches(gpu):
     assert len(first.inliers) >= 100
     assert len(empty.matches) == 0 and len(empty.inliers) == 0 and empty.config == matching.DEGENERATE
     assert len(back.matches) == 0 and len(back.inliers) == 0
+
+
+def test_photos_are_read_from_a_folder_of_any_name(tmp_path):
+    """On Windows ``cv2.imread`` opens no path with letters outside the system's code page (#159)."""
+    folder = tmp_path / "m\u00e5rtenstorp \u0444\u043e\u0442\u043e \u5199\u771f"
+    folder.mkdir()
+    grey = np.tile(np.arange(0, 256, 4, np.uint8), (48, 1))
+    Image.fromarray(np.dstack([grey] * 3)).save(folder / "\u00f6.png")
+    found = object.__new__(Correspondences)
+    found.images, found.feature_size, found.sky = folder, 2000, lambda name: None
+    found.panoramas = found.fisheyes = frozenset()
+    picture, size, _, _ = found._load_image("\u00f6.png")
+    assert size == (64, 48) and np.array_equal(np.rint(picture * 255), grey)
+    entry = ColmapImageEntry(1, "\u00f6.png", None)
+    for photo in (read_photo(folder / "\u00f6.png"), read_picture(folder / "\u00f6.png", 64) * 255,
+                  read_colmap_image(entry, folder, 64, 48)):
+        assert np.array_equal(np.rint(photo[..., 0]), grey)
 
 
 def test_camera_prior_from_the_35mm_focal_length(tmp_path):

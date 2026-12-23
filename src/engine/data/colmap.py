@@ -515,11 +515,9 @@ def read_colmap_image(entry: ColmapImageEntry, image_dir: Path, width: int, heig
     # IMREAD_COLOR collapses grayscale/alpha sources to 3-channel 8-bit BGR.
     flags = cv2.IMREAD_IGNORE_ORIENTATION | (
         cv2.IMREAD_UNCHANGED if load_alpha else cv2.IMREAD_COLOR)
-    array = cv2.imread(str(path), flags)
-    if array is None and path.exists():
-        # cv2.imread uses the ANSI file API on Windows; decode the bytes for non-code-page paths.
+    if path.exists():  # Not cv2.imread: on Windows it cannot open every path (#159).
         array = cv2.imdecode(np.fromfile(path, dtype=np.uint8), flags)
-    if array is None and not path.exists():
+    else:
         from engine.data.panoramas import face
         array = face(image_dir, entry.image_name)  # A panorama's face, cut from its own file (#57): BGR, as a JPEG.
     if array is None:

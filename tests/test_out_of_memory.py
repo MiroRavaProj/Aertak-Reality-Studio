@@ -241,6 +241,26 @@ def test_studio_says_it_once_and_a_click_tries_again(tmp_path):
     assert said == [(NOT_SHOWN, True)]
 
 
+def test_the_next_preview_of_a_training_does_not_pause_the_view():
+    """A paused view goes grey under a spinner: every few seconds, all through a training."""
+    done = []
+    viewer = SimpleNamespace(suspend_rendering=lambda: done.append("pause"),
+                             resume_rendering=lambda: done.append("resume"))
+    link = object.__new__(StudioLink)
+    link._views, link.shown = queue.Queue(), ("", "", "")
+    link.hub = SimpleNamespace(app=SimpleNamespace(_viewer=viewer))
+
+    def view(what):
+        done.append(what)
+        link.shown = ("", "", "preview")
+
+    link._view_preview = view
+    for name in ("first", "second"):
+        link._views.put(("preview", name))
+        link.serve(None)
+    assert done == ["pause", "first", "resume", "second"]
+
+
 # In a process of its own: a mistake here aborts it or waits forever.
 METAL_SCRIPT = '''
 import os, sys, time

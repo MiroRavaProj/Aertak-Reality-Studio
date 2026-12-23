@@ -142,10 +142,7 @@ def largest_scale(keypoints: np.ndarray, descriptors: np.ndarray, rows: int = LA
 
 def _gray(path: Path) -> np.ndarray:
     """The photo in grey, as stored (no EXIF rotation, as COLMAP reads it)."""
-    image = cv2.imread(str(path), cv2.IMREAD_GRAYSCALE | cv2.IMREAD_IGNORE_ORIENTATION)
-    if image is None:
-        raise OSError(f"cannot read {path}")
-    return image
+    return cube.read(path, cv2.IMREAD_GRAYSCALE)
 
 
 class Correspondences:

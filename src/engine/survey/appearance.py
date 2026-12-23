@@ -444,15 +444,11 @@ def spread(u, v, width: float, height: float, rank, most: int = MOST_POINTS) -> 
 def read_picture(path: Path, width: int) -> np.ndarray:
     """The picture as float32 sRGB in [0, 1], decoded at about 800 to 1600 pixels across when it is larger."""
     import cv2
+
+    from engine.sfm import cube
     reduce = {1: cv2.IMREAD_COLOR, 2: cv2.IMREAD_REDUCED_COLOR_2, 4: cv2.IMREAD_REDUCED_COLOR_4,
               8: cv2.IMREAD_REDUCED_COLOR_8}[min(8, 1 << max(0, int(math.log2(max(width, 1) / 800))))]
-    flags = reduce | cv2.IMREAD_IGNORE_ORIENTATION
-    image = cv2.imread(str(path), flags)
-    if image is None and path.exists():  # The ANSI file API on Windows: names outside the code page.
-        image = cv2.imdecode(np.fromfile(path, dtype=np.uint8), flags)
-    if image is None:
-        raise OSError(f"cannot read {path}")
-    return cv2.multiply(cv2.cvtColor(image, cv2.COLOR_BGR2RGB), (1.0 / 255.0,) * 4, dtype=cv2.CV_32F)
+    return cv2.multiply(cv2.cvtColor(cube.read(path, reduce), cv2.COLOR_BGR2RGB), (1.0 / 255.0,) * 4, dtype=cv2.CV_32F)
 
 
 def sample(image: np.ndarray, x, y) -> tuple[np.ndarray, np.ndarray]:

@@ -683,14 +683,19 @@ class StudioLink:
             todo[kind] = what
         for kind, what in todo.items():
             viewer = self.hub.app._viewer
-            viewer.suspend_rendering()
+            # A training's next preview takes the place of the one in view between two frames. Paused, the view
+            # would go grey under a spinner every few seconds.
+            pause = kind != "preview" or self.shown[2] != "preview"
+            if pause:
+                viewer.suspend_rendering()
             try:
                 getattr(self, f"_view_{kind}")(what)
             except Exception as error:                 # noqa: BLE001 - the hub must go on
                 traceback.print_exc()
                 self.say(NOT_SHOWN if out_of_memory(error) else f"Could not show it: {error}", bad=True)
             finally:
-                viewer.resume_rendering()
+                if pause:
+                    viewer.resume_rendering()
         return command
 
     def _view_clear(self, _what) -> None:
