@@ -1134,13 +1134,13 @@ class Viewer:
             self._rank_by_importance(means)
             self._lod_ready = True
             self._pair_fraction = 1.0
+            _model_changed(self)     # before the next frame: a training's previews come while frames are drawn
         rig = getattr(self, "_rig", None)
         if rig is not None and count:
             try:
                 rig.set_scene_points(means)
             except Exception as error:  # noqa: BLE001 - bounds are a navigation nicety
                 print(f"[Viewer] could not estimate scene bounds: {error}")
-        _model_changed(self)
         self.invalidate_scene()
         return count
 

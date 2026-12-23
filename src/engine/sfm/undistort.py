@@ -134,13 +134,7 @@ def remap_table(model: str, params, target: Pinhole) -> tuple[np.ndarray, np.nda
 
 def read_photo(path: Path) -> np.ndarray:
     """The photo's pixels as stored (EXIF orientation ignored, as the cameras are), 8-bit BGR."""
-    photo = cv2.imread(str(path), cv2.IMREAD_COLOR | cv2.IMREAD_IGNORE_ORIENTATION)
-    if photo is None and path.exists():
-        # cv2.imread uses the ANSI file API on Windows; decode the bytes for non-code-page paths.
-        photo = cv2.imdecode(np.fromfile(path, dtype=np.uint8), cv2.IMREAD_COLOR | cv2.IMREAD_IGNORE_ORIENTATION)
-    if photo is None:
-        raise OSError(f"cannot read {path}")
-    return photo
+    return cube.read(path)
 
 
 def fast_table(table: tuple[np.ndarray, np.ndarray]) -> tuple[np.ndarray, np.ndarray]:

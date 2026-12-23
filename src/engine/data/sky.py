@@ -150,9 +150,7 @@ class SkyFinder:
             return None
         from PIL import Image
         flags = cv2.IMREAD_REDUCED_COLOR_2 | cv2.IMREAD_IGNORE_ORIENTATION
-        bgr = cv2.imread(str(path), flags)
-        if bgr is None:
-            bgr = cv2.imdecode(np.fromfile(path, np.uint8), flags)
+        bgr = cv2.imdecode(np.fromfile(path, np.uint8), flags)
         if bgr is None:
             return None
         with Image.open(path) as im:

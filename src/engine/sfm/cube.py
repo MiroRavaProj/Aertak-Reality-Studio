@@ -276,8 +276,10 @@ def width_of(path: Path) -> int:
 
 
 def read(path: Path, flags: int = cv2.IMREAD_COLOR) -> np.ndarray:
-    flags |= cv2.IMREAD_IGNORE_ORIENTATION
-    image = cv2.imdecode(np.fromfile(path, np.uint8), flags)
+    """A photo's pixels as stored (EXIF orientation ignored), 8-bit BGR unless ``flags`` say otherwise. Not
+    ``cv2.imread``: on Windows it cannot open a path with letters outside the system's code page (#159)."""
+    data = np.fromfile(path, np.uint8)
+    image = cv2.imdecode(data, flags | cv2.IMREAD_IGNORE_ORIENTATION) if len(data) else None
     if image is None:
         raise OSError(f"cannot read {path}")
     return image
