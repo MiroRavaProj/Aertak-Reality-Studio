@@ -2,6 +2,29 @@
 
 Each release's section here is the top of its release page on GitHub.
 
+## 0.5.40
+
+This version is for Windows and Mac. It is the first Mac app since 0.5.2: everything from 0.5.3 to 0.5.37 below now reaches the Mac too. There is no 0.5.38 or 0.5.39.
+
+**For the Mac, since 0.5.2:**
+- **The view no longer goes black or flashes** (#150). On a Mac the live preview of a training, and some saved models seen from inside, showed a black or flashing view. It now shows the model throughout, tested on an M5 Max from the first step of a training and on saved models of 3 to 4 million splats. The cause and the fix are below; they hold on Windows too.
+- **Training no longer loses splats, and a training in four tiles finishes** (#151, in 0.5.37). Versions 0.5.19 to 0.5.36, run from source on a Mac, could lose their first splats at the start of a training, and a training in four tiles stopped with a GPU fault on an M5 Max. The 0.5.2 app never had the first fault; this app has the fixes for both.
+- **Alignment no longer puts a few points in the wrong place** (#151). On an M5 Max, some of the points between the photos came out slightly wrong, different ones each time. Tested there: the old code got points wrong in the first second of the test, the new code in none of three full rounds of the alignment tests. The Mac app 0.5.2 has the same code for this step, so its alignments may have such points too; I did not test the app itself. If an alignment made on a Mac matters to you, align again. Why the Mac got it wrong I do not know: I changed how the numbers are kept while the graphics card shares them, and with that it does not happen.
+
+**Fixed**, on Windows:
+- **Photos in folders with any letters are read** (#159). With å, ä, ö or other letters outside the system's own in the path of a project, alignment stopped with "cannot read".
+
+**Fixed**, the view of a model (#150):
+- **The live preview and saved models no longer go black or flash.** A view that needed more sort room than the viewer may take drew only part of the splats, and that part swung on every other frame: first the most visible 2 %, which were the few giant splats right in front of the camera, then every splat, which did not fit. Now the viewer settles on the most splats that fit, and when even that is not enough, it hides the big splats, as Scene tools > Big splats > "Hide big splats" does, and says so. It was first seen on a Mac, but Windows did the same.
+- **The sort buffer grows in steps of at least 10 %**, rather than being made again on every frame as the free memory crept up.
+
+**Fixed**, everywhere: **the live preview no longer flickers.** Every few seconds, with each new preview of a training, the view went grey under a spinner. Now the new preview takes the place of the old one.
+
+**Changed**
+- **The view leaves out splats longer than half the camera span.** By default the viewer and the live preview no longer draw a splat longer than half the distance between the two cameras farthest apart: no real surface is that large, and such splats only cover the view. A splat's length here is its extent along its longest axis to 3 standard deviations each side, the bound the renderer uses for its footprint on screen. The span comes from the photos, the alignment's cameras or the training's cameras. With no cameras, as with a PLY opened alone, or all of them at one spot, nothing is left out. Scene tools > Big splats > "Show all splats" draws them again, and the line that counts invisible and floating splats counts these too. Exports and products keep every splat.
+
+Tested on an M5 Max with a trial build of the Mac app: 658 photos from alignment to orthophoto and surface model, a training in four tiles with the live preview on, without a fault. That build did not yet have the fixes for the alignment, for the preview's flicker and for folder names.
+
 ## 0.5.37
 
 This version is for Windows. The Mac app stays at 0.5.2 for now.
