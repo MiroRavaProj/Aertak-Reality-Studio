@@ -32,6 +32,7 @@ from engine.backend.compute.device import SHADERS_DIR
 from engine.backend.compute.gpu import GpuRuntime
 from engine.backend.compute.kernels import KernelLibrary
 from engine.backend.errors import NOT_SHOWN, out_of_memory
+from engine.backend.render.models import ModelLayers
 from engine.backend.render.pipeline import TrainingPipeline, default_sort_pairs
 from engine.config.config import AppearanceConfig, RasterConfig
 from engine.frontend.reporting.error_log import report_exception
@@ -481,6 +482,9 @@ class Viewer:
         # "In this photo's colours" (#75): the pass of the current pipeline, and the look on screen.
         self._photo_pass: tuple[weakref.ref, PhotoColoursPass] | None = None
         self._look_shown: tuple | None = None
+        self._models: ModelLayers | None = None     # Placed 3D models (#160), once one is shown.
+        self._models_refused = False
+        self._skybox: Skybox | None = None
 
     def _photo_look(self, view) -> Look | None:
         """The ISP to show the scene with: the photo looked through, when the user asked for its colours
@@ -1043,6 +1047,31 @@ class Viewer:
         self.workspace.compare_split = -1.0
         self.invalidate_scene()
 
+    def _shown_models(self, width: int, height: int) -> ModelLayers | None:
+        """The placed 3D models to draw in a frame of this size (#160), on the GPU; None: there are none, and
+        nothing is made or run. Not while a frame is recorded: it uploads."""
+        placed = self.workspace.placed
+        shown = placed.shown() if placed is not None else []
+        if not shown:
+            return None
+        with self.runtime.queue_scope():
+            if self._models is None:
+                self._models = ModelLayers(self.device, KernelLibrary(self.device, self._slang_session))
+            models = self._models
+            need = models.missing_bytes(width, height, [i.model for i in shown if i.gpu is None])
+            free = self._free_vram() if need else None
+            if free is not None and need > free:
+                if not self._models_refused:
+                    self.state.notify("Not enough video memory to show the placed 3D models", WARN)
+                self._models_refused = True
+                return None
+            self._models_refused = False
+            for item in shown:
+                if item.gpu is None:
+                    item.gpu = models.upload(item.model)
+            models.shown = [(item.gpu, item.matrix()) for item in shown]
+        return models
+
     def _depth_view(self, enc, width: int, height: int, camera) -> spy.Texture:
         """Studio's depth view of the frame just rendered with depth (#50), into its own texture."""
         raster = self._pipeline.rasterizer
@@ -1059,12 +1088,36 @@ class Viewer:
         return tex
 
     def render_image(self, camera, width: int, height: int, *,
-                     alpha: bool = False) -> np.ndarray | None:
+                     alpha: bool = False, models: bool = False) -> np.ndarray | None:
         """Render ``camera`` offscreen at width x height: an (h, w, 3) float RGB image over
-        black, or (h, w, 4) premultiplied RGBA with ``alpha`` (None without a model).
+        black, or (h, w, 4) premultiplied RGBA with ``alpha`` (None without a model). ``models``: with the
+        placed 3D models, for pictures and videos; not for what is measured or compared with the photos.
         Holds the render lock; the window redraws after."""
-        out = self._render_offscreen(camera, width, height, alpha, None)
+        out = self._render_offscreen(camera, width, height, alpha, None, models)
         return None if out is None else out[0]
+
+    def picture(self, width: int, height: int) -> np.ndarray | None:
+        """The view as it is on screen, with the placed 3D models and the background or sky, at any size:
+        (h, w, 3) bytes; None without a model."""
+        with self._render_lock:
+            camera = self._rig.camera(width, height, width / height)
+            if self.render_image(camera, width, height, models=True) is None:
+                return None
+            presenter = _Presenter(self.device, self._slang_session)
+            presenter.ensure(width, height)
+            batch = self.runtime.command_batch("picture")
+            sky = None
+            if self._skybox is not None:
+                sky = self._skybox.texture(batch.encoder, studio.sky_source(self.view_settings))
+            presenter.record(
+                batch.encoder, source=self._pipeline.buffers.raster.output_image, src_size=(width, height),
+                viewport=Rect(0.0, 0.0, float(width), float(height)), has_scene=True,
+                background=self.view_settings.background, sky=sky,
+                sky_rays=sky_rays(camera, self.workspace.vertical(), self.view_settings.sky_turn)
+                if sky is not None else None)
+            self.runtime.wait_for_submit(self.runtime.submit(batch))
+            with self.runtime.queue_scope():
+                return presenter.texture.to_numpy()[..., :3].copy()
 
     def render_depth(self, camera, width: int, height: int, depth_origin: float = 0.0,
                      ) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
@@ -1074,7 +1127,8 @@ class Viewer:
         so a camera far above the model keeps its precision."""
         return self._render_offscreen(camera, width, height, True, float(depth_origin))
 
-    def _render_offscreen(self, camera, width: int, height: int, alpha: bool, depth_origin: float | None):
+    def _render_offscreen(self, camera, width: int, height: int, alpha: bool, depth_origin: float | None,
+                          models: bool = False):
         if not self._has_data:
             return None
         depth = None
@@ -1082,6 +1136,9 @@ class Viewer:
             if width > self.width or height > self.height:
                 self._grow_frame(max(width, self.width), max(height, self.height))
             ws = self.workspace
+            layers = self._shown_models(width, height) if models else None
+            if models and layers is None and self._models_refused:
+                raise ViewerMemoryError(f"not enough free VRAM for the placed 3D models at {width}x{height}")
             for _ in range(6):  # Again while its far splats did not fit the sort buffer.
                 with self.runtime.queue_scope():
                     self._pipeline.rasterizer.set_frame_size(int(width), int(height))
@@ -1093,11 +1150,12 @@ class Viewer:
                         counter.copy_from_numpy(np.array([shown], dtype=np.uint32))
                     raster = self._pipeline.rasterizer
                     raster.depth, raster.depth_origin = depth_origin is not None, depth_origin or 0.0
+                    raster.models = layers
                     try:
                         self._pipeline.rasterize(camera)
                         self.runtime.wait_for_idle()
                     finally:
-                        raster.depth = False
+                        raster.depth, raster.models = False, None
                         if shown < self._splat_count:
                             counter.copy_from_numpy(np.array([self._splat_count], dtype=np.uint32))
                     img = self._pipeline.read_output_image()[:height, :width, :4 if alpha else 3].copy()
@@ -1609,6 +1667,10 @@ class Viewer:
                 tuple(np.round(cam.up, 7)), round(self._rig.fovy, 4), self._rig.index,
                 int(viewport.w), int(viewport.h))
 
+    def _render_size_now(self, viewport: Rect) -> tuple[int, int]:
+        """The largest frame the view may take at its present size."""
+        return max(16, math.ceil(viewport.w)), max(16, math.ceil(viewport.h))
+
     def _full_scale(self) -> float:
         return max(0.1, min(1.0, float(self.view_settings.render_scale)))
 
@@ -1716,6 +1778,7 @@ class Viewer:
         presenter = _Presenter(self.device, self._slang_session)
         skybox = Skybox(self.device, ready=self.invalidate_scene,
                         problem=lambda text: self.state.notify(text, WARN))
+        self._skybox = skybox
 
         use_studio = studio.available()
         ui = None
@@ -1967,6 +2030,9 @@ class Viewer:
                     panel.refresh()
                     viewport = Rect(0.0, 0.0, float(w), float(h))
 
+                models = None
+                if self._has_data and not self.view_settings.show_depth:
+                    models = self._shown_models(*self._render_size_now(viewport))
                 surface_tex = window_image.acquire()
                 if surface_tex is None:      # can happen transiently on resize
                     if ui is not None:
@@ -2007,6 +2073,7 @@ class Viewer:
                         enc.upload_buffer_data(counter, 0, np.array([lod], dtype=np.uint32))
                     raster = self._pipeline.rasterizer
                     raster.depth, raster.depth_origin = bool(self.view_settings.show_depth), 0.0
+                    raster.models = models
                     try:
                         with self._pipeline.commands.attached(batch):
                             self._pipeline.rasterize(camera)
@@ -2014,7 +2081,7 @@ class Viewer:
                                 self._photo_colours_pass().record(
                                     self._pipeline.buffers.raster.output_image, (rw, rh), look)
                     finally:
-                        raster.depth = False
+                        raster.depth, raster.models = False, None
                     self._look_shown = None if look is None else look.key
                     # The indirect-dispatch readback fallback can finish and replace the
                     # batch encoder inside rasterize: re-read it before any later use.
@@ -2031,8 +2098,10 @@ class Viewer:
                     if self._compare is not None and ws.compare_split >= 0.0:
                         self._compare.rasterizer.set_frame_size(rw, rh)
                         self._compare.rasterizer.clip_box = clip_box
+                        self._compare.rasterizer.models = models
                         with self._compare.commands.attached(batch):
                             self._compare.rasterize(camera)
+                        self._compare.rasterizer.models = None
                         enc = batch.encoder
                     if pool is not None:
                         enc.write_timestamp(pool, 1)

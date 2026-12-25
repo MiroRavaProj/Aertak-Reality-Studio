@@ -129,6 +129,8 @@ class Workspace:
         self.hide_huge = True
         # The owner of the reconstruction region the clip box stands for, with a reset().
         self.region = None
+        # The 3D models placed in the project shown (#160, viewer.placed.PlacedModels); None without a project.
+        self.placed = None
         self.refine = RefineOptions()
         self.survey = None
         self.survey_aligner = ""
@@ -238,6 +240,9 @@ class Workspace:
         pixel_angle = math.radians(self.rig.fovy) / max(1.0, float(viewport.h))
         t = pick_surface(pts, self.rig.cam.eye, direction, pixel_angle=pixel_angle,
                          min_dist=self.rig.cam.min_dist)
+        model = self.placed.pick(np.asarray(self.rig.cam.eye, dtype=np.float64), direction) if self.placed else None
+        if model is not None and (t is None or model < t):
+            t = model
         if t is None:
             return None
         return np.asarray(self.rig.cam.eye, dtype=np.float64) + direction * t
@@ -308,6 +313,8 @@ class Workspace:
 
     def clip_press(self, px: float, py: float, viewport, radius: float = 14.0) -> bool:
         """Grab the handle under the cursor; True if one was taken (the camera stays put)."""
+        if self.placed is not None and self.placed.press(px, py, viewport, radius):
+            return True
         if not self.clip_editing:
             return False
         handle = self.gizmo.hit(self.clip_handles(viewport), px, py, radius)
@@ -319,6 +326,9 @@ class Workspace:
 
     def clip_drag(self, px: float, py: float, viewport, *, vertical: bool = False,
                   snap: bool = False) -> None:
+        if self.placed is not None and self.placed.gizmo.active is not None:
+            self.placed.drag(self.rig.cam.eye, self.rig.ray(px, py, viewport), vertical=vertical, snap=snap)
+            return
         if self.gizmo.drag(self.rig.cam.eye, self.rig.ray(px, py, viewport),
                            vertical=vertical, snap=snap):
             self.revision += 1
@@ -330,11 +340,15 @@ class Workspace:
             self._invalidate()
 
     def clip_release(self) -> None:
+        if self.placed is not None:
+            self.placed.release()
         self.gizmo.end()
 
     def clip_hover(self, px: float, py: float, viewport, radius: float = 14.0) -> None:
         self.gizmo.hover = (self.gizmo.hit(self.clip_handles(viewport), px, py, radius)
                             if self.clip_editing else None)
+        if self.placed is not None:
+            self.placed.gizmo.hover = self.placed.gizmo.hit(self.placed.handles(viewport), px, py, radius)
 
     def plan_ray(self, point) -> tuple[np.ndarray, np.ndarray]:
         """A straight-down ray through a plan point (minimap editing reuses the 3D gizmo)."""
@@ -548,7 +562,7 @@ class Workspace:
         self.views.clear()
         self.path.load_json(None)
         self.path.shown, self.path.picking, self.path.orbit_center = False, "", None
-        self.region = None
+        self.region = self.placed = None
         self.clip_edit = True
         self.clip = ClipBox()
         self.gizmo = ClipGizmo(self.clip)

@@ -118,7 +118,7 @@ class ProductsController:
             for k, (eye, fwd, up, fovy) in enumerate(poses):
                 cam = X.pose_camera(eye, fwd, up, fovy, w, h, near, far)
                 self._progress(f"video frame {k + 1}/{total}", (k + 1) / total)
-                yield self.viewer.render_image(cam, w, h)
+                yield self.viewer.render_image(cam, w, h, models=True)
         try:
             out = X.write_video(file, frames(), (w, h), opts.video_fps)
         except Exception as error:                 # noqa: BLE001
