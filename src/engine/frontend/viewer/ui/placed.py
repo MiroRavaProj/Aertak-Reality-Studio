@@ -256,5 +256,6 @@ class PlacedUI:
             st._colored(RED, f"{self._length(gap)}: {M.format_length(short, ws.unit())} too close")
         else:
             st._colored(GREEN, f"{self._length(gap)}: far enough")
-        st._dim("The shortest level distance from the model's outline seen from above, with its roof overhangs. "
+        st._dim("The shortest level distance from everything in the file, seen from above: roof overhangs, terraces, "
+                "and a garden or ground plate too. "
                 + (NO_SURVEY if ws.metric else NOT_METRES))

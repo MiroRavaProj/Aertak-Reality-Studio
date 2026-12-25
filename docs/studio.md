@@ -416,7 +416,7 @@ The distances you see are as exact as the model of the site. For a rule about a 
 
 The eye next to a name hides a model, and **Remove from the project** moves the project's copy to the Recycle Bin.
 
-**Distance to a boundary.** Draw the edge of the plot with the polyline, distance or area tool, choose it under **Boundary** and set **At least**, for example 4.5 m. The view shows the shortest level distance from the model's outline, seen from above with its roof overhangs, while you move it: green when it is far enough, red when it is too close. This is for planning, not a legal survey: it is only as good as the photos' GPS, the line you drew and the place you gave the model.
+**Distance to a boundary.** Draw the edge of the plot with the polyline, distance or area tool, choose it under **Boundary** and set **At least**, for example 4.5 m. The view shows the shortest level distance from the model's outline, seen from above with its roof overhangs, while you move it: green when it is far enough, red when it is too close. Everything in the file counts, so a terrace or a flat garden plate around the house is measured too: to measure from the walls or the roof, export the house without it. This is for planning, not a legal survey: it is only as good as the photos' GPS, the line you drew and the place you gave the model.
 
 **Without GPS** the numbers are in the scene's own units, not in metres. Measure a length you know, press **Set as true length**, then **Match the scene** in the 3D models section. The model then belongs to that alignment only.
 
