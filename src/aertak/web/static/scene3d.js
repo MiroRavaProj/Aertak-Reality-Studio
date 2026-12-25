@@ -69,7 +69,7 @@ export function sceneView(parts, info) {
   add("From above", "Look straight down, north up", () => from(0, -0.001, 1.1));
   if (info.photos) add("Cameras", "Show where the photos were taken", togglePhotos);
   const mesh = info.meshes && info.meshes.some(m => m.tiles.some(t => t.url))
-    ? meshLayer(scene, camera, info.meshes, look.center[2]) : null;
+    ? meshLayer(scene, camera, info.meshes, look.center[2], !!info.placed?.length) : null;
   if (mesh) {
     const shows = document.createElement("select");
     shows.title = "What to show: the splats, the mesh or both";
