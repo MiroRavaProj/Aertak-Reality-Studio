@@ -311,6 +311,8 @@ class TrainingHub:
                 self.projects.export_measurements()
             elif command == "export_ortho":
                 self.products.export_ortho()
+            elif command == "export_picture":
+                self.products.export_picture()
             elif command == "export_video":
                 self.products.export_video()
             elif command == "export_path":

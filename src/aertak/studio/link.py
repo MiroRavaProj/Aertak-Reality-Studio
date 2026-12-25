@@ -21,6 +21,7 @@ from aertak import APP_NAME, region
 from aertak.client import Client, ServiceError
 from aertak.projects import MODEL, safe_name
 from engine.backend.errors import NOT_SHOWN, out_of_memory
+from engine.frontend.viewer.placed import PlacedModels
 
 REFRESH_S = 0.7
 WATCH_S = 5.0
@@ -90,6 +91,52 @@ class ShownRegion:
         region.save(self.folder, found)
 
 
+class ShownModels(PlacedModels):
+    """The 3D models placed in the chunk shown (#160), with what brings them in and takes them out."""
+
+    def __init__(self, link: StudioLink, workspace, chunk_folder: Path, frame: dict, alignment: str) -> None:
+        self.link = link
+        super().__init__(workspace, chunk_folder, frame, alignment)
+
+    def add(self) -> None:
+        from engine.mesh.model_readers import READERS
+        self.link.pick_picture(self.bring_in, [("3D models", ";".join(f"*{kind}" for kind in READERS))])
+
+    def bring_in(self, path: Path) -> None:
+        """Copy a model into the project and set it on the ground in the middle of the view."""
+        from engine.mesh import models, placed
+        self.adding = f"Reading {path.name}..."
+        try:
+            known = self.ws.metric
+            new, problems = models.import_model(
+                path, self.chunk_folder, scale=1.0 / self.ws.scale() if known else 1.0,
+                **placed.from_scene(self.ws.rig.cam.pivot, self.frame, self.alignment))
+            self.refresh()
+            self.selected, self.edit = new.id, True
+            if self.item is not None:
+                self.drop(self.item)
+        finally:
+            self.adding = ""
+        self.link.say(f"{new.name} is placed. Drag its handles, or give exact numbers under 3D models")
+        for problem in problems:
+            self.link.say(problem, bad=True)
+
+    def remove(self, item) -> None:
+        def take_out(_client) -> None:
+            from aertak.projects import recycle
+            recycle(item.folder)
+            self.refresh()
+        self.link.ask(take_out)
+
+    def read_as(self, item, units: str = "", up: str = "") -> None:
+        def read(_client) -> None:
+            from engine.mesh.models import convert_again
+            self.save()
+            convert_again(item.folder, units, up)
+            self.refresh()
+        self.link.ask(read)
+
+
 class StudioLink:
     title = APP_NAME
     icon = Path(__file__).resolve().parent.parent / "aertak.ico"
@@ -119,6 +166,7 @@ class StudioLink:
         self.shown: tuple[str, str, str] = ("", "", "")
         self.shown_scene = ""
         self.region: ShownRegion | None = None
+        self.models: ShownModels | None = None
         self.tiles: list[dict] = []
         self.follow = True  # Show each result when it is ready, until the user picks something else.
         self.live: bool | None = None  # Show the model while it trains; None: not known yet.
@@ -279,9 +327,13 @@ class StudioLink:
                 shown.keep()
             except OSError as error:
                 self.say(f"The region could not be saved: {error}", bad=True)
+        if self.models is not None:
+            self.models.save()
 
     def _refresh(self) -> None:
         self._keep_region()
+        if self.models is not None:
+            self.models.refresh()       # The browser and the command line may have placed one.
         c = self.client
         if not self.connected:
             c.ensure()
@@ -587,12 +639,11 @@ class StudioLink:
                 self.open_path(str(chosen))
         self.ask(ask)
 
-    def pick_picture(self, then) -> None:
-        """Ask for a picture, then call ``then(path)`` on this module's thread."""
+    def pick_picture(self, then, kinds=(("Pictures", "*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.tif;*.tiff"),)) -> None:
+        """Ask for a picture, or a file of other ``kinds``, then call ``then(path)`` on this module's thread."""
         def ask(_client):
             from engine.frontend.project_hub import _dialog
-            chosen = self.hub.app._viewer.call_on_main_thread(lambda: _dialog("open", [
-                ("Pictures", "*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.tif;*.tiff")]))
+            chosen = self.hub.app._viewer.call_on_main_thread(lambda: _dialog("open", list(kinds)))
             if chosen:
                 then(Path(chosen))
         self.ask(ask)
@@ -700,14 +751,14 @@ class StudioLink:
 
     def _view_clear(self, _what) -> None:
         self._keep_region()
-        self.region = None
+        self.region = self.models = None
         self.hub._hub_clear_session(notify=False)
         self.shown, self.shown_scene, self.tiles = ("", "", ""), "", []
 
     def _view_file(self, path: str) -> None:
         self.page = CLASSIC
         self._keep_region()
-        self.region = None
+        self.region = self.models = None
         self.shown, self.shown_scene = ("", "", ""), ""
         self.hub.projects.ask_open(Path(path))
 
@@ -738,7 +789,7 @@ class StudioLink:
             self.hub.projects._show_model_file(Path(model))
         else:
             self._keep_region()
-            self.region = None
+            self.region = self.models = None
             file = Path(project["folder"]) / "chunks" / chunk_id / f"{safe_name(project['name'])}.perfgs"
             try:
                 saved = Project.from_json(json.loads(file.read_text(encoding="utf-8")), file.parent)
@@ -758,6 +809,11 @@ class StudioLink:
                 self._oblique()
             if align and align.get("folder"):
                 self.region = ShownRegion(self.hub.app.viewer.workspace, place, Path(align["folder"]))
+            if align:
+                workspace = self.hub.app.viewer.workspace
+                self.models = workspace.placed = ShownModels(
+                    self, workspace, Path(project["folder"]) / "chunks" / chunk_id, report.get("frame") or {},
+                    align["id"])
         if self.hub.app.viewer.load_failure is not None:     # Said already. A click on it tries again.
             self.shown, self.shown_scene, self.tiles = ("", "", ""), "", []
             return

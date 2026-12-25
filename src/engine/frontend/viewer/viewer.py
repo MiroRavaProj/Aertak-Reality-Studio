@@ -485,6 +485,7 @@ class Viewer:
         self._models: ModelLayers | None = None     # Placed 3D models (#160), once one is shown.
         self._models_refused = False
         self._skybox: Skybox | None = None
+        self._view_size = float(self.width), float(self.height)     # Of the 3D view in the window.
 
     def _photo_look(self, view) -> Look | None:
         """The ISP to show the scene with: the photo looked through, when the user asked for its colours
@@ -1096,10 +1097,12 @@ class Viewer:
         out = self._render_offscreen(camera, width, height, alpha, None, models)
         return None if out is None else out[0]
 
-    def picture(self, width: int, height: int) -> np.ndarray | None:
-        """The view as it is on screen, with the placed 3D models and the background or sky, at any size:
-        (h, w, 3) bytes; None without a model."""
+    def picture(self, width: int) -> np.ndarray | None:
+        """The view as it is on screen, with the placed 3D models and the background or sky, in its shape at any
+        width: (h, w, 3) bytes; None without a model."""
         with self._render_lock:
+            across, down = self._view_size
+            height = max(16, round(width * down / max(across, 1.0)))
             camera = self._rig.camera(width, height, width / height)
             if self.render_image(camera, width, height, models=True) is None:
                 return None
@@ -2030,6 +2033,7 @@ class Viewer:
                     panel.refresh()
                     viewport = Rect(0.0, 0.0, float(w), float(h))
 
+                self._view_size = viewport.w, viewport.h
                 models = None
                 if self._has_data and not self.view_settings.show_depth:
                     models = self._shown_models(*self._render_size_now(viewport))

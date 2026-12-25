@@ -22,6 +22,7 @@ from engine.mesh.files import read_glb
 UP = np.array([0.0, 0.0, 1.0])
 SAVE_AFTER_S = 0.5
 MOST_FACES, MOST_EDGES = 300_000, 60_000
+LIMIT = 4.5                     # The least distance to a boundary until the user says another.
 BOUNDARIES = (M.DISTANCE, M.POLYLINE, M.AREA)
 
 _TYPES = {5120: "<i1", 5121: "<u1", 5122: "<i2", 5123: "<u2", 5125: "<u4", 5126: "<f4"}
@@ -181,6 +182,7 @@ class Item:
     stamp: int = 0                       # when placed.json was written, as read
     changed_at: float = 0.0              # a change that is not saved yet; 0: none
     gpu: object = None
+    distance: tuple | None = None        # what to_boundary found last, and for what
 
     def matrix(self) -> np.ndarray:
         return store.matrix(self.xyz, self.heading, self.placed.scale)
@@ -206,7 +208,8 @@ class ModelGizmo(ClipGizmo):
 
 
 class PlacedModels:
-    """The placed models of the chunk shown. ``frame`` is the "frame" of the alignment's survey.json."""
+    """The placed models of the chunk shown. ``frame`` is the "frame" of the alignment's survey.json. Bringing in a
+    file and removing a model are the program's around the viewer: it gives ``add``, ``remove`` and ``read_as``."""
 
     def __init__(self, workspace, chunk_folder: Path, frame: dict, alignment: str) -> None:
         self.ws, self.chunk_folder = workspace, Path(chunk_folder)
@@ -217,6 +220,7 @@ class PlacedModels:
         self.on_ground = True            # after a move over the ground, set it down on it
         self.gizmo = ModelGizmo()
         self._vertical = False           # the drag in hand changed the height
+        self.adding = ""                 # what is being brought in
         self.elsewhere = 0               # models that stand in another alignment's units
         self._bad: dict[str, int] = {}   # what could not be read, not to try it again until it changes
         self.refresh()
@@ -239,7 +243,7 @@ class PlacedModels:
             if place is None:
                 elsewhere += 1
                 continue
-            if item is not None:         # The model itself is still the same.
+            if item is not None and (item.placed.units, item.placed.up) == (placed.units, placed.up):
                 item.placed, (item.xyz, item.heading), item.stamp = placed, place, stamp
                 found.append(item)
                 new = True
@@ -286,6 +290,15 @@ class PlacedModels:
 
     # ---- the list ----
 
+    def add(self) -> None:
+        """Ask for a file and place it."""
+
+    def remove(self, item: Item) -> None:
+        """Take a model out of the project."""
+
+    def read_as(self, item: Item, units: str = "", up: str = "") -> None:
+        """Correct the unit or the up axis of the model's file."""
+
     @property
     def item(self) -> Item | None:
         return next((i for i in self.items if i.placed.id == self.selected), None)
@@ -294,6 +307,10 @@ class PlacedModels:
         return [i for i in self.items if i.placed.visible]
 
     # ---- placing ----
+
+    def world(self, item: Item) -> list[float]:
+        """The middle of its base as it is saved: easting, northing and height where the photos had GPS."""
+        return store.from_scene(item.xyz, self.frame, self.alignment)["position"]
 
     def move_to(self, item: Item, xyz) -> None:
         item.xyz = np.asarray(xyz, np.float64).copy()
@@ -374,11 +391,26 @@ class PlacedModels:
         return next((m for m in self.ws.measures.items if m.extra.get("boundary") and m.kind in BOUNDARIES), None)
 
     def set_boundary(self, chosen: M.Measurement | None) -> None:
+        limit = self.limit
         for m in self.ws.measures.items:
             m.extra.pop("boundary", None)
         if chosen is not None:
             chosen.extra["boundary"] = True
+            chosen.extra.setdefault("limit", limit)
         self.ws.measures._touch()
+
+    @property
+    def limit(self) -> float:
+        """The least distance to the boundary that is wanted, in the unit of the measurements."""
+        m = self.boundary()
+        return float(m.extra.get("limit", LIMIT)) if m else LIMIT
+
+    @limit.setter
+    def limit(self, value: float) -> None:
+        m = self.boundary()
+        if m is not None:
+            m.extra["limit"] = float(value)
+            self.ws.measures._touch()
 
     def to_boundary(self, item: Item) -> tuple[float, np.ndarray, np.ndarray] | None:
         """The shortest horizontal distance from the model's outline to the boundary, in units of the scene, and the
@@ -386,6 +418,13 @@ class PlacedModels:
         m = self.boundary()
         if m is None or len(m.points) < 2:
             return None
+        key = (*item.xyz, item.heading, item.placed.scale, m.kind, tuple(map(tuple, m.points)))
+        if item.distance is None or item.distance[0] != key:
+            item.distance = key, self._measure(item, m)
+        return item.distance[1]
+
+    @staticmethod
+    def _measure(item: Item, m: M.Measurement) -> tuple[float, np.ndarray, np.ndarray]:
         points = m.array()
         ends = np.roll(points, -1, axis=0) if m.kind == M.AREA else points[1:]
         starts = points if m.kind == M.AREA else points[:-1]

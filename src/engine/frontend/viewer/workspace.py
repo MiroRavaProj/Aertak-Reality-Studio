@@ -81,6 +81,7 @@ class ProductOptions:
     dem_factor: float = 4.0
     video_size: tuple[int, int] = (1920, 1080)
     video_fps: float = 30.0
+    picture_px: int = 3840
     video_fly_s: float = 3.0
     video_hold_s: float = 1.0
     quality_px: int = 480
@@ -207,6 +208,11 @@ class Workspace:
 
     def scale(self) -> float:
         return 1.0 if self.georef.georeferenced and not self.measures.calibrated else self.measures.scale
+
+    @property
+    def metric(self) -> bool:
+        """Whether lengths are metres: by the photos' GPS, or by a length the user calibrated."""
+        return self.georef.georeferenced or self.measures.calibrated
 
 
     def model_changed(self) -> None:
