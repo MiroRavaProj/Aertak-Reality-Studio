@@ -385,16 +385,17 @@ class Workspace:
         self.fly = FlyTo((cam.eye, cam.forward, cam.up, cam.pivot_dist),
                          (view.eye, view.forward, view.up, view.pivot_dist), duration)
 
-    def fly_to_point(self, target, *, keep_height: bool = True, duration: float = 0.8) -> None:
-        """Move the camera so it looks at ``target`` from its current direction and distance."""
+    def fly_to_point(self, target, *, keep_height: bool = True, duration: float = 0.8,
+                     distance: float | None = None) -> None:
+        """Move the camera so it looks at ``target`` from its current direction, and distance unless one is given."""
         cam = self.rig.cam
         target = np.asarray(target, dtype=np.float64)
         if keep_height:
             up = self.vertical()
             pivot = cam.pivot
             target = target - up * float(np.dot(target - pivot, up))
-        offset = target - cam.pivot
-        end = (cam.eye + offset, cam.forward, cam.up, cam.pivot_dist)
+        distance = cam.pivot_dist if distance is None else max(distance, cam.min_dist)
+        end = (target - np.asarray(cam.forward) * distance, cam.forward, cam.up, distance)
         self.rig.leave()
         self.fly = FlyTo((cam.eye, cam.forward, cam.up, cam.pivot_dist), end, duration)
 

@@ -146,6 +146,7 @@ def test_a_picture_has_the_view_s_shape_and_the_models(viewer) -> None:
     empty = viewer.picture(320)
     viewer.workspace.placed.items[0].placed.visible = True
     seen = viewer.picture(320)
+    assert (viewer.width, viewer.height) == (SIZE, SIZE) and viewer._models.bytes == 0      # Its memory went back.
     assert empty.shape == (160, 320, 3) and empty.dtype == np.uint8 and not np.array_equal(empty, seen)
 
 

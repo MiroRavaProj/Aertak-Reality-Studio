@@ -1103,24 +1103,36 @@ class Viewer:
         with self._render_lock:
             across, down = self._view_size
             height = max(16, round(width * down / max(across, 1.0)))
-            camera = self._rig.camera(width, height, width / height)
-            if self.render_image(camera, width, height, models=True) is None:
-                return None
-            presenter = _Presenter(self.device, self._slang_session)
-            presenter.ensure(width, height)
-            batch = self.runtime.command_batch("picture")
-            sky = None
-            if self._skybox is not None:
-                sky = self._skybox.texture(batch.encoder, studio.sky_source(self.view_settings))
-            presenter.record(
-                batch.encoder, source=self._pipeline.buffers.raster.output_image, src_size=(width, height),
-                viewport=Rect(0.0, 0.0, float(width), float(height)), has_scene=True,
-                background=self.view_settings.background, sky=sky,
-                sky_rays=sky_rays(camera, self.workspace.vertical(), self.view_settings.sky_turn)
-                if sky is not None else None)
-            self.runtime.wait_for_submit(self.runtime.submit(batch))
-            with self.runtime.queue_scope():
-                return presenter.texture.to_numpy()[..., :3].copy()
+            usual = self.width, self.height, self._pipeline.max_sort_pairs
+            try:
+                return self._picture(width, height)
+            finally:
+                # A large picture's memory goes back: every later video frame would read all of it.
+                if (self.width, self.height) != usual[:2] and self._fits(self.max_splats, *usual):
+                    self._reallocate_keeping_splats(*usual)
+                    if self._models is not None:
+                        self._models.release()
+                self.invalidate_scene()
+
+    def _picture(self, width: int, height: int) -> np.ndarray | None:
+        camera = self._rig.camera(width, height, width / height)
+        if self.render_image(camera, width, height, models=True) is None:
+            return None
+        presenter = _Presenter(self.device, self._slang_session)
+        presenter.ensure(width, height)
+        batch = self.runtime.command_batch("picture")
+        sky = None
+        if self._skybox is not None:
+            sky = self._skybox.texture(batch.encoder, studio.sky_source(self.view_settings))
+        presenter.record(
+            batch.encoder, source=self._pipeline.buffers.raster.output_image, src_size=(width, height),
+            viewport=Rect(0.0, 0.0, float(width), float(height)), has_scene=True,
+            background=self.view_settings.background, sky=sky,
+            sky_rays=sky_rays(camera, self.workspace.vertical(), self.view_settings.sky_turn)
+            if sky is not None else None)
+        self.runtime.wait_for_submit(self.runtime.submit(batch))
+        with self.runtime.queue_scope():
+            return presenter.texture.to_numpy()[..., :3].copy()
 
     def render_depth(self, camera, width: int, height: int, depth_origin: float = 0.0,
                      ) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:

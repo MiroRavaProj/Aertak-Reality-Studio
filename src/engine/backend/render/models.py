@@ -129,6 +129,11 @@ class ModelLayers:
         if self.glass is None or (glass and self.glass.width < want[0]):
             self.glass = texture(spy.Format.rgba16_float, both, "models_glass", *want)
 
+    def release(self) -> None:
+        """Give the layers back; the next frame makes them again, at its size."""
+        self._size = 0, 0
+        self.solid = self.glass = self.depth = self._color = self._z = None
+
     @property
     def bytes(self) -> int:
         """Memory of the layers, without the models' own."""

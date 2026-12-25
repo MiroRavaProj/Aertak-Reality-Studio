@@ -46,6 +46,14 @@ class PlacedUI:
                 if a is not None and b is not None:
                     draw.add_line(imgui.ImVec2(a[0], a[1]), imgui.ImVec2(b[0], b[1]), color, width * sc)
 
+        item = placed.item
+        handles = placed.handles(vp)
+        if handles:
+            hull = outline(item.model.vertices @ item.matrix()[:3, :3].T) + item.xyz[:2]
+            base = np.c_[hull, np.full(len(hull), item.xyz[2])]
+            line([*base, base[0]], u32(1.0, 0.8, 0.3, 0.85), 1.4)
+            self.tools._clip_handles(draw, handles, project, sc, placed.gizmo, UP,
+                                     f"Turn: {item.heading:.0f}°   (Ctrl: 15° steps)")
         for item in placed.shown():
             found = placed.to_boundary(item)
             if found is None:
@@ -60,15 +68,6 @@ class PlacedUI:
             middle = project((on_model + above) / 2)
             if middle is not None:
                 self._label(draw, middle, self._length(gap), color)
-        item = placed.item
-        handles = placed.handles(vp)
-        if item is None or not handles:
-            return
-        hull = outline(item.model.vertices @ item.matrix()[:3, :3].T) + item.xyz[:2]
-        base = np.c_[hull, np.full(len(hull), item.xyz[2])]
-        line([*base, base[0]], u32(1.0, 0.8, 0.3, 0.85), 1.4)
-        self.tools._clip_handles(draw, handles, project, sc, placed.gizmo, UP,
-                                 f"Turn: {item.heading:.0f}°   (Ctrl: 15° steps)")
 
     def _label(self, draw, at, text: str, color) -> None:
         from imgui_bundle import imgui
@@ -166,7 +165,7 @@ class PlacedUI:
                         "side then stands in the ground and the other above it.")
         st._buttons_row([
             (_label(icon("ARROWS_DOWN_TO_LINE"), "Drop to ground"), True, lambda: self._drop(placed, item)),
-            (_label(icon("CROSSHAIRS"), "Fly to"), True, lambda: ws.fly_to_point(item.xyz, keep_height=False)),
+            (_label(icon("CROSSHAIRS"), "Fly to"), True, lambda: placed.fly_to(item)),
         ])
         world = np.array(placed.world(item))
         mapped = any(placed.frame.get("origin") or ())

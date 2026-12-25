@@ -154,20 +154,39 @@ def plan_distance(edges: np.ndarray, line: np.ndarray) -> tuple[float, np.ndarra
     return one if one[0] <= gap else (gap, on_edge, on_line)
 
 
-def ray_model(model: ModelGeometry, origin: np.ndarray, direction: np.ndarray) -> float | None:
-    """Where a ray (in the model's own metres) first meets the model, in lengths of ``direction``."""
-    corners = model.vertices[model.faces].astype(np.float64)
-    a, e1, e2 = corners[:, 0], corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0]
-    p = np.cross(direction, e2)
-    det = np.einsum("ij,ij->i", e1, p)
-    with np.errstate(divide="ignore", invalid="ignore"):
-        s = origin - a
-        u = np.einsum("ij,ij->i", s, p) / det
-        q = np.cross(s, e1)
-        v = q @ direction / det
-        t = np.einsum("ij,ij->i", e2, q) / det
-    hit = (np.abs(det) > 1e-15) & (u >= -1e-9) & (v >= -1e-9) & (u + v <= 1 + 1e-9) & (t > 1e-9)
-    return float(t[hit].min()) if hit.any() else None
+class RayTarget:
+    """The triangles of a model in blocks of neighbours with their bounds, so that a ray tries only a few of them."""
+
+    def __init__(self, model: ModelGeometry) -> None:
+        corners = model.vertices[model.faces].astype(np.float64)
+        middle = corners.mean(axis=1)
+        low = middle.min(axis=0)
+        cell = ((middle - low) / max(float(np.ptp(middle, axis=0).max()), 1e-9) * 63.99).astype(np.int64)
+        code = sum((cell[:, k] >> bit & 1) << (3 * bit + k) for bit in range(6) for k in range(3))
+        self.corners = corners[np.argsort(code, kind="stable")]
+        starts = np.arange(0, len(corners), 256)
+        self.low = np.minimum.reduceat(self.corners.min(axis=1), starts) - 1e-6
+        self.high = np.maximum.reduceat(self.corners.max(axis=1), starts) + 1e-6
+
+    def hit(self, origin: np.ndarray, direction: np.ndarray) -> float | None:
+        """Where a ray (in the model's own metres) first meets the model, in lengths of ``direction``."""
+        with np.errstate(divide="ignore", invalid="ignore"):
+            one, two = (self.low - origin) / direction, (self.high - origin) / direction
+        enter, leave = np.fmin(one, two).max(axis=1), np.fmax(one, two).min(axis=1)
+        blocks = np.flatnonzero((enter <= leave) & (leave > 0))
+        rows = (blocks[:, None] * 256 + np.arange(256)).ravel()
+        corners = self.corners[rows[rows < len(self.corners)]]
+        a, e1, e2 = corners[:, 0], corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0]
+        p = np.cross(direction, e2)
+        det = np.einsum("ij,ij->i", e1, p)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            s = origin - a
+            u = np.einsum("ij,ij->i", s, p) / det
+            q = np.cross(s, e1)
+            v = q @ direction / det
+            t = np.einsum("ij,ij->i", e2, q) / det
+            hit = (np.abs(det) > 1e-15) & (u >= -1e-9) & (v >= -1e-9) & (u + v <= 1 + 1e-9) & (t > 1e-9)
+        return float(t[hit].min()) if hit.any() else None
 
 
 @dataclass
@@ -177,6 +196,7 @@ class Item:
     folder: Path
     model: ModelGeometry
     edges: np.ndarray                    # plan_edges of the model
+    target: RayTarget
     xyz: np.ndarray
     heading: float
     stamp: int = 0                       # when placed.json was written, as read
@@ -252,7 +272,7 @@ class PlacedModels:
                 continue
             try:
                 model = read_model(folder / store.GLB)
-                found.append(Item(placed, folder, model, plan_edges(model), *place, stamp=stamp))
+                found.append(Item(placed, folder, model, plan_edges(model), RayTarget(model), *place, stamp=stamp))
                 new = True
             except (OSError, ValueError, KeyError, IndexError, TypeError) as error:
                 self._bad[placed.id] = stamp
@@ -315,6 +335,12 @@ class PlacedModels:
     def move_to(self, item: Item, xyz) -> None:
         item.xyz = np.asarray(xyz, np.float64).copy()
         self.changed(item)
+
+    def fly_to(self, item: Item) -> None:
+        """Look at the model from the present direction, near enough to fill a good part of the view."""
+        size = item.size()
+        self.ws.fly_to_point(item.xyz + [0.0, 0.0, size[2] / 2], keep_height=False,
+                             distance=3.0 * float(np.linalg.norm(size)))
 
     def ground_under(self, item: Item) -> float | None:
         """The middle height of the surface under the model: the median of the splats in each part of its outline, and
@@ -379,7 +405,7 @@ class PlacedModels:
         best = None
         for item in self.shown():
             back = np.linalg.inv(item.matrix())
-            t = ray_model(item.model, back[:3, :3] @ eye + back[:3, 3], back[:3, :3] @ direction)
+            t = item.target.hit(back[:3, :3] @ eye + back[:3, 3], back[:3, :3] @ direction)
             if t is not None and (best is None or t < best):
                 best = t
         return best

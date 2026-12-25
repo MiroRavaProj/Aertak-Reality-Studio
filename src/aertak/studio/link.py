@@ -115,6 +115,8 @@ class ShownModels(PlacedModels):
             self.selected, self.edit = new.id, True
             if self.item is not None:
                 self.drop(self.item)
+                if self.ws.rig.cam.pivot_dist > 10.0 * float(max(self.item.size())):
+                    self.fly_to(self.item)      # From far above it would hardly be seen.
         finally:
             self.adding = ""
         self.link.say(f"{new.name} is placed. Drag its handles, or give exact numbers under 3D models")

@@ -166,6 +166,24 @@ for an exact solve on the GPU: higher is slower and places weakly linked photos 
 Training again adds a model (GS 2, GS 3...) to the chunk and never replaces one.
 Older `.perfgs` projects and survey folders open with **Open...**.
 
+## A planned house in the scene
+
+**3D models** under Viewer tools, or the house in the view's toolbar, puts a 3D model from another program, for example a planned house, among the splats. Trees and buildings in front of it hide it, and it hides what is behind it.
+
+1. **Add 3D model...** takes a GLB, glTF, OBJ, DAE, STL, PLY, 3MF or OFF file. Studio copies it into the project and sets it on the ground in the middle of the view.
+2. Drag the centre to move it (**Shift**: up or down) and the yellow knob to turn it (**Ctrl**: 15° steps). **Keep it on the ground** sets it down again after each move, at the middle height of the ground under it: on a slope one side then stands in the ground and the other above it. East, North, Height, Heading and Scale take exact numbers.
+3. Check **Size**. Many files do not say their unit. Correct **File unit** when the house is a hundred times too large or small, and **File up axis** when it lies on its side.
+
+The eye next to a name hides a model, and **Remove from the project** moves the project's copy to the Recycle Bin.
+
+**Distance to a boundary.** Draw the edge of the plot with the polyline, distance or area tool, choose it under **Boundary** and set **At least**, for example 4.5 m. The view shows the shortest level distance from the model's outline, seen from above with its roof overhangs, while you move it: green when it is far enough, red when it is too close. This is for planning, not a legal survey: it is only as good as the photos' GPS, the line you drew and the place you gave the model.
+
+**Without GPS** the numbers are in the scene's own units, not in metres. Measure a length you know, press **Set as true length**, then **Match the scene** in the 3D models section. The model then belongs to that alignment only.
+
+**Pictures and videos.** **File > Save picture of the view...** saves what the 3D view shows, with the background, up to 7680 pixels wide; the width is under **Export & compare**. Tour and camera path videos show the models too. Orthophotos, surface models, meshes and the photo check never do: they show what was photographed.
+
+The models are lit by a plain daylight and cast no shadow. Behind one pane of glass a second one is not seen, and the depth view leaves the models out.
+
 ## 360° photos
 
 Photos from 360° cameras work like any others, alone or mixed with ordinary ones, with or without GPS. Export
