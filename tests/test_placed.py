@@ -242,6 +242,14 @@ def test_hollow_polygons_keep_their_shape():
     assert (cross >= 0).all() and np.isclose(cross.sum(), 10 + 4 + 4) and np.isclose(cross[-3:].sum(), 10)
 
 
+def test_blenders_colours_are_linear(tmp_path):
+    (tmp_path / "a.obj").write_text("mtllib a.mtl\nusemtl a\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n")
+    for head, value in (("# Blender 4.0.2 MTL File: 'None'\n", 0.5), ("", 0.2140)):
+        (tmp_path / "a.mtl").write_text(head + "newmtl a\nKd 0.5 0.5 0.5\n")
+        (part,) = models.read(models.Files(tmp_path / "a.obj")).parts
+        assert np.allclose(part.material.color, (value, value, value, 1.0), atol=1e-3)
+
+
 # Files from anywhere
 
 

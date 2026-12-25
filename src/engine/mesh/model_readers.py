@@ -315,7 +315,7 @@ def _mtl(files: Files, out: Model, text: str) -> dict[str, Material]:
             texture = picture(files, out, file)
         rgb = [float(v) for v in re.findall(r"-?[\d.]+(?:e[-+]?\d+)?", m.get("Kd", "0.8 0.8 0.8"), re.I)]
         alpha = float(m["d"].split()[-1]) if "d" in m else 1.0 - float(m["Tr"].split()[-1]) if "Tr" in m else 1.0
-        materials[name] = paint((rgb * 3)[:3], alpha, texture)
+        materials[name] = paint((rgb * 3)[:3], alpha, texture, text.partition("newmtl")[0])
     return materials
 
 
@@ -430,6 +430,7 @@ class _Dae:
         self.out = Model(units=unit_name(float(unit.get("meter", 1.0))) if unit is not None else "m",
                          up="z" if up == "Z_UP" else "y")
         self.sideways = up == "X_UP"
+        self.program = self.root.findtext("asset/contributor/authoring_tool") or ""
         self.ids = {e.get("id"): e for e in self.root.iter() if e.get("id")}
         self.materials: dict[str, Material] = {}
         self.sources: dict[str, np.ndarray] = {}
@@ -555,7 +556,7 @@ class _Dae:
                 elif base is not None and base.find("texture") is not None:
                     texture = self._texture(base.find("texture").get("texture"), params)
                 alpha = _opacity(looks)
-            self.materials[url] = paint(rgb, alpha, texture)
+            self.materials[url] = paint(rgb, alpha, texture, self.program)
         return self.materials[url]
 
     def _texture(self, name: str, params: dict) -> tuple[bytes, str] | None:

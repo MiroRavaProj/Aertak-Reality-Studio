@@ -150,12 +150,14 @@ def linear(rgb) -> np.ndarray:
     return np.where(c <= 0.04045, c / 12.92, ((c + 0.055) / 1.055) ** 2.4)
 
 
-def paint(rgb, alpha: float = 1.0, texture: tuple[bytes, str] | None = None) -> Material:
+def paint(rgb, alpha: float = 1.0, texture: tuple[bytes, str] | None = None, by: str = "") -> Material:
     """A material from what OBJ, DAE and 3MF say: an sRGB colour and an opacity, or a texture. Some programs write 0
-    for "not transparent"; nobody exports what cannot be seen."""
+    for "not transparent"; nobody exports what cannot be seen. ``by``: the program, as the file names it: Blender's
+    colours in OBJ and DAE are linear."""
+    rgb = np.clip(rgb, 0.0, 1.0) if "blender" in by.lower() else linear(rgb)
     alpha = float(alpha) if 0.0 < alpha < 1.0 else 1.0
     data, mode = texture or (b"", "OPAQUE")
-    return Material((*(float(v) for v in ([1.0, 1.0, 1.0] if data else linear(rgb))), alpha), data,
+    return Material((*(float(v) for v in ([1.0, 1.0, 1.0] if data else rgb)), alpha), data,
                     "BLEND" if alpha < 1.0 else mode)
 
 

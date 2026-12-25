@@ -82,8 +82,9 @@ function free(mesh) {
   mesh.material.dispose();
 }
 
-// `meshes`: the model's meshes from views.py; `floor`: the ground height, which vertical exaggeration keeps.
-export function meshLayer(scene, camera, meshes, floor) {
+// `meshes`: the model's meshes from views.py; `floor`: the ground height, which vertical exaggeration keeps;
+// `lit`: the scene has a light already, that of the placed models.
+export function meshLayer(scene, camera, meshes, floor, lit) {
   const lift = new THREE.Group();         // z up: offset and vertical exaggeration
   const upright = new THREE.Group();      // y up to z up
   upright.rotation.x = Math.PI / 2;
@@ -91,7 +92,7 @@ export function meshLayer(scene, camera, meshes, floor) {
   scene.add(lift);
   const light = new THREE.HemisphereLight(0xffffff, 0x404048, 2.2);   // only meshes without colour use it
   light.position.set(0, 0, 1);
-  scene.add(light);
+  if (!lit) scene.add(light);
   const offset = new THREE.Vector3(...(meshes[0].offset || [0, 0, 0]));
   const tiles = meshes.flatMap(m => m.tiles.filter(t => t.url).map(t => ({
     ...t, middle: t.box ? new THREE.Vector3(...t.box[0]).add(new THREE.Vector3(...t.box[1])).multiplyScalar(0.5).add(offset) : offset.clone(),
@@ -169,11 +170,10 @@ export function meshLayer(scene, camera, meshes, floor) {
 // scene's, z up, the heading clockwise from above; `failed` is told the name of one that could not be loaded.
 export function placedLayer(scene, placed, failed) {
   const all = new THREE.Group();
-  const sky = new THREE.HemisphereLight(0xffffff, 0x9a9488, 2.2), sun = new THREE.DirectionalLight(0xffffff, 1.4);
+  const sky = new THREE.HemisphereLight(0xffffff, 0x9a9488, 2.0), sun = new THREE.DirectionalLight(0xffffff, 1.1);
   sky.position.set(0, 0, 1);
   sun.position.set(-0.5, -0.8, 1.2);       // from the south-west, so that no two walls look alike
-  all.add(sky, sun);
-  scene.add(all);
+  scene.add(all, sky, sun);
   const meshes = [];
   let closed = false;
   for (const p of placed) {
@@ -204,7 +204,7 @@ export function placedLayer(scene, placed, failed) {
     close() {
       closed = true;
       meshes.forEach(free);
-      scene.remove(all);
+      scene.remove(all, sky, sun);
     },
   };
 }
