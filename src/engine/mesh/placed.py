@@ -24,6 +24,7 @@ import numpy as np
 
 FOLDER, FILE, GLB, ORIGINAL = "placed", "placed.json", "model.glb", "original"
 LOCAL = "local"                 # The crs of a model whose photos had no GPS, as in survey.json.
+_told: set[Path] = set()        # Files that cannot be read, said once: the list is asked for all the time.
 CHANGEABLE = ("name", "position", "heading_deg", "scale", "visible")
 
 
@@ -33,7 +34,7 @@ class Placed:
     name: str
     source: str = ""            # The original's file name, in ``original/``.
     format: str = ""            # Its format, e.g. "obj".
-    units: str = "m"            # The original's unit: a key of engine.mesh.models.UNITS.
+    units: str = "m"            # The original's unit: a key of models.UNITS, or the metres in one.
     units_from: str = "file"    # Who said so: "file", "guess" or "user".
     up: str = "y"               # The original's up axis, "y" or "z",
     up_from: str = "file"       # and who said so.
@@ -106,7 +107,9 @@ def list_placed(chunk_folder: Path) -> list[Placed]:
         try:
             out.append(load(path.parent))
         except ValueError as error:
-            print(f"[placed] {error}", flush=True)
+            if path not in _told:
+                _told.add(path)
+                print(f"[placed] {error}", flush=True)
     return sorted(out, key=lambda p: (p.created, p.id))
 
 

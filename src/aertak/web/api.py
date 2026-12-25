@@ -10,6 +10,7 @@ import io
 import mimetypes
 import os
 import shutil
+import tempfile
 import threading
 import time
 import zlib
@@ -20,9 +21,11 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from aertak import APP_NAME, __version__, basemap, config, feedback, presets
+from aertak import APP_NAME, __version__, basemap, config, feedback, placing, presets
 from aertak.projects import MODEL, safe_name
 from engine import computer
+from engine.mesh.models import MAX_BYTES
+from engine.mesh.model_readers import READERS
 from engine.survey.photos import PHOTO_SUFFIXES
 from engine.survey.video import AUTO
 from aertak.tools import all_tools
@@ -50,6 +53,9 @@ NEEDS = {
     ("POST", "/projects"): "upload",
     ("POST", "/projects/{project}/chunks"): "upload",
     ("POST", "/projects/{project}/chunks/{chunk}/photos"): "upload",
+    ("POST", "/projects/{project}/chunks/{chunk}/placed/files"): "upload",
+    ("PATCH", "/projects/{project}/chunks/{chunk}/placed/{placed}"): "edit",
+    ("DELETE", "/projects/{project}/chunks/{chunk}/placed/{placed}"): "delete",
     ("PATCH", "/projects/{project}/chunks/{chunk}"): "edit",
     ("PATCH", "/projects/{project}/items/{chunk}/{item}"): "edit",
     ("DELETE", "/projects/{project}"): "delete",
@@ -99,6 +105,27 @@ class Folders(BaseModel):
     video_photos: int = 0  # Following the camera, about so many from all the videos together; 0: as many as it takes.
     video_spacing: str = "slide"  # Following the camera: "slide", by how far the picture slid; "view", by what is new.
     video_colour: str = ""  # The videos' colour curve, e.g. "dji-dlog-m", turned into BT.709; "": what each file says.
+
+
+class NewPlaced(PathOnPC):
+    name: str = ""
+    units: str = Field("", description="m, cm, mm, in, ft or the metres in one unit; empty: what the file says, or a guess")
+    up: str = Field("", description="The file's up axis, y or z; empty: what the file says, or a guess")
+    position: list[float] | None = Field(None, description="Of the middle of its base: easting, northing and height, "
+                                         "or without GPS the scene's own x, y, z; empty: the middle of the site")
+    heading_deg: float = Field(0.0, description="Clockwise seen from above")
+    scale: float = 1.0
+
+
+class PlacedChange(BaseModel):
+    name: str | None = None
+    units: str = ""
+    up: str = ""
+    position: list[float] | None = None
+    alignment: str = Field("", description="Without GPS: the alignment whose units the position is in; empty: the newest")
+    heading_deg: float | None = None
+    scale: float | None = None
+    visible: bool | None = None
 
 
 class ItemChange(BaseModel):
@@ -409,6 +436,44 @@ def make_app(service, local: bool) -> FastAPI:
             saved += 1
         return {"saved": saved, "skipped": skipped, "photos": lib.uploaded(p, chunk, target)}
 
+    @api.get("/projects/{project}/chunks/{chunk}/placed")
+    def placed_models(project: str, chunk: str):
+        """The 3D models placed in a chunk, for example a planned house."""
+        return placing.models_of(lib.find(project), chunk)
+
+    @api.post("/projects/{project}/chunks/{chunk}/placed")
+    def place_model(project: str, chunk: str, new: NewPlaced):
+        """Import a 3D model from a file on this PC."""
+        this_pc()
+        return placing.add(lib.find(project), chunk, **new.model_dump())
+
+    @api.post("/projects/{project}/chunks/{chunk}/placed/files")
+    def upload_model(project: str, chunk: str, files: list[UploadFile], name: str = "", units: str = "", up: str = ""):
+        """Import a 3D model: its file, with the materials and textures it names, all in one request."""
+        p = lib.find(project)
+        names = [safe_name(Path((f.filename or "").replace("\\", "/")).name) for f in files]
+        main = [n for n in names if Path(n).suffix.lower() in READERS] or names[:1]
+        if len(main) != 1 or not main[0]:
+            raise ValueError("send one 3D model at a time, with its materials and textures")
+        if sum(f.size or 0 for f in files) > MAX_BYTES:
+            raise HTTPException(413, f"the files are larger than {MAX_BYTES // 1_000_000} MB")
+        with tempfile.TemporaryDirectory(prefix="aertak-model-") as folder:
+            for file, plain in zip(files, names):
+                if plain:
+                    with (Path(folder) / plain).open("wb") as out:
+                        shutil.copyfileobj(file.file, out, 1 << 20)
+            return placing.add(p, chunk, Path(folder) / main[0], name, units, up)
+
+    @api.patch("/projects/{project}/chunks/{chunk}/placed/{placed}")
+    def change_placed(project: str, chunk: str, placed: str, new: PlacedChange):
+        """Move, turn, scale, name, show or hide a placed model, or correct its unit and up axis."""
+        return placing.change(lib.find(project), chunk, placed, **new.model_dump(exclude_none=True))
+
+    @api.delete("/projects/{project}/chunks/{chunk}/placed/{placed}")
+    def remove_placed(project: str, chunk: str, placed: str):
+        placing.remove(lib.find(project), chunk, placed)
+        return {}
+
     @api.patch("/projects/{project}/items/{chunk}/{item}")
     def change_item(project: str, chunk: str, item: str, new: ItemChange):
         p = lib.find(project)
@@ -458,7 +523,13 @@ def make_app(service, local: bool) -> FastAPI:
     def view_mesh(project: str, chunk: str, item: str, name: str):
         """A GLB tile of the model's mesh, as its mesh.json lists them."""
         p = lib.find(project)
-        return _mesh(views, p, views.model(p, chunk, item), name)
+        return _glb(views.mesh_file, p, views.model(p, chunk, item), name)
+
+    @api.get("/projects/{project}/items/{chunk}/{item}/view/placed/{name}")
+    def view_placed(project: str, chunk: str, item: str, name: str):
+        """The GLB of a placed model that is shown in the model's 3D scene."""
+        p = lib.find(project)
+        return _glb(views.placed_file, p, views.model(p, chunk, item), name)
 
     @api.get("/projects/{project}/items/{chunk}/{item}/view/{name}/tiles.json")
     def view_map(project: str, chunk: str, item: str, name: str, request: Request):
@@ -699,7 +770,12 @@ def make_app(service, local: bool) -> FastAPI:
         @app.get("/s/{token}/mesh/{name}", tags=["shared"])
         def shared_mesh(token: str, name: str):
             """A GLB tile of the shared model's mesh."""
-            return _mesh(views, *shared(token), name)
+            return _glb(views.mesh_file, *shared(token), name)
+
+        @app.get("/s/{token}/placed/{name}", tags=["shared"])
+        def shared_placed(token: str, name: str):
+            """The GLB of a placed model that is shown in the shared model's 3D scene."""
+            return _glb(views.placed_file, *shared(token), name)
 
         @app.get("/s/{token}/{name}/tiles.json", tags=["shared"])
         def shared_map(token: str, name: str, request: Request):
@@ -755,9 +831,9 @@ def _scene(views, project, item) -> FileResponse:
     return FileResponse(path, media_type="application/octet-stream", filename=f"{safe_name(project.name)}.rad")
 
 
-def _mesh(views, project, item, name: str) -> FileResponse:
+def _glb(find, project, item, name: str) -> FileResponse:
     try:
-        path = views.mesh_file(project, item, name)
+        path = find(project, item, name)
     except ValueError as error:
         raise HTTPException(404, str(error)) from None
     return FileResponse(path, media_type="model/gltf-binary", filename=path.name,

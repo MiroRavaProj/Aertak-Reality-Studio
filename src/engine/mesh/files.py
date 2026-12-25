@@ -116,81 +116,133 @@ def to_gltf_axes(p: np.ndarray) -> np.ndarray:
     return np.stack([p[..., 0], p[..., 2], -p[..., 1]], axis=-1)
 
 
-def write_glb(path: Path, mesh: Mesh, extras: dict | None = None, double_sided: bool = False) -> Path:
-    """A binary glTF 2.0 file: one mesh, float32 positions (Y up), optional normals, vertex colours or a JPEG
-    texture embedded. ``extras`` (the origin and the coordinate system) go into the asset's extras. The material
-    is unlit (the colours are baked light), with a plain matte material for viewers without the extension;
-    ``double_sided`` for a surface seen from below too."""
-    path = Path(path)
-    chunks: list[bytes] = []
-    views, accessors = [], []
+class _Glb:
+    """The buffer of a GLB file and the views, accessors and pictures in it."""
 
-    def add(data: np.ndarray, component: int, kind: str, target: int | None, minmax: bool = False,
-            normalized: bool = False) -> int:
-        raw = np.ascontiguousarray(data).tobytes()
-        offset = sum(len(c) for c in chunks)
-        chunks.append(raw + b"\0" * (-len(raw) % 4))
-        view = {"buffer": 0, "byteOffset": offset, "byteLength": len(raw)}
+    def __init__(self) -> None:
+        self.chunks: list[bytes] = []
+        self.size = 0
+        self.views, self.accessors, self.images = [], [], []
+
+    def _view(self, raw: bytes, target: int | None = None) -> int:
+        view = {"buffer": 0, "byteOffset": self.size, "byteLength": len(raw)}
         if target is not None:
             view["target"] = target
-        views.append(view)
-        acc = {"bufferView": len(views) - 1, "componentType": component, "count": int(len(data)), "type": kind}
+        self.chunks.append(raw + b"\0" * (-len(raw) % 4))
+        self.size += len(self.chunks[-1])
+        self.views.append(view)
+        return len(self.views) - 1
+
+    def add(self, data: np.ndarray, component: int, kind: str, target: int | None, minmax: bool = False,
+            normalized: bool = False) -> int:
+        view = self._view(np.ascontiguousarray(data).tobytes(), target)
+        acc = {"bufferView": view, "componentType": component, "count": int(len(data)), "type": kind}
         if normalized:
             acc["normalized"] = True
         if minmax:
             acc["min"] = np.asarray(data).min(axis=0).astype(float).tolist()
             acc["max"] = np.asarray(data).max(axis=0).astype(float).tolist()
-        accessors.append(acc)
-        return len(accessors) - 1
+        self.accessors.append(acc)
+        return len(self.accessors) - 1
 
-    FLOAT, USHORT, UINT = 5126, 5123, 5125
-    ARRAY, ELEMENTS = 34962, 34963
-    attributes = {"POSITION": add(to_gltf_axes(mesh.vertices).astype(np.float32), FLOAT, "VEC3", ARRAY, True)}
+    def image(self, data: bytes) -> int:
+        """A JPEG or PNG file."""
+        kind = "image/png" if data[:4] == b"\x89PNG" else "image/jpeg"
+        self.images.append({"bufferView": self._view(data), "mimeType": kind})
+        return len(self.images) - 1
+
+    def write(self, path: Path, primitives: list[dict], materials: list[dict], textures: list[dict],
+              samplers: list[dict], extras: dict | None = None, extensions: tuple[str, ...] = ()) -> Path:
+        gltf = {
+            "asset": {"version": "2.0", "generator": "Aertak Reality Studio", **({"extras": extras} if extras else {})},
+            "scene": 0, "scenes": [{"nodes": [0]}], "nodes": [{"mesh": 0, "name": path.stem}],
+            "meshes": [{"primitives": primitives}],
+            "materials": materials, **({"extensionsUsed": list(extensions)} if extensions else {}),
+            "buffers": [{"byteLength": self.size}],
+            "bufferViews": self.views, "accessors": self.accessors,
+        }
+        if self.images:
+            gltf.update(images=self.images, textures=textures, samplers=samplers)
+        text = json.dumps(gltf, separators=(",", ":")).encode("utf-8")
+        text += b" " * (-len(text) % 4)
+        with open(path, "wb") as out:
+            out.write(struct.pack("<4sII", b"glTF", 2, 12 + 8 + len(text) + 8 + self.size))
+            out.write(struct.pack("<I4s", len(text), b"JSON") + text)
+            out.write(struct.pack("<I4s", self.size, b"BIN\0"))
+            out.writelines(self.chunks)
+        return path
+
+
+FLOAT, USHORT, UINT = 5126, 5123, 5125
+ARRAY, ELEMENTS = 34962, 34963
+
+
+def write_glb(path: Path, mesh: Mesh, extras: dict | None = None, double_sided: bool = False) -> Path:
+    """A binary glTF 2.0 file: one mesh, float32 positions (Y up), optional normals, vertex colours or a JPEG
+    texture embedded. ``extras`` (the origin and the coordinate system) go into the asset's extras. The material
+    is unlit (the colours are baked light), with a plain matte material for viewers without the extension;
+    ``double_sided`` for a surface seen from below too."""
+    glb = _Glb()
+    attributes = {"POSITION": glb.add(to_gltf_axes(mesh.vertices).astype(np.float32), FLOAT, "VEC3", ARRAY, True)}
     if mesh.normals is not None:
-        attributes["NORMAL"] = add(to_gltf_axes(np.asarray(mesh.normals, np.float32)).astype(np.float32), FLOAT,
-                                   "VEC3", ARRAY)
+        attributes["NORMAL"] = glb.add(to_gltf_axes(np.asarray(mesh.normals, np.float32)).astype(np.float32), FLOAT,
+                                       "VEC3", ARRAY)
     material: dict = {"pbrMetallicRoughness": {"metallicFactor": 0.0, "roughnessFactor": 1.0},
                       "extensions": {"KHR_materials_unlit": {}}}
     if double_sided:
         material["doubleSided"] = True
-    images, textures, samplers = [], [], []
+    textures, samplers = [], []
     if mesh.texture is not None and mesh.uv is not None:
         uv = np.asarray(mesh.uv, np.float32).copy()
         uv[:, 1] = 1.0 - uv[:, 1]        # glTF's v runs down the image
-        attributes["TEXCOORD_0"] = add(uv, FLOAT, "VEC2", ARRAY)
-        jpeg = _texture_jpeg(mesh.texture)
-        offset = sum(len(c) for c in chunks)
-        chunks.append(jpeg + b"\0" * (-len(jpeg) % 4))
-        views.append({"buffer": 0, "byteOffset": offset, "byteLength": len(jpeg)})
-        images.append({"bufferView": len(views) - 1, "mimeType": "image/jpeg"})
+        attributes["TEXCOORD_0"] = glb.add(uv, FLOAT, "VEC2", ARRAY)
+        textures.append({"source": glb.image(_texture_jpeg(mesh.texture)), "sampler": 0})
         samplers.append({"magFilter": 9729, "minFilter": 9987, "wrapS": 33071, "wrapT": 33071})
-        textures.append({"source": 0, "sampler": 0})
         material["pbrMetallicRoughness"]["baseColorTexture"] = {"index": 0}
     elif mesh.colors is not None:
         # glTF's vertex colours are linear, the photos' bytes sRGB; 16 bits keep the dark tones from banding.
         linear = np.round(srgb_to_linear(np.asarray(mesh.colors, np.uint8)) * 65535).astype(np.uint16)
-        attributes["COLOR_0"] = add(np.c_[linear, np.full(mesh.vertex_count, 65535, np.uint16)], USHORT, "VEC4",
-                                    ARRAY, normalized=True)
-    indices = add(mesh.faces.astype(np.uint32).ravel(), UINT, "SCALAR", ELEMENTS)
-    gltf = {
-        "asset": {"version": "2.0", "generator": "Aertak Reality Studio", **({"extras": extras} if extras else {})},
-        "scene": 0, "scenes": [{"nodes": [0]}], "nodes": [{"mesh": 0, "name": path.stem}],
-        "meshes": [{"primitives": [{"attributes": attributes, "indices": indices, "material": 0, "mode": 4}]}],
-        "materials": [material], "extensionsUsed": ["KHR_materials_unlit"],
-        "buffers": [{"byteLength": sum(len(c) for c in chunks)}],
-        "bufferViews": views, "accessors": accessors,
-    }
-    if images:
-        gltf.update(images=images, textures=textures, samplers=samplers)
-    text = json.dumps(gltf, separators=(",", ":")).encode("utf-8")
-    text += b" " * (-len(text) % 4)
-    binary = b"".join(chunks)
-    total = 12 + 8 + len(text) + 8 + len(binary)
-    with open(path, "wb") as out:
-        out.write(struct.pack("<4sII", b"glTF", 2, total))
-        out.write(struct.pack("<I4s", len(text), b"JSON") + text)
-        out.write(struct.pack("<I4s", len(binary), b"BIN\0") + binary)
-    return path
+        attributes["COLOR_0"] = glb.add(np.c_[linear, np.full(mesh.vertex_count, 65535, np.uint16)], USHORT, "VEC4",
+                                        ARRAY, normalized=True)
+    indices = glb.add(mesh.faces.astype(np.uint32).ravel(), UINT, "SCALAR", ELEMENTS)
+    return glb.write(Path(path), [{"attributes": attributes, "indices": indices, "material": 0, "mode": 4}],
+                     [material], textures, samplers, extras, ("KHR_materials_unlit",))
+
+
+def write_model_glb(path: Path, parts: list) -> Path:
+    """A model from another program (:mod:`engine.mesh.models`) as one GLB mesh, a primitive for each of its ``parts``
+    (:class:`engine.mesh.models.Part`). Not unlit: its colours have no light in them. Every face is seen from both
+    sides, as planning programs show them: their files often have faces the wrong way round."""
+    glb = _Glb()
+    primitives, materials, textures, samplers = [], [], [], []
+    pictures: dict[bytes, int] = {}
+    for part in parts:
+        uv = part.uv if part.material.texture else None
+        rows = [to_gltf_axes(part.points), to_gltf_axes(part.normals)]
+        rows += [a for a in (uv, part.colors) if a is not None]
+        table = np.ascontiguousarray(np.concatenate(rows, axis=1), np.float32) + 0.0     # -0 and 0 are one corner.
+        _, first, faces = np.unique(table.view(np.dtype((np.void, table.itemsize * table.shape[1]))).ravel(),
+                                    return_index=True, return_inverse=True)
+        table = table[first]
+        attributes = {"POSITION": glb.add(table[:, :3], FLOAT, "VEC3", ARRAY, True),
+                      "NORMAL": glb.add(table[:, 3:6], FLOAT, "VEC3", ARRAY)}
+        m = part.material
+        looks: dict = {"baseColorFactor": list(m.color), "metallicFactor": 0.0, "roughnessFactor": 1.0}
+        if uv is not None:
+            attributes["TEXCOORD_0"] = glb.add(table[:, 6:8], FLOAT, "VEC2", ARRAY)
+            if m.texture not in pictures:
+                pictures[m.texture] = glb.image(m.texture)
+            looks["baseColorTexture"] = {"index": len(textures)}
+            textures.append({"source": pictures[m.texture], "sampler": len(samplers)})
+            samplers.append({"magFilter": 9729, "minFilter": 9987, "wrapS": m.wrap[0], "wrapT": m.wrap[1]})
+        if part.colors is not None:
+            attributes["COLOR_0"] = glb.add(np.round(table[:, -4:] * 65535).astype(np.uint16), USHORT, "VEC4", ARRAY,
+                                            normalized=True)
+        indices = glb.add(faces.astype(np.uint32).ravel(), UINT, "SCALAR", ELEMENTS)
+        primitives.append({"attributes": attributes, "indices": indices, "material": len(materials), "mode": 4})
+        materials.append({"pbrMetallicRoughness": looks, "doubleSided": True, "alphaMode": m.alpha,
+                          **({"alphaCutoff": m.cutoff} if m.alpha == "MASK" else {})})
+    return glb.write(Path(path), primitives, materials, textures, samplers)
 
 
 def write_stl(path: Path, mesh: Mesh) -> Path:
