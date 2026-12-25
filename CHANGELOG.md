@@ -6,6 +6,8 @@ Each release's section here is the top of its release page on GitHub.
 
 **New**
 - **A planned house on the real site** (part of #160). A 3D model from another program can be brought into a project and seen among the splats in the browser's 3D view and in shared links, with its colours, textures and glass. It reads GLB, glTF, DAE, OBJ, STL, PLY, 3MF and OFF. `aertak import-model` brings it in and prints its size in metres; `aertak place` moves, turns, scales, hides and shows it; `aertak models` lists and `aertak remove-model` removes. The REST API can do the same. With GPS in the photos, its place is in the project's coordinate system, so it stays right after a new alignment. See [Placed models](docs/studio.md#placed-models).
+- **Placing it in the Studio window** (part of #160). **3D models** under Viewer tools adds a model, drags and turns it with handles, sets it on the ground and takes exact numbers. Trees and buildings in front of it hide it, softly where they are soft. It also shows how far the model is from a line or area you drew, against a least distance such as 4.5 m; this is for planning, not a legal survey. The measuring tools pick points on the model too, and tour and camera path videos show it. A project without placed models looks and runs as before. See [In the Studio window](docs/studio.md#in-the-studio-window).
+- **Save picture of the view...** in the File menu saves the 3D view with its background and the placed models, up to 7680 pixels wide.
 
 ## 0.5.40
 

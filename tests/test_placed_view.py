@@ -270,6 +270,32 @@ def test_the_handles_move_turn_and_set_down(tmp_path) -> None:
     assert not placed.drop(item)
 
 
+def test_studio_brings_in_a_model_and_takes_it_out(tmp_path, monkeypatch) -> None:
+    from aertak import projects
+    from aertak.studio.link import ShownModels
+    x, y = (g.ravel() for g in np.meshgrid(np.arange(-20, 20, 0.25), np.arange(-20, 20, 0.25)))
+    ws, said = _workspace(np.c_[x, y, np.full(x.size, 7.0)].astype(np.float32)), []
+    link = SimpleNamespace(say=lambda text, bad=False: said.append((text, bad)), ask=lambda what: what(None))
+    ws.measures.scale, ws.measures.calibrated = 0.5, True           # One unit of the scene is half a metre.
+    ws.rig.cam.eye, ws.rig.cam.pivot_dist = np.array([0.0, 0.0, 500.0]), 500.0
+    shown = ws.placed = ShownModels(link, ws, tmp_path / "chunk", {}, "a")
+    kit.write_obj(tmp_path / "house.obj")
+    shown.bring_in(tmp_path / "house.obj")
+    item = shown.item
+    assert item.xyz[2] == pytest.approx(7.0) and item.size()[0] == pytest.approx(20.0) and not shown.adding
+    assert said[0][0].startswith("house is placed") and not said[0][1]
+    assert ws.fly is not None                                       # From 500 away it would hardly be seen.
+    shown.read_as(item, units="cm")
+    assert shown.item.size()[0] == pytest.approx(0.2) and shown.item.placed.scale == 2.0
+    gone = []
+    monkeypatch.setattr(projects, "recycle", lambda folder: (gone.append(folder), (folder / store.FILE).unlink()))
+    shown.remove(shown.item)
+    assert gone == [item.folder] and shown.items == []
+    with pytest.raises(ValueError):
+        shown.bring_in(tmp_path / "missing.obj")
+    assert not shown.adding
+
+
 def test_studio_draws_the_section_and_the_handles(gpu_device, tmp_path) -> None:
     pytest.importorskip("imgui_bundle")
     from imgui_bundle import imgui
