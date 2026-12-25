@@ -85,12 +85,45 @@ def build() -> argparse.ArgumentParser:
     c.add_argument("project")
     c.add_argument("to")
     c.add_argument("--model", default="", help="which one, e.g. gs-2 (default: the starred or newest)")
+    c = command("import-model", "Bring a 3D model, for example a planned house, into a project, to see it on the site.")
+    c.add_argument("project")
+    c.add_argument("file", help="GLB, glTF, DAE, OBJ, STL, PLY, 3MF or OFF")
+    c.add_argument("--name", default="", help="what to call it (default: the file's name)")
+    _placing_options(c)
+    c = command("models", "List the 3D models placed in a project.")
+    c.add_argument("project")
+    c.add_argument("--chunk", default="")
+    c = command("place", "Move, turn, scale, show or hide a placed 3D model.")
+    c.add_argument("project")
+    c.add_argument("model", help="its id or name, see 'aertak models'")
+    c.add_argument("--name", help="a new name")
+    _placing_options(c)
+    shown = c.add_mutually_exclusive_group()
+    shown.add_argument("--hide", dest="visible", action="store_false", default=None)
+    shown.add_argument("--show", dest="visible", action="store_true", default=None)
+    c = command("remove-model", "Put a placed 3D model into the Recycle Bin.")
+    c.add_argument("project")
+    c.add_argument("model", help="its id or name, see 'aertak models'")
+    c.add_argument("--chunk", default="")
     c = command("server", "The background service and its web pages.")
     c.add_argument("do", choices=("status", "start", "stop", "on", "off", "password"),
                    help="on/off: the web pages for the local network")
     c.add_argument("--port", type=int)
     c.add_argument("--user", default="admin")
     return p
+
+
+def _placing_options(c: argparse.ArgumentParser) -> None:
+    c.add_argument("--chunk", default="")
+    c.add_argument("--at", nargs=3, type=float, metavar=("E", "N", "H"),
+                   help="where the middle of its base stands: easting, northing and height in the project's coordinate "
+                        "system, or without GPS the scene's own x, y, z")
+    c.add_argument("--heading", type=float, metavar="DEGREES", help="turn it so far clockwise, seen from above")
+    c.add_argument("--scale", type=float, metavar="N", help="make it so many times larger")
+    c.add_argument("--units", default="", help="the file's unit: m, cm, mm, in, ft, or the metres in one unit "
+                                               "(default: what the file says, or a guess)")
+    c.add_argument("--up", choices=("y", "z"), default="", help="the file's up axis (default: what the file says, or a "
+                                                                "guess)")
 
 
 def parse_step(text: str) -> dict:
@@ -213,6 +246,31 @@ def act(a: argparse.Namespace) -> int:
                 print(f"    {i['id']:24} {i['name']}{star}  {i['state']}  {took}{splats}{extra}")
                 for f in i.get("files", []):
                     print(f"      {f}")
+    elif a.command == "import-model":
+        p = client.get(f"/projects/{_q(a.project)}")
+        values = {"heading_deg": a.heading, "scale": a.scale, "position": a.at}
+        body = {"path": str(Path(a.file).resolve()), "name": a.name, "units": a.units, "up": a.up,
+                **{k: v for k, v in values.items() if v is not None}}
+        made = client.call("POST", f"/projects/{p['id']}/chunks/{_chunk(p, a.chunk)['id']}/placed", body, timeout=900.0)
+        print(placed_line(made))
+        for problem in made["problems"]:
+            print(f"  Note: {problem}")
+    elif a.command == "models":
+        p = client.get(f"/projects/{_q(a.project)}")
+        for chunk in [_chunk(p, a.chunk)] if a.chunk else p["chunks"]:
+            for model in chunk["placed"]:
+                print(placed_line(model))
+    elif a.command in ("place", "remove-model"):
+        p = client.get(f"/projects/{_q(a.project)}")
+        chunk, model = _placed(p, a.chunk, a.model)
+        address = f"/projects/{p['id']}/chunks/{chunk['id']}/placed/{model['id']}"
+        if a.command == "remove-model":
+            client.delete(address)
+            print(f"{model['name']} is in the Recycle Bin.")
+        else:
+            values = {"name": a.name, "units": a.units or None, "up": a.up or None, "position": a.at,
+                      "heading_deg": a.heading, "scale": a.scale, "visible": a.visible}
+            print(placed_line(client.patch(address, **{k: v for k, v in values.items() if v is not None})))
     elif a.command == "presets":
         for p in client.get("/presets")["presets"]:
             print(f"{p['name']:16} {p['about']}  [{' > '.join(s['tool'] for s in p['steps'])}]")
@@ -285,6 +343,31 @@ def _chunk(project: dict, name: str) -> dict:
         if not name or name.lower() in (c["id"], c["name"].lower()):
             return c
     raise ServiceError(f"no chunk {name!r}")
+
+
+def _placed(project: dict, chunk: str, name: str) -> tuple[dict, dict]:
+    found = [(c, m) for c in ([_chunk(project, chunk)] if chunk else project["chunks"]) for m in c["placed"]]
+    found = [(c, m) for c, m in found if m["id"] == name] or [(c, m) for c, m in found
+                                                              if m["name"].lower() == name.lower()]
+    if len(found) != 1:
+        raise ServiceError(f"{len(found)} placed models are called {name!r}; use its id and --chunk" if found
+                           else f"no placed model {name!r}")
+    return found[0]
+
+
+def placed_line(m: dict) -> str:
+    """A placed model: its size, what its file's unit was taken for, and where it stands."""
+    how = {"file": "from the file", "guess": "a guess", "user": "as you said"}
+    unit = m["units"] if m["units"].isalpha() else f"{m['units']} m"
+    size = " x ".join(f"{v * m['scale']:.2f}" for v in m["size"])
+    local = m["frame"]["crs"] == "local"
+    where = ", ".join(f"{v:.2f}" for v in m["position"])
+    return (f"{m['id']}  {m['name']}{'' if m['visible'] else '  (hidden)'}\n"
+            f"  size {size} {'units of the scene' if local else 'm'} (east x north x up), {m['triangles']:,} triangles\n"
+            f"  unit {unit} ({how[m['units_from']]}), up axis {m['up'].upper()} ({how[m['up_from']]}); "
+            "change them with --units and --up\n"
+            f"  at {where} ({'in the units of ' + m['frame']['alignment'] if local else m['frame']['crs']}), "
+            f"heading {m['heading_deg']:g} degrees, scale {m['scale']:g}")
 
 
 def main() -> int:

@@ -1,8 +1,8 @@
 // The mesh of a model in the 3D scene: the GLB tiles that mesh.json lists (views.py:meshes), the nearest
-// first and at most MAX_TILES at once. The GLBs are Aertak's own (engine/mesh/files.py): one primitive of
-// positions, normals, a texture or vertex colours, uint32 indices and the unlit material, so a small reader
-// does instead of a full glTF loader. glTF is y up and stores (east, up, -north): a turn of +90 degrees about
-// x puts it back in the scene's z up.
+// first and at most MAX_TILES at once; and the models placed in it, for example a planned house (views.py:placed).
+// The GLBs are Aertak's own (engine/mesh/files.py): one mesh of positions, normals, a texture or vertex colours and
+// uint32 indices, with one primitive for each material, so a small reader does instead of a full glTF loader.
+// glTF is y up and stores (east, up, -north): a turn of +90 degrees about x puts it back in the scene's z up.
 
 import * as THREE from "./vendor/three.module.min.js";
 
@@ -11,6 +11,7 @@ const AT_ONCE = 2;      // tiles loading at the same time
 const TYPES = { 5121: Uint8Array, 5123: Uint16Array, 5125: Uint32Array, 5126: Float32Array };
 const SIZES = { SCALAR: 1, VEC2: 2, VEC3: 3, VEC4: 4 };
 
+// The primitives of the GLB, each as a THREE.Mesh.
 export async function readGlb(data) {
   const head = new DataView(data);
   if (head.getUint32(0, true) !== 0x46546c67 || head.getUint32(4, true) !== 2) throw new Error("not a glTF 2.0 binary");
@@ -27,7 +28,15 @@ export async function readGlb(data) {
     const start = bin + (view.byteOffset || 0) + (a.byteOffset || 0);
     return new Type(data.slice(start, start + a.count * SIZES[a.type] * Type.BYTES_PER_ELEMENT));
   };
-  const part = gltf.meshes[0].primitives[0], at = part.attributes;
+  const pictures = await Promise.all((gltf.images || []).map(image =>
+    createImageBitmap(new Blob([bytes(image.bufferView)], { type: image.mimeType }))));
+  return gltf.meshes[0].primitives.map(part => readPart(gltf, part, array, pictures));
+}
+
+const WRAPS = { 33071: THREE.ClampToEdgeWrapping, 33648: THREE.MirroredRepeatWrapping, 10497: THREE.RepeatWrapping };
+
+function readPart(gltf, part, array, pictures) {
+  const at = part.attributes;
   const shape = new THREE.BufferGeometry();
   shape.setAttribute("position", new THREE.BufferAttribute(array(at.POSITION), 3));
   if (at.NORMAL !== undefined) shape.setAttribute("normal", new THREE.BufferAttribute(array(at.NORMAL), 3));
@@ -37,14 +46,25 @@ export async function readGlb(data) {
   if (at.NORMAL === undefined) shape.computeVertexNormals();
   shape.computeBoundingSphere();
   let map = null;
-  const image = (gltf.images || [])[0];
-  if (image) {
-    const picture = await createImageBitmap(new Blob([bytes(image.bufferView)], { type: image.mimeType }));
-    map = new THREE.Texture(picture);
+  const about = gltf.materials[part.material], looks = about.pbrMetallicRoughness;
+  if (looks.baseColorTexture) {
+    const texture = gltf.textures[looks.baseColorTexture.index], sampler = gltf.samplers[texture.sampler];
+    map = new THREE.Texture(pictures[texture.source]);
+    map.wrapS = WRAPS[sampler.wrapS];
+    map.wrapT = WRAPS[sampler.wrapT];
     map.flipY = false;           // glTF's v runs down the picture
     map.colorSpace = THREE.SRGBColorSpace;
     map.anisotropy = 4;
     map.needsUpdate = true;
+  }
+  if (!about.extensions?.KHR_materials_unlit) {      // a placed model: colours without light in them
+    const [r, g, b, opacity] = looks.baseColorFactor, glass = about.alphaMode === "BLEND";
+    const material = new THREE.MeshLambertMaterial({
+      map, vertexColors: at.COLOR_0 !== undefined, side: THREE.DoubleSide, opacity: glass ? opacity : 1,
+      transparent: glass, depthWrite: !glass, alphaTest: about.alphaMode === "MASK" ? about.alphaCutoff : 0,
+    });
+    material.color.setRGB(r, g, b);          // linear, as in glTF
+    return new THREE.Mesh(shape, material);
   }
   const coloured = !!map || at.COLOR_0 !== undefined;
   const material = coloured
@@ -92,7 +112,7 @@ export function meshLayer(scene, camera, meshes, floor) {
     try {
       const reply = await fetch(tile.url);
       if (!reply.ok) throw new Error(reply.statusText);
-      const mesh = await readGlb(await reply.arrayBuffer());
+      const [mesh] = await readGlb(await reply.arrayBuffer());
       if (closed || !tile.wanted) { free(mesh); return; }
       mesh.material.wireframe = wire;
       tile.mesh = mesh;
@@ -141,6 +161,50 @@ export function meshLayer(scene, camera, meshes, floor) {
       closed = true;
       for (const t of tiles) if (t.mesh) free(t.mesh);
       scene.remove(lift, light);
+    },
+  };
+}
+
+// The models placed in the scene, for example a planned house: `placed` from views.py. Position and heading are the
+// scene's, z up, the heading clockwise from above; `failed` is told the name of one that could not be loaded.
+export function placedLayer(scene, placed, failed) {
+  const all = new THREE.Group();
+  const sky = new THREE.HemisphereLight(0xffffff, 0x9a9488, 2.2), sun = new THREE.DirectionalLight(0xffffff, 1.4);
+  sky.position.set(0, 0, 1);
+  sun.position.set(-0.5, -0.8, 1.2);       // from the south-west, so that no two walls look alike
+  all.add(sky, sun);
+  scene.add(all);
+  const meshes = [];
+  let closed = false;
+  for (const p of placed) {
+    const stand = new THREE.Group(), upright = new THREE.Group();
+    stand.position.set(...p.position);
+    stand.rotation.z = -p.heading_deg * Math.PI / 180;
+    stand.scale.setScalar(p.scale);
+    upright.rotation.x = Math.PI / 2;      // y up to z up
+    stand.add(upright);
+    all.add(stand);
+    fetch(p.url).then(async reply => {
+      if (!reply.ok) throw new Error(reply.statusText);
+      for (const mesh of await readGlb(await reply.arrayBuffer())) {
+        if (closed) { free(mesh); continue; }
+        // Glass is drawn after the splats: they are seen through it. What is not glass hides the splats behind it.
+        mesh.renderOrder = mesh.material.transparent ? 1 : 0;
+        meshes.push(mesh);
+        upright.add(mesh);
+      }
+    }).catch(error => {
+      console.warn("placed model", p.name, error);
+      if (!closed) failed(p.name);
+    });
+  }
+  return {
+    group: all,
+    show(on) { all.visible = on; },
+    close() {
+      closed = true;
+      meshes.forEach(free);
+      scene.remove(all);
     },
   };
 }
