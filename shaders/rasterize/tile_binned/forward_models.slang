@@ -27,6 +27,7 @@ void forwardRasterizeModels(
     Texture2D<float4> model_glass,
     Texture2D<float4> model_solid,
     Texture2D<float2> model_depth,
+    uniform uint4 model_rect,           // left, top, right, bottom: the pixels where the three hold this frame
     RWTexture2D<float4> output_image,
     RWTexture2D<uint> gaussian_count_per_pixel,
     uniform float extinction_hardness)
@@ -44,11 +45,12 @@ void forwardRasterizeModels(
     uint t_end = tile_end[tile_idx];
     uint tile_count = (t_end > t_start) ? (t_end - t_start) : 0;
 
-    float2 depth = model_depth[pixel];
+    bool covered = all(pixel >= model_rect.xy) && all(pixel < model_rect.zw);
+    float2 depth = covered ? model_depth[pixel] : float2(3.0e38);
     float4 layer[2];
     // The glass picture is one pixel large when no model has any.
     layer[0] = depth[0] < 1.0e38 ? model_glass[pixel] : float4(0.0);
-    layer[1] = model_solid[pixel];
+    layer[1] = covered ? model_solid[pixel] : float4(0.0);
     // The glass comes first: only at an edge, where a pixel holds both, can its depth be the larger one.
     depth[0] = min(depth[0], depth[1]);
     uint next = 0u;     // the layer to blend next

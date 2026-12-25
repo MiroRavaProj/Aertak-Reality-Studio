@@ -3,7 +3,11 @@
 The models are drawn with the graphics pipeline, ``SAMPLES`` times at shifted places within the pixel, and gathered
 into two layers: the opaque surfaces and the nearest pane of glass before them, each with its colour, its coverage
 and its view depth. The forward (``forward_models.slang``) blends these layers with the splats by depth. Nothing
-here is made or run until a model is shown."""
+here is made or run until a model is shown.
+
+All samples are drawn in one pass, side by side into one picture: what costs is the number of passes, not their
+pixels. Only the rectangle that the models cover on screen is drawn, in blocks of at most
+``BLOCK``, and only there does the forward read the layers, so nothing of an earlier frame can show."""
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -16,6 +20,8 @@ from engine.backend.compute.device import SHADERS_DIR
 SHADER = "viewer/models.slang"
 # The usual places of 8 samples in a pixel, in sixteenths from its middle.
 SAMPLES = ((1, -3), (-1, 3), (5, 1), (-3, -5), (-5, 5), (-7, -1), (3, 7), (7, -7))
+ACROSS = 4                       # Samples side by side in the picture that the passes draw into; as in the shader.
+BLOCK = 960, 540                 # Pixels of the frame that one pass draws.
 NEAR = 1e-3
 MAX_TEXTURE = 4096
 _WRAPS = {33071: spy.TextureAddressingMode.clamp_to_edge, 33648: spy.TextureAddressingMode.mirror_repeat}
@@ -48,7 +54,31 @@ class _GpuModel:
     vertices: spy.Buffer
     indices: spy.Buffer
     draws: list[tuple[int, int, Material, spy.Texture]]
-    glass: bool
+    box: np.ndarray                      # The 8 corners around it, (8, 4) with a 1 last,
+    glass_box: np.ndarray | None         # and around its glass; None: it has none.
+
+
+def _corners(points: np.ndarray) -> np.ndarray:
+    sides = np.stack([points.min(axis=0), points.max(axis=0)]).astype(np.float64)
+    return np.array([[sides[i, 0], sides[j, 1], sides[k, 2], 1.0] for i in (0, 1) for j in (0, 1) for k in (0, 1)])
+
+
+def screen_rect(boxes: list[np.ndarray], size: tuple[int, int]) -> tuple[int, int, int, int] | None:
+    """The pixels (left, top, right, bottom) that boxes cover in a frame, at most; None: none. A box is its corners as
+    (8, 3) of x, y and depth, x and y in pixels times the depth."""
+    found = []
+    for x, y, w in (box.T for box in boxes):
+        if max(w) <= NEAR or max(x) <= 0 or max(y) <= 0 or max(size[0] * w - x) <= 0 or max(size[1] * w - y) <= 0:
+            continue                                 # All of it is on the far side of one edge of the view.
+        if min(w) <= NEAR:
+            return 0, 0, *size                       # It reaches behind the camera.
+        found.append((min(x / w), min(y / w), max(x / w), max(y / w)))
+    if not found:
+        return None
+    found = np.array(found)
+    left, top = np.maximum(np.floor(found[:, :2].min(axis=0)) - 1, 0).astype(int)
+    right, bottom = np.minimum(np.ceil(found[:, 2:].max(axis=0)) + 1, size).astype(int)
+    return int(left), int(top), int(right), int(bottom)
 
 
 def _mips(pixels: np.ndarray) -> list[np.ndarray]:
@@ -75,11 +105,12 @@ class ModelLayers:
             depth_stencil={"format": spy.Format.d32_float, "depth_test_enable": True, "depth_write_enable": True,
                            "depth_func": spy.ComparisonFunc.greater},
             rasterizer={"cull_mode": spy.CullMode.none}, label="placed_models")
-        self._gather = kernels.kernel(SHADER, "gatherSample")
-        self._clear = kernels.kernel(SHADER, "clearLayer")
+        self._gather = kernels.kernel(SHADER, "gatherSamples")
         self._samplers: dict[tuple[int, int], spy.Sampler] = {}
         self._white = self._texture(np.full((1, 1, 4), 255, np.uint8))
         self._size = (0, 0)
+        self._block = (0, 0)
+        self.rect = 0, 0, 0, 0               # The pixels that the last frame's layers hold.
         self.solid = self.glass = self.depth = self._color = self._z = None
         # What the next frames show: (model, 4 x 4 from the model's metres to the scene).
         self.shown: list[tuple[_GpuModel, np.ndarray]] = []
@@ -115,7 +146,10 @@ class ModelLayers:
         textures = [self._white if m.texture is None else self._texture(m.texture) for m in model.materials]
         draws = [(3 * first, 3 * count, model.materials[k], textures[k])
                  for first, count, k in model.parts or [(0, len(model.faces), 0)]]
-        return _GpuModel(vertices, indices, draws, any(d[2].mode == "BLEND" for d in draws))
+        glass = [model.faces[first // 3:(first + count) // 3] for first, count, m, _ in draws if m.mode == "BLEND"]
+        glass = np.concatenate(glass).ravel() if glass else []
+        return _GpuModel(vertices, indices, draws, _corners(model.vertices),
+                         _corners(model.vertices[glass]) if len(glass) else None)
 
     def _ensure(self, width: int, height: int, glass: bool) -> None:
         U = spy.TextureUsage
@@ -128,9 +162,10 @@ class ModelLayers:
             self._size = width, height = max(width, self._size[0]), max(height, self._size[1])
             self.solid = texture(spy.Format.rgba16_float, both, "models_solid", width, height)
             self.depth = texture(spy.Format.rg32_float, both, "models_depth", width, height)
-            self._color = texture(spy.Format.rgba8_unorm, U.shader_resource | U.render_target, "models_color",
-                                  width, height)
-            self._z = texture(spy.Format.d32_float, U.shader_resource | U.depth_stencil, "models_z", width, height)
+            self._block = min(width, BLOCK[0]), min(height, BLOCK[1])
+            drawn = self._block[0] * ACROSS, self._block[1] * (len(SAMPLES) // ACROSS)
+            self._color = texture(spy.Format.rgba8_unorm, U.shader_resource | U.render_target, "models_color", *drawn)
+            self._z = texture(spy.Format.d32_float, U.shader_resource | U.depth_stencil, "models_z", *drawn)
             self.glass = None
         want = self._size if glass else (1, 1)       # Without glass a pixel of nothing is read everywhere.
         if self.glass is None or (glass and self.glass.width < want[0]):
@@ -145,27 +180,40 @@ class ModelLayers:
     def bytes(self) -> int:
         """Memory of the layers, without the models' own."""
         w, h = self._size
-        return 0 if self.solid is None else w * h * 24 + self.glass.width * self.glass.height * 8
+        drawn = 8 * len(SAMPLES) * self._block[0] * self._block[1]
+        return 0 if self.solid is None else w * h * 16 + self.glass.width * self.glass.height * 8 + drawn
 
     def missing_bytes(self, width: int, height: int, models: list[ModelGeometry]) -> int:
         """At most what a frame of this size with these new models takes on top."""
         need = 0
         if width > self._size[0] or height > self._size[1]:
-            need += 32 * max(width, self._size[0]) * max(height, self._size[1])
+            width, height = max(width, self._size[0]), max(height, self._size[1])
+            need += 24 * width * height + 8 * len(SAMPLES) * min(width, BLOCK[0]) * min(height, BLOCK[1])
         for m in models:
             need += 48 * len(m.vertices) + 12 * len(m.faces)
             need += sum(6 * min(t.shape[0], MAX_TEXTURE) * min(t.shape[1], MAX_TEXTURE)
                         for t in (x.texture for x in m.materials) if t is not None)
         return need
 
-    def _draw(self, commands, models, clip, eye, sun, size, glass: bool) -> None:
+    def _draw(self, commands, clip, eye, sun, frame, corner, glass: bool) -> None:
+        """One pass over the block at ``corner`` of a ``frame`` (width, height)."""
         z = {"view": self._z.create_view({}), "depth_load_op": spy.LoadOp.load if glass else spy.LoadOp.clear,
              "depth_store_op": spy.StoreOp.store, "depth_clear_value": 0.0}
         color = {"view": self._color.create_view({}), "load_op": spy.LoadOp.clear, "store_op": spy.StoreOp.store,
                  "clear_value": [0.0, 0.0, 0.0, 0.0]}
+        across, down = self._block
+        views = []
+        for k, (dx, dy) in enumerate(SAMPLES):      # The whole frame each time, cut to the block and shifted.
+            x, y = k % ACROSS * across, k // ACROSS * down
+            views.append({
+                "viewports": [spy.Viewport({"x": x - corner[0] + dx / 16.0, "y": y - corner[1] - dy / 16.0,
+                                            "width": float(frame[0]), "height": float(frame[1])})],
+                "scissor_rects": [spy.ScissorRect({"min_x": x, "min_y": y, "max_x": x + across, "max_y": y + down})]})
         with commands.render_pass("models_glass" if glass else "models_solid",
                                   {"color_attachments": [color], "depth_stencil_attachment": z}) as render:
-            for model, matrix in models:
+            for model, matrix in self.shown:
+                states = [spy.RenderState({**view, "index_buffer": model.indices,
+                                           "index_format": spy.IndexFormat.uint32}) for view in views]
                 for first, count, material, texture in model.draws:
                     if glass and material.mode != "BLEND":
                         continue
@@ -180,35 +228,47 @@ class ModelLayers:
                     cursor.up = spy.float3(*map(float, self.up))
                     cursor.cutoff = {"MASK": material.cutoff, "BLEND": 0.99}.get(material.mode, 0.0)
                     cursor.glass = 1 if glass else 0
-                    render.set_render_state({
-                        "viewports": [spy.Viewport.from_size(*size)],
-                        "scissor_rects": [spy.ScissorRect.from_size(*size)],
-                        "index_buffer": model.indices, "index_format": spy.IndexFormat.uint32})
-                    render.draw_indexed({"vertex_count": count, "start_index_location": first})
+                    for state in states:
+                        render.set_render_state(state)
+                        render.draw_indexed({"vertex_count": count, "start_index_location": first})
 
-    def record(self, commands, camera, width: int, height: int) -> None:
-        """Draw what is shown into the layers, for a pinhole ``camera`` (its lens is not followed)."""
+    def record(self, commands, camera, width: int, height: int) -> bool:
+        """Draw what is shown into the layers, for a pinhole ``camera`` (its lens is not followed). False: no model
+        is in the view, and nothing was drawn."""
         view = np.asarray(camera.view_matrix, np.float64)
         proj = np.asarray(camera.proj_matrix, np.float64)
-        has_glass = any(m.glass for m, _ in self.shown)
-        self._ensure(width, height, has_glass)
         # The project's pixels run down from the top, the graphics pipeline's clip space up; depth is near / z.
         clip = np.zeros((4, 4))
         clip[0], clip[1], clip[2, 3], clip[3] = proj[0], -proj[1], NEAR, proj[3]
+        clip = clip @ view
+
+        def rect(boxes):
+            x, y, w = clip[[0, 1, 3]]
+            pixels = np.array([0.5 * width * (w + x), 0.5 * height * (w - y), w])
+            return screen_rect([box @ (pixels @ matrix).T for box, matrix in boxes], (width, height))
+        covered = rect([(m.box, matrix) for m, matrix in self.shown])
+        if covered is None:
+            return False
+        self.rect = covered
+        panes = [(m.glass_box, matrix) for m, matrix in self.shown if m.glass_box is not None]
+        self._ensure(width, height, bool(panes))
+        panes = rect(panes) or (0, 0, 0, 0)
         eye = -view[:3, :3].T @ view[:3, 3]
         side = np.cross(self.up, [0.0, 1.0, 0.0] if abs(self.up[1]) < 0.9 else [1.0, 0.0, 0.0])
         side /= np.linalg.norm(side)                                # West, where up is z.
         sun = 0.45 * side - 0.55 * np.cross(side, self.up) + 0.75 * self.up
         sun /= np.linalg.norm(sun)
-        frame = dict(thread_count=[width, height, 1], layer_depth=self.depth, frame_dim=spy.uint2(width, height))
+        across, down = self._block
         with commands.marker_group("placed_models"):
-            if not has_glass:
-                commands.dispatch(self._clear, "models_no_glass", layer=self.glass, channel=0, **frame)
-            for k, (dx, dy) in enumerate(SAMPLES):
-                shift = np.eye(4)
-                shift[0, 3], shift[1, 3] = dx / 8.0 / width, dy / 8.0 / height
-                for channel, glass in ((1, False), (0, True))[:2 if has_glass else 1]:
-                    self._draw(commands, self.shown, shift @ clip @ view, eye, sun, (width, height), glass)
-                    commands.dispatch(self._gather, "models_gather", sample_color=self._color, sample_depth=self._z,
-                                      layer=self.glass if glass else self.solid, near=NEAR, channel=channel,
-                                      first=1 if k == 0 else 0, weight=1.0 / len(SAMPLES), **frame)
+            for top in range(covered[1], covered[3], down):
+                for left in range(covered[0], covered[2], across):
+                    w, h = min(across, covered[2] - left), min(down, covered[3] - top)
+                    seen = left < panes[2] and left + w > panes[0] and top < panes[3] and top + h > panes[1]
+                    for glass in (False, True)[:2 if seen else 1]:
+                        self._draw(commands, clip, eye, sun, (width, height), (left, top), glass)
+                        commands.dispatch(self._gather, "models_gather", thread_count=[w, h, 1],
+                                          drawn_color=self._color, drawn_depth=self._z,
+                                          layer=self.glass if glass else self.solid, layer_depth=self.depth,
+                                          corner=spy.uint2(left, top), size=spy.uint2(w, h),
+                                          drawn_block=spy.uint2(across, down), near=NEAR, is_glass=1 if glass else 0)
+        return True

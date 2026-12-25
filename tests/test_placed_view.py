@@ -157,6 +157,61 @@ def test_a_moved_model_is_drawn_where_it_stands(viewer) -> None:
     assert np.allclose(plain, _look(viewer, *SOUTH)[0], atol=1e-6)
 
 
+def test_a_model_that_moves_leaves_no_trail(viewer) -> None:
+    placed = viewer.workspace.placed
+    item = placed.items[0]
+    places = [[-8, 0, 0], [0, 0, 0], [4, 3, 2], [0, -25, 0], [9, 0, 0], [500, 0, 0], [-3, 0, 0]]   # One very near,
+    moved = [(placed.move_to(item, at), _look(viewer, *SOUTH)[0])[1] for at in places]              # one off screen.
+    for at, seen in zip(places, moved, strict=True):
+        placed.move_to(item, at)
+        viewer._models.release()                                    # New layers, which hold nothing yet.
+        assert np.array_equal(seen, _look(viewer, *SOUTH)[0]), at
+
+
+def test_a_model_off_screen_draws_nothing(viewer) -> None:
+    placed = viewer.workspace.placed
+    plain, _ = _look(viewer, *SOUTH, models=False)
+    for at in ([500, 0, 0], [0, -80, 0]):                           # Beside the view, and behind the camera.
+        placed.move_to(placed.items[0], at)
+        assert np.array_equal(plain, _look(viewer, *SOUTH)[0])
+        assert viewer._models.bytes == 0 and viewer._pipeline.rasterizer._model_kernels is None
+
+
+def test_the_blocks_do_not_show_and_the_samples_are_in_their_places(viewer, monkeypatch) -> None:
+    from engine.backend.render import models as drawing
+    whole, _ = _look(viewer, *SOUTH)
+    viewer._models.release()
+    monkeypatch.setattr(drawing, "BLOCK", (37, 23))
+    off = np.abs(whole - _look(viewer, *SOUTH)[0]).max(axis=-1)
+    assert off.max() < 1 / 8 and (off > 1 / 255).sum() <= 5         # A sample right on an edge may fall either way.
+    # A leaning triangle covers each pixel by as many eighths as it has samples inside it.
+    item = viewer.workspace.placed.items[0]
+    corners = np.array([[-5, 0, 0.5], [6, 0, 1.7], [0.7, 0, 6]])
+    item.model = drawing.ModelGeometry(corners.astype(np.float32), np.tile([0, -1, 0], (3, 1)).astype(np.float32),
+                                       np.array([[0, 1, 2]]))
+    item.gpu = None
+    _look(viewer, *SOUTH)
+    layers = viewer._models
+    left, top, right, bottom = layers.rect
+    assert 0 < left < right < SIZE and 0 < top < bottom < SIZE
+    seen = layers.solid.to_numpy()[top:bottom, left:right, 3]
+    eye, target = np.array(SOUTH[0], float), np.array(SOUTH[1], float)
+    ahead = (target - eye) / np.linalg.norm(target - eye)
+    right_, down = np.array([1.0, 0, 0]), np.cross(ahead, [1.0, 0, 0])
+    d = corners - eye
+    on = SIZE / 2 + SIZE / 2 / math.tan(math.radians(20)) * np.stack([d @ right_, d @ down], 1) / (d @ ahead)[:, None]
+    y, x = np.mgrid[top:bottom, left:right] + 0.5
+    want = np.zeros(seen.shape)
+    for dx, dy in drawing.SAMPLES:
+        # The picture is shifted by the sample's place (down is negative dy), so the sample lies the other way.
+        px, py = x - dx / 16, y + dy / 16
+        sides = [(b[0] - a[0]) * (py - a[1]) - (b[1] - a[1]) * (px - a[0]) for a, b in zip(on, np.roll(on, -1, 0), strict=True)]
+        want += np.all(np.array(sides) > 0, axis=0) | np.all(np.array(sides) < 0, axis=0)
+    assert ((want > 0) & (want < 8)).sum() > 100
+    assert (np.abs(seen - want / 8) < 0.01).mean() > 0.995          # But for a sample right on an edge.
+    assert np.abs(seen - want / 8).max() < 0.26
+
+
 def test_a_picture_has_the_view_s_shape_and_the_models(viewer) -> None:
     viewer._view_size = 200.0, 100.0
     viewer.workspace.placed.items[0].placed.visible = False
@@ -168,6 +223,21 @@ def test_a_picture_has_the_view_s_shape_and_the_models(viewer) -> None:
 
 
 # Without a GPU
+
+
+def test_the_rectangle_that_boxes_cover() -> None:
+    from engine.backend.render.models import screen_rect
+
+    def box(x0, y0, x1, y1, near=2.0, far=4.0):                     # Of these pixels at the near side.
+        return np.array([[x * near, y * near, w] for x in (x0, x1) for y in (y0, y1) for w in (near, far)], float)
+    size = 200, 100
+    assert screen_rect([box(50, 40, 60, 50)], size) == (24, 19, 61, 51)         # The far side is seen at half of it.
+    assert screen_rect([box(50, 40, 60, 50), box(150, 60, 190, 90)], size) == (24, 19, 191, 91)
+    assert screen_rect([box(50, 40, 900, 900)], size) == (24, 19, 200, 100)
+    assert screen_rect([], size) is None and screen_rect([box(900, 40, 990, 50)], size) is None
+    assert screen_rect([box(50, 40, 60, 50, near=-2.0, far=-1.0)], size) is None                # Behind the camera,
+    around = np.array([[x, y, w] for x in (-5, 5) for y in (-5, 5) for w in (-2, 2)], float)
+    assert screen_rect([around], size) == (0, 0, 200, 100)                                      # and partly so.
 
 
 def test_a_ray_meets_the_model(tmp_path) -> None:

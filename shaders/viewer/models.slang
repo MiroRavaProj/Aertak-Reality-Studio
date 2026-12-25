@@ -1,6 +1,9 @@
-// Placed 3D models (#160), drawn with the graphics pipeline into colour and depth, a few times at shifted
-// sample places, and gathered into the two layers that rasterize/tile_binned/forward_models.slang blends with the
-// splats: the nearest pane of glass, and the opaque surface behind it.
+// Placed 3D models (#160), drawn with the graphics pipeline into colour and depth, all samples of a block of the
+// frame side by side in one pass, and gathered into the two layers that rasterize/tile_binned/forward_models.slang
+// blends with the splats: the nearest pane of glass, and the opaque surface behind it.
+
+static const uint SAMPLES = 8u;     // As in engine/backend/render/models.py, with ACROSS.
+static const uint ACROSS = 4u;
 
 struct ModelVertex
 {
@@ -67,42 +70,32 @@ float4 modelFragment(Surface s) : SV_Target
 
 [shader("compute")]
 [numthreads(16, 16, 1)]
-void gatherSample(
+void gatherSamples(
     uint3 dtid: SV_DispatchThreadID,
-    Texture2D<float4> sample_color,
-    Texture2D<float> sample_depth,      // near / view depth; 0: nothing
+    Texture2D<float4> drawn_color,
+    Texture2D<float> drawn_depth,       // near / view depth; 0: nothing
     RWTexture2D<float4> layer,
-    RWTexture2D<float2> layer_depth,
-    uniform uint2 frame_dim,
+    RWTexture2D<float2> layer_depth,    // x: glass, y: solid
+    uniform uint2 corner,               // of the block in the frame
+    uniform uint2 size,                 // what the frame needs of it
+    uniform uint2 drawn_block,
     uniform float near,
-    uniform uint channel,               // of layer_depth: 0 glass, 1 solid
-    uniform uint first,
-    uniform float weight)
+    uniform uint is_glass)
 {
-    uint2 p = dtid.xy;
-    if (any(p >= frame_dim)) return;
-    float4 c = sample_color[p];
-    float4 sum = first != 0 ? float4(0.0) : layer[p];
-    float2 depth = layer_depth[p];
-    if (first != 0)
-        depth[channel] = 3.0e38;
-    if (c.a > 0.0)
+    if (any(dtid.xy >= size)) return;
+    float4 sum = float4(0.0);
+    float depth = 3.0e38;
+    for (uint k = 0u; k < SAMPLES; ++k)
     {
-        sum += float4(c.rgb * c.a, c.a) * weight;
-        depth[channel] = min(depth[channel], near / max(sample_depth[p], 1e-30));
+        uint2 p = dtid.xy + drawn_block * uint2(k % ACROSS, k / ACROSS);
+        float4 c = drawn_color[p];
+        if (c.a <= 0.0)
+            continue;
+        sum += float4(c.rgb * c.a, c.a) / float(SAMPLES);
+        depth = min(depth, near / max(drawn_depth[p], 1e-30));
     }
-    layer[p] = sum;
-    layer_depth[p] = depth;
-}
-
-[shader("compute")]
-[numthreads(16, 16, 1)]
-void clearLayer(uint3 dtid: SV_DispatchThreadID, RWTexture2D<float4> layer, RWTexture2D<float2> layer_depth,
-                uniform uint2 frame_dim, uniform uint channel)
-{
-    if (any(dtid.xy >= frame_dim)) return;
-    layer[dtid.xy] = float4(0.0);
-    float2 depth = layer_depth[dtid.xy];
-    depth[channel] = 3.0e38;
-    layer_depth[dtid.xy] = depth;
+    uint2 pixel = corner + dtid.xy;
+    layer[pixel] = sum;
+    // The solid layer comes first, and says that there is no glass until that is drawn.
+    layer_depth[pixel] = is_glass != 0 ? float2(depth, layer_depth[pixel].y) : float2(3.0e38, depth);
 }

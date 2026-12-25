@@ -310,8 +310,8 @@ class Rasterizer(ComputePass):
         if self.depth:
             self._record_depth(contextual)
             return
-        if self.models is not None:
-            self._record_models(camera, contextual)
+        if self.models is not None and self.models.record(self._commands, camera, self.width, self.height):
+            self._record_models(contextual)
             return
         with self._marker_group("rasterize"):
             # One warp per tile, two pixels per lane, two vertically adjacent tiles per workgroup.
@@ -329,11 +329,10 @@ class Rasterizer(ComputePass):
                 gaussian_count_per_pixel=r.gaussian_count_per_pixel,
                 extinction_hardness=contextual.hardness_value)
 
-    def _record_models(self, camera: Camera, contextual: IterationContextualVariables) -> None:
+    def _record_models(self, contextual: IterationContextualVariables) -> None:
         """The forward with placed 3D models: forward_models.slang in place of forward.slang (#160)."""
         if self._model_kernels is None:
             self._model_kernels = self._library.load(self.MODEL_KERNELS)
-        self.models.record(self._commands, camera, self.width, self.height)
         r = self.raster
         with self._marker_group("rasterize_models"):
             self._dispatch(self._model_kernels.forward_models, "forward_models",
@@ -345,6 +344,7 @@ class Rasterizer(ComputePass):
                 sorted_gaussian_ids=self.sorted_values.storage,
                 camera=self.camera_buffer,
                 model_glass=self.models.glass, model_solid=self.models.solid, model_depth=self.models.depth,
+                model_rect=spy.uint4(*self.models.rect),
                 output_image=r.output_image,
                 gaussian_count_per_pixel=r.gaussian_count_per_pixel,
                 extinction_hardness=contextual.hardness_value)
