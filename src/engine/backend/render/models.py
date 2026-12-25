@@ -18,6 +18,7 @@ SHADER = "viewer/models.slang"
 SAMPLES = ((1, -3), (-1, 3), (5, 1), (-3, -5), (-5, 5), (-7, -1), (3, 7), (7, -7))
 NEAR = 1e-3
 MAX_TEXTURE = 4096
+_WRAPS = {33071: spy.TextureAddressingMode.clamp_to_edge, 33648: spy.TextureAddressingMode.mirror_repeat}
 
 
 @dataclass
@@ -26,6 +27,7 @@ class Material:
     texture: np.ndarray | None = None    # (h, w, 4) sRGB bytes.
     mode: str = "OPAQUE"                 # glTF's alphaMode: OPAQUE, MASK or BLEND.
     cutoff: float = 0.5
+    wrap: tuple[int, int] = (10497, 10497)      # As in glTF: 10497 repeats, 33071 clamps, 33648 mirrors.
 
 
 @dataclass
@@ -75,8 +77,7 @@ class ModelLayers:
             rasterizer={"cull_mode": spy.CullMode.none}, label="placed_models")
         self._gather = kernels.kernel(SHADER, "gatherSample")
         self._clear = kernels.kernel(SHADER, "clearLayer")
-        self._sampler = device.create_sampler(address_u=spy.TextureAddressingMode.wrap,
-                                              address_v=spy.TextureAddressingMode.wrap, max_anisotropy=8)
+        self._samplers: dict[tuple[int, int], spy.Sampler] = {}
         self._white = self._texture(np.full((1, 1, 4), 255, np.uint8))
         self._size = (0, 0)
         self.solid = self.glass = self.depth = self._color = self._z = None
@@ -92,6 +93,12 @@ class ModelLayers:
         for level, data in enumerate(mips):
             texture.copy_from_numpy(np.array(data), layer=0, mip=level)   # a copy: PIL's cannot be written to
         return texture
+
+    def _sampler(self, wrap: tuple[int, int]) -> spy.Sampler:
+        if wrap not in self._samplers:
+            u, v = (_WRAPS.get(w, spy.TextureAddressingMode.wrap) for w in wrap)
+            self._samplers[wrap] = self._device.create_sampler(address_u=u, address_v=v, max_anisotropy=8)
+        return self._samplers[wrap]
 
     def upload(self, model: ModelGeometry) -> _GpuModel:
         """Hold the queue scope: this copies to the GPU."""
@@ -164,7 +171,7 @@ class ModelLayers:
                         continue
                     cursor = spy.ShaderCursor(render.bind_pipeline(self._pipeline))
                     cursor.vertices = model.vertices
-                    cursor.base_texture, cursor.base_sampler = texture, self._sampler
+                    cursor.base_texture, cursor.base_sampler = texture, self._sampler(material.wrap)
                     cursor.clip_from_model = spy.float4x4((clip @ matrix).astype(np.float32))
                     cursor.scene_from_model = spy.float4x4(matrix.astype(np.float32))
                     alpha = material.color[3] if material.mode != "OPAQUE" else 1.0

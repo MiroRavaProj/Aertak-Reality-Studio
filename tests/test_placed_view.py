@@ -130,6 +130,23 @@ def test_glass_shows_what_is_behind_it(viewer) -> None:
     assert box[2] > 0.15                                            # both through the blue pane.
 
 
+def test_a_texture_ends_as_its_file_says(viewer) -> None:
+    from engine.backend.render.models import Material, ModelGeometry
+    item = viewer.workspace.placed.items[0]
+    halves = np.full((8, 8, 4), 255, np.uint8)
+    halves[:, :4, 1:3], halves[:, 4:, :2] = 0, 0                    # Red, then blue.
+    corners = np.array([[-4, 0, 1], [4, 0, 1], [4, 0, 5], [-4, 0, 5]], np.float32)     # Shown from u 0 to 2.
+    uv = np.array([[0, 1], [2, 1], [2, 0], [0, 0]], np.float32)
+    seen = {}
+    for name, wrap in (("repeat", 10497), ("clamp", 33071), ("mirror", 33648)):
+        item.model = ModelGeometry(corners, np.tile([0, -1, 0], (4, 1)).astype(np.float32),
+                                   np.array([[0, 1, 2], [0, 2, 3]]), uv, None, [Material(texture=halves, wrap=(wrap, wrap))])
+        item.gpu = None
+        _, at = _look(viewer, *SOUTH)
+        seen[name] = "".join("r" if at(x, 0, 4)[0] > at(x, 0, 4)[2] else "b" for x in (-3, -1, 1, 3))
+    assert seen == {"repeat": "rbrb", "clamp": "rbbb", "mirror": "rbbr"}
+
+
 def test_a_moved_model_is_drawn_where_it_stands(viewer) -> None:
     placed = viewer.workspace.placed
     first, _ = _look(viewer, *SOUTH)

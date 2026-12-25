@@ -52,13 +52,19 @@ def read_model(path: Path) -> ModelGeometry:
         with Image.open(io.BytesIO(binary[start:start + entry["byteLength"]])) as im:
             return np.asarray(im.convert("RGBA"))
 
+    def wrap(reference: dict) -> tuple[int, int]:
+        sampler = gltf["textures"][reference["index"]].get("sampler")
+        how = gltf["samplers"][sampler] if sampler is not None else {}
+        return how.get("wrapS", 10497), how.get("wrapT", 10497)
+
     materials = []
     for m in gltf.get("materials", []):
         pbr = m.get("pbrMetallicRoughness", {})
         materials.append(Material(
             tuple(pbr.get("baseColorFactor", (1.0, 1.0, 1.0, 1.0))),
             picture(pbr["baseColorTexture"]) if "baseColorTexture" in pbr else None,
-            m.get("alphaMode", "OPAQUE"), float(m.get("alphaCutoff", 0.5))))
+            m.get("alphaMode", "OPAQUE"), float(m.get("alphaCutoff", 0.5)),
+            wrap(pbr["baseColorTexture"]) if "baseColorTexture" in pbr else (10497, 10497)))
     materials.append(Material())
     points, normals, uvs, colors, faces, parts = [], [], [], [], [], []
     vertex = face = 0
