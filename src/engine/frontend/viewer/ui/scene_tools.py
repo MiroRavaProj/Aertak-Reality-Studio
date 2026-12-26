@@ -300,7 +300,7 @@ class SceneToolsUI:
         step, bar = size.x + 4 * sc, imgui.calc_text_size("|").x + 4 * sc
         models = [] if ws.placed is None else [
             ("HOUSE", ws.placed.edit and bool(ws.placed.items),
-             "3D models: move and turn the chosen one, for example a planned house" if ws.placed.items
+             "3D models: move, turn and resize the chosen one, for example a planned house" if ws.placed.items
              else "Add a 3D model, for example a planned house", self.placed.toggle)]
         count = len(M.KINDS) + 7 + len(models)
         most = vp.w - 36 * sc
@@ -481,18 +481,18 @@ class SceneToolsUI:
                                   (1.8 if editing else 1.4) * sc)
         if not editing:
             return
-        self._clip_handles(draw, ws.clip_handles(vp), project, sc, ws.gizmo, up,
-                           f"Yaw {ws.clip.yaw_deg:.0f}°   (Ctrl: 15° steps)")
+        self._clip_handles(draw, ws.clip_handles(vp), project, sc)
 
-    def _clip_handles(self, draw, handles, project, sc, g, up, turned: str) -> None:
-        """The handles of a gizmo: axis-coloured face dots, the centre (move) and the rotate knob, with ``turned``
-        while it is turned."""
+    def _clip_handles(self, draw, handles, project, sc) -> None:
+        """Gizmo handles: axis-coloured face dots, the centre (move) and the rotate knob."""
         from imgui_bundle import imgui
         from engine.frontend.viewer import tools as T
         ws = self.ws
+        g = ws.gizmo
+        up = ws.vertical()
         hot = g.active or g.hover
         axis_cols = ((0.95, 0.36, 0.36), (0.42, 0.85, 0.42), (0.38, 0.62, 1.0))
-        top = np.asarray(g.clip.center) + up * float(g.clip.half[2])
+        top = np.asarray(ws.clip.center) + up * float(ws.clip.half[2])
         knob = g.rotate_knob(up)
         r = float(np.linalg.norm(knob - top))
         a, b = M.plane_basis(up)
@@ -531,10 +531,10 @@ class SceneToolsUI:
                 draw.add_circle_filled(pos, rad, self._u32(1.0, 0.8, 0.3, 1.0))
                 draw.add_circle(pos, rad * 0.55, self._u32(0.2, 0.12, 0.0, 0.9), 12, 1.4 * sc)
         if hot is not None:
-            sizes = g.clip.half * 2.0 * ws.scale()
+            sizes = ws.clip.half * 2.0 * ws.scale()
             unit = ws.unit()
             if hot.kind == T.ROTATE:
-                text = turned
+                text = f"Yaw {ws.clip.yaw_deg:.0f}°   (Ctrl: 15° steps)"
             elif hot.kind == T.MOVE:
                 text = "Move   (Shift: up / down)"
             else:

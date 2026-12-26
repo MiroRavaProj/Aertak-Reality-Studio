@@ -168,6 +168,79 @@ def test_a_model_that_moves_leaves_no_trail(viewer) -> None:
         assert np.array_equal(seen, _look(viewer, *SOUTH)[0]), at
 
 
+def _sun(viewer, east, north, up, **settings):
+    """A sky with little light but its sun, in this direction."""
+    from engine.frontend.viewer.light import PLAIN, SkyLight
+    sun = np.array([east, north, up], float) / np.linalg.norm([east, north, up])
+    viewer._skybox = SimpleNamespace(light=SkyLight(sun, np.full(3, 1.0), PLAIN.ambient * 0.3))
+    for name, value in settings.items():
+        setattr(viewer.view_settings, name, value)
+
+
+def test_shadows_fall_away_from_the_sun(viewer) -> None:
+    above = (0, -1, 60), (0, 0, 0)
+    _, bare = _look(viewer, *above, models=False)
+    places = {"west": (-8, 1, 0), "east": (8, 1, 0), "south": (0, -7, 0), "north": (2, 7, 0)}
+
+    def dark():
+        _, at = _look(viewer, *above)
+        return {name for name, p in places.items() if at(*p)[0] < 0.8 * bare(*p)[0]}
+    _sun(viewer, 1, 0, 1)
+    assert dark() == {"west"}
+    _sun(viewer, 0, 1, 1)
+    assert dark() == {"south"}
+    _sun(viewer, 0, 1, 1, sky_turn=90.0)                        # Clockwise: from the north to the east.
+    assert dark() == {"west"}
+    _sun(viewer, 0, 1, 1, sun_height=85.0)
+    assert dark() == set()
+    _sun(viewer, 0, 1, 1, sky_turn=0.0, sun_height=0.0, shadow_strength=0.0)
+    assert dark() == set()
+    _, at = _look(viewer, *above)
+    assert all(np.allclose(at(*p), bare(*p), atol=1e-6) for p in places.values())
+    # Also when only the shadow is in the view.
+    _sun(viewer, 0, 1, 0.5, shadow_strength=1.0)
+    _, bare = _look(viewer, (0, -13, 8), (0, -12, 0), models=False)
+    _, at = _look(viewer, (0, -13, 8), (0, -12, 0))
+    assert viewer._models.rect == (0, 0, 0, 0) and at(0, -11, 0)[0] < 0.8 * bare(0, -11, 0)[0]
+
+
+def test_a_model_is_lit_by_the_sun_and_shades_itself(viewer) -> None:
+    _sun(viewer, 0, -1, 0.2)
+    _, at = _look(viewer, *SOUTH)
+    lit = at(3, -1.5, 2)
+    _sun(viewer, 0, 1, 0.2)
+    _, at = _look(viewer, *SOUTH)
+    assert at(3, -1.5, 2).max() < 0.75 * lit.min()
+    ridge = (0, -20, 30), (0, 0, 4)                             # The west half of a gable roof, from a sun in the east.
+    _sun(viewer, 1, 0, 0.05, shadow_strength=1.0)
+    drawn = viewer._models._draw_shadow
+    count = []
+    viewer._models._draw_shadow = lambda commands: (count.append(viewer._models._map_drawn), drawn(commands))
+    _look(viewer, *ridge)
+    _look(viewer, *SOUTH)
+    assert count == [False, True]                               # Not again for another view.
+    viewer.workspace.placed.items[0].gpu = None                 # Another model in the same place, as after a new unit.
+    _look(viewer, *SOUTH)
+    assert count == [False, True, False]
+
+
+def test_the_sun_is_found_in_a_picture() -> None:
+    from engine.frontend.viewer.light import light, read_light
+    from engine.frontend.viewer.skybox import frame
+    sky = np.full((256, 512, 3), 110, np.uint8)
+    grey = read_light(sky)
+    assert grey.color.max() < 0.01                              # An even sky throws no shadow,
+    assert light(grey, np.eye(3)).shade().min() > 0.99
+    sky[60:68, 380:388] = 255                                   # and this has a sun in the east, 45 degrees high.
+    found = read_light(sky)
+    assert np.allclose(found.sun, [math.sqrt(0.5), 0, math.sqrt(0.5)], atol=0.03) and found.color.min() > 0.5
+    up = found.ambient[0] + found.ambient[3] + 2 * found.ambient[6]
+    assert 0.6 < up.mean() + found.color.mean() * found.sun[2] < 1.1        # White ground in it is nearly white.
+    turned = light(found, frame((0, 0, 1), 90.0), height=30.0)
+    assert np.allclose(turned.sun, [0, -math.cos(math.radians(30)), 0.5], atol=0.03)        # South, clockwise.
+    assert turned.shade().max() < 0.8 < light(found, np.eye(3), shadow=0.0).shade().min()
+
+
 def test_a_model_off_screen_draws_nothing(viewer) -> None:
     placed = viewer.workspace.placed
     plain, _ = _look(viewer, *SOUTH, models=False)
@@ -326,35 +399,91 @@ def test_changes_are_saved_and_those_of_others_taken_over(tmp_path) -> None:
     assert other.items == [] and other.elsewhere == 1
 
 
-def test_the_handles_move_turn_and_set_down(tmp_path) -> None:
+def _from_above(placed, height=60.0):
+    """The view of a camera that looks down on the scene, north up: pixels per metre, and a drag by (right, down)."""
+    from engine.frontend.viewer.tools import view_matrix
+    ws, view = placed.ws, SimpleNamespace(x=0.0, y=0.0, w=400.0, h=400.0)
+    ws.rig.cam.set_from_view_matrix(view_matrix(np.array([0.0, 0.0, height]), (0, 0, -1), (0, -1, 0)))
+
+    def pull(start, by, let_go=True, **keys):
+        assert ws.clip_press(*start, view)
+        for part in (0.5, 1.0):
+            ws.clip_drag(start[0] + part * by[0], start[1] + part * by[1], view, **keys)
+        if let_go:
+            ws.clip_release()
+    return view, 200 / (height * math.tan(math.radians(ws.rig.fovy) / 2)), pull
+
+
+def test_the_handles_move_turn_and_resize(tmp_path) -> None:
     x, y = (g.ravel() for g in np.meshgrid(np.arange(-20, 20, 0.25), np.arange(-20, 20, 0.25)))
     points = np.c_[x, y, np.where(x > 5, 2.0, 0.0)].astype(np.float32)
     placed = _placed(tmp_path, points)
-    item, view = placed.items[0], SimpleNamespace(x=0.0, y=0.0, w=400.0, h=400.0)
-    from engine.frontend.viewer.tools import view_matrix
-    placed.ws.rig.cam.set_from_view_matrix(view_matrix(np.array([0.0, 0.0, 60.0]), (0, 0, -1), (0, -1, 0)))
-    places = {h.kind: at for h, at in placed.handles(view)}
-    assert set(places) == {P.MOVE, P.ROTATE}
-    ws = placed.ws
+    item = placed.items[0]
+    view, metre, pull = _from_above(placed)
+    # The arrow up points at the camera.
+    assert [h.axis for h, p in placed.handles(view) if p is None] == [2]
 
-    def pull(start, by, **keys):
-        assert ws.clip_press(*start, view)
-        ws.clip_drag(start[0] + by[0], start[1] + by[1], view, **keys)
-        ws.clip_release()
-    metre = 200 / (60 * math.tan(math.radians(ws.rig.fovy) / 2))
-    pull(places[P.MOVE], (12 * metre, 0))
-    assert np.allclose(item.xyz, [12, 0, 2], atol=0.05)         # It climbed onto the terrace.
-    before = item.heading
-    knob = {h.kind: at for h, at in placed.handles(view)}[P.ROTATE]
-    pull(knob, (0, 5 * metre))                                  # South on the screen: clockwise from the east.
-    assert 5 < (item.heading - before) % 360 < 90
-    placed.on_ground = False
-    pull({h.kind: at for h, at in placed.handles(view)}[P.MOVE], (-12 * metre * 60 / 58, 0))   # 2 nearer to the camera.
-    assert np.allclose(item.xyz, [0, 0, 2], atol=0.05)
-    placed.edit = False
-    assert placed.handles(view) == [] and not ws.clip_press(200, 200, view)
+    def at(kind, **which):
+        return next(p for h, p in placed.handles(view)
+                    if h.kind == kind and all(getattr(h, k) == v for k, v in which.items()))
+    pull(at(P.MOVE), (12 * metre, 0), let_go=False)
+    assert np.allclose(item.xyz, [12, 0, 2], atol=0.05)         # It climbs onto the terrace while it is dragged.
+    placed.ws.clip_release()
+    pull(at(P.AXIS, axis=1), (0, -2 * metre * 60 / 58))        # Its north.
+    assert np.allclose(item.xyz, [12, 2, 2], atol=0.05)
+    centre = np.array(at(P.MOVE))
+    pull(centre + [0, placed.gizmo.reach * metre * 60 / 58], (-10 * metre, 0))      # The ring, at its south, to the west.
+    assert 20 < item.heading < 90 and np.allclose(item.xyz[:2], [12, 2])            # Clockwise.
+    item.heading = 0.0
+    corner = np.array(at(P.SIZE, signs=(1, 1)))
+    pull(corner, (corner - centre) * 0.5)
+    assert item.placed.scale == pytest.approx(1.5, abs=0.01) and np.allclose(item.xyz[:2], [12, 2])
+    corner = np.array(at(P.SIZE, signs=(1, 1)))
+    pull(corner, (centre - corner) * 0.23, snap=True)
+    assert item.placed.scale == pytest.approx(1.2)
+    # By its own roof, and up with shift: then its height is the user's.
+    placed.move_to(item, [0, 0, 0])
+    item.placed.scale = 1.0
+    high = 60 / (60 - 4.0)
+    pull((200 + 2 * metre, 200 - 1 * metre), (-4 * metre * high, 0))
+    assert np.allclose(item.xyz, [-4, 0, 0], atol=0.4) and placed.on_ground
+    pull((200 - 2 * metre, 200 - 1 * metre), (0, -20), vertical=True)
+    assert abs(item.xyz[2]) > 0.1 and not placed.on_ground
     placed.move_to(item, [500, 0, 0])
     assert not placed.drop(item)
+
+
+def test_a_model_is_moved_from_eye_height(tmp_path) -> None:
+    from engine.frontend.viewer.tools import view_matrix
+    placed = _placed(tmp_path)
+    placed.on_ground, item = False, placed.items[0]
+    ws, view = placed.ws, SimpleNamespace(x=0.0, y=0.0, w=400.0, h=400.0)
+    ws.rig.cam.set_from_view_matrix(view_matrix(np.array([0.0, -30.0, 1.7]), (0, 1, 0), (0, 0, -1)))
+    assert ws.clip_press(180, 190, view)                        # The south wall, where no ray meets the ground near.
+    ws.clip_drag(250, 190, view)
+    assert item.xyz[0] == pytest.approx(70 * 28.5 * math.tan(math.radians(25)) / 200, abs=0.05) and abs(item.xyz[1]) < 1e-9 and item.xyz[2] == 0
+    ws.clip_drag(250, 180, view)
+    assert 0.5 < item.xyz[1] < 5
+
+
+def test_a_change_is_undone_and_a_drag_is_let_go(tmp_path) -> None:
+    placed = _placed(tmp_path)
+    placed.on_ground, item = False, placed.items[0]
+    view, metre, pull = _from_above(placed)
+    assert not placed.undo()
+    pull((200, 200), (5 * metre, 0))
+    pull((200 + 5 * metre, 200), (0, 5 * metre))
+    assert np.allclose(item.xyz, [5, -5, 0], atol=0.01)
+    pull((200 + 5 * metre, 200 + 5 * metre), (40, 40), let_go=False)
+    assert placed.cancel() and np.allclose(item.xyz, [5, -5, 0], atol=0.01) and not placed.cancel()
+    pull((200 + 5 * metre, 200 + 5 * metre), (0, 0))            # Only a click: nothing to undo.
+    assert placed.undo() and np.allclose(item.xyz, [5, 0, 0], atol=0.01)
+    assert placed.undo() and np.allclose(item.xyz, [0, 0, 0]) and not placed.undo()
+    # A click beside it puts the handles away, and then it does not stand in the way of moving the view.
+    assert not placed.click(10, 10, view) and placed.handles(view) == [] and not placed.ws.clip_press(210, 210, view)
+    assert placed.click(210, 190, view) and placed.edit
+    placed.ws.measures.set_tool(M.POLYLINE)                     # A click on its roof is the tool's.
+    assert placed.under(200 + 2 * metre, 200 - metre, view, 1.0) is None
 
 
 def test_studio_brings_in_a_model_and_takes_it_out(tmp_path, monkeypatch) -> None:
@@ -415,6 +544,7 @@ def test_studio_draws_the_section_and_the_handles(gpu_device, tmp_path) -> None:
     bare = frame()
     assert bare[150:250, 150:250].any()                         # The handles and the outline.
     _line(placed, M.POLYLINE, [(-15, -8.5, 0), (15, -8.5, 0)])
+    placed.edit = False                                         # Without its red arrow.
     frame()
     near = frame()
     placed.move_to(placed.items[0], [0, 6, 0])
@@ -424,7 +554,7 @@ def test_studio_draws_the_section_and_the_handles(gpu_device, tmp_path) -> None:
     red = lambda image: int(((image[view][..., 0] > 200) & (image[view][..., 1] < 120)).sum())      # noqa: E731
     assert red(near) > 20 and red(far) == 0                     # 4 m of 4.5 m, and 10 m.
     tools.placed.toggle()
-    assert not placed.edit
+    assert placed.edit
     placed.items.clear()
     tools.placed.toggle()
     assert asked == ["add"]

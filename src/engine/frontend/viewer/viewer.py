@@ -52,8 +52,10 @@ from engine.frontend.viewer.camera import (  # noqa: F401 - re-exported for call
 )
 from engine.frontend.viewer.photo_colours import Look, PhotoColoursPass
 from engine.frontend.viewer.session import ERROR, MODE_HUB, WARN, Session
+from engine.frontend.viewer.light import light as model_light
 from engine.frontend.viewer.skybox import FILTERS as SKY_FILTERS
 from engine.frontend.viewer.skybox import Skybox
+from engine.frontend.viewer.skybox import frame as sky_frame
 from engine.frontend.viewer.skybox import rays as sky_rays
 from engine.frontend.viewer.workspace import Workspace
 from engine.frontend.viewer.ui import InputMap, Panel, Rect
@@ -1071,6 +1073,13 @@ class Viewer:
                 if item.gpu is None:
                     item.gpu = models.upload(item.model)
             models.shown = [(item.gpu, item.matrix()) for item in shown]
+            up = self.workspace.vertical()
+            settings = self.view_settings
+            light = model_light(None if self._skybox is None else self._skybox.light, sky_frame(up, settings.sky_turn),
+                                settings.sun_height, settings.model_brightness, settings.shadow_strength)
+            if light != models.light:
+                models.light, models.up = light, np.asarray(up, np.float64) / np.linalg.norm(up)
+                self._scene_dirty.set()
         return models
 
     def _depth_view(self, enc, width: int, height: int, camera) -> spy.Texture:
@@ -1487,6 +1496,10 @@ class Viewer:
         report_exception(f"[Viewer] {context}", error, self.state)
 
     def _escape(self, mouse: dict) -> None:
+        placed = self.workspace.placed
+        if placed is not None and placed.cancel():
+            mouse.update(captured=False, mode=NAV_NONE, button=None, gizmo=False)
+            return
         mouse.update(captured=False, mode=NAV_NONE)
         measures = self.workspace.measures
         if self.workspace.path.picking:
@@ -1495,6 +1508,13 @@ class Viewer:
             measures.cancel()
         elif measures.tool:
             measures.set_tool("")
+        elif placed is not None:
+            placed.edit = False
+
+    def _undo_placing(self) -> None:
+        placed = self.workspace.placed
+        if self._ctrl_down and placed is not None and placed.gizmo.active is None and not placed.undo():
+            self.state.notify("No move of a 3D model to undo")
 
     def _bookmark_view(self) -> None:
         view = self.workspace.save_view()
@@ -1562,6 +1582,7 @@ class Viewer:
         keys.press(spy.KeyCode.home, self._rig.reset_view)
         keys.press(spy.KeyCode.escape, lambda: self._escape(mouse))
         keys.press(spy.KeyCode.backspace, self.workspace.measures.undo_point)
+        keys.press(spy.KeyCode.z, self._undo_placing)
         keys.press(spy.KeyCode.enter, self.workspace.measures.finish)
         keys.press(spy.KeyCode.b, self._bookmark_view)
         keys.press(spy.KeyCode.k, self._add_path_key)
@@ -1582,6 +1603,8 @@ class Viewer:
                 .document("P", "save frame to PNG")
                 .document("Click (measure tool)", "add a point; double-click / Enter / right-click to finish")
                 .document("Backspace / Esc", "undo last point / cancel the measurement")
+                .document("Click a 3D model", "choose it: drag it to move it, its ring to turn it, a corner to resize it")
+                .document(f"{studio.CTRL}+Z / Esc", "undo the last change of a placed 3D model / let go of it")
                 .document("B", "save the current view")
                 .document("K", "add the current view to the camera path")
                 .document("Space", "play / pause the camera path")
@@ -1944,6 +1967,8 @@ class Viewer:
                 elif clicked and ui is not None and event.button == spy.MouseButton.left and not ctrl:
                     if self.workspace.click_photo(x, y):
                         mouse["last_click"] = 0.0  # A second click must not turn it into a double one.
+                    elif self.workspace.placed is not None and self.workspace.placed.click(x, y, viewport):
+                        mouse["last_click"] = 0.0
                 return
             if event.is_scroll():
                 if over_ui:

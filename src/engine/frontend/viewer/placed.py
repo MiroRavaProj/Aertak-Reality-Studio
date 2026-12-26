@@ -8,20 +8,22 @@ from __future__ import annotations
 import io
 import math
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
 
 from engine.backend.render.models import Material, ModelGeometry
 from engine.frontend.viewer import measure as M
-from engine.frontend.viewer.tools import MOVE, ROTATE, ClipBox, ClipGizmo, Handle
+from engine.frontend.viewer.tools import MOVE, ROTATE, Handle, _line_param, _ray_plane
 from engine.mesh import placed as store
 from engine.mesh.files import read_glb
 
 UP = np.array([0.0, 0.0, 1.0])
 SAVE_AFTER_S = 0.5
 MOST_FACES, MOST_EDGES = 300_000, 60_000
+BODY, AXIS, SIZE = "body", "axis", "size"
+UNDOS = 50
 LIMIT = 4.5                     # The least distance to a boundary until the user says another.
 BOUNDARIES = (M.DISTANCE, M.POLYLINE, M.AREA)
 
@@ -209,6 +211,11 @@ class Item:
     changed_at: float = 0.0              # a change that is not saved yet; 0: none
     gpu: object = None
     distance: tuple | None = None        # what to_boundary found last, and for what
+    hull: np.ndarray = field(init=False)         # its outline seen from above, (n, 3) in its own metres at its base
+
+    def __post_init__(self) -> None:
+        plan = outline(self.model.vertices)
+        self.hull = np.c_[plan, np.zeros(len(plan))]
 
     def matrix(self) -> np.ndarray:
         return store.matrix(self.xyz, self.heading, self.placed.scale)
@@ -218,19 +225,108 @@ class Item:
         return np.asarray(self.placed.size, float) * self.placed.scale
 
 
-class ModelGizmo(ClipGizmo):
-    """The clip box's handles for moving and turning, at the base of a placed model."""
+class ModelGizmo:
+    """The handles of a placed model: its own surface and a cross at its base move it over the ground, three arrows
+    along its sides and up, a ring turns it, the corners of its base make it larger or smaller. They keep a size on
+    screen that can be grabbed, however far the model is."""
+
+    LEAST, MOST = 70.0, 0.4              # The ring's radius: pixels, and a share of the view's shorter side.
+    FLAT = 0.17                          # A ray flatter than this does not say where on the ground it points.
 
     def __init__(self) -> None:
-        super().__init__(ClipBox())
+        self.active: Handle | None = None
+        self.hover: Handle | None = None
+        self.reach = 1.0                 # The ring's radius in the scene, in the last frame.
+        self._start: dict = {}
 
-    def follow(self, item: Item) -> None:
+    def layout(self, item: Item, eye, ahead, tan_half: float, viewport, scale: float = 1.0) -> dict[Handle, np.ndarray]:
+        """Where the handles stand in the scene."""
         size = item.size()
-        self.clip.center, self.clip.yaw_deg = item.xyz.copy(), -item.heading
-        self.clip.half = np.array([size[0] / 2, size[1] / 2, 0.0])
+        radius = 1.25 * max(float(np.hypot(size[0], size[1])) / 2, 1e-9)
+        pixel = 2 * max(float((item.xyz - eye) @ ahead), 1e-9) * tan_half / max(viewport.h, 1.0)
+        self.reach = float(np.clip(radius, self.LEAST * scale * pixel,
+                                   max(self.MOST * min(viewport.w, viewport.h), self.LEAST * scale) * pixel))
+        turn = store.matrix([0, 0, 0], item.heading, 1.0)[:3, :3]
+        corner = np.array([size[0], size[1], 0.0]) / 2 * self.reach / radius
+        out = {Handle(MOVE): item.xyz.copy()}
+        for k, along in enumerate((turn[:, 0], turn[:, 1])):
+            out[Handle(AXIS, k)] = item.xyz + along * 1.4 * self.reach
+        out[Handle(AXIS, 2)] = item.xyz + UP * (min(size[2], 1.2 * self.reach) + 0.5 * self.reach)
+        for signs in ((-1, -1), (1, -1), (1, 1), (-1, 1)):
+            out[Handle(SIZE, signs=signs)] = item.xyz + turn @ (corner * [*signs, 0])
+        return out
 
-    def positions(self, up, *, corners: bool = False):
-        return [(h, p) for h, p in super().positions(up) if h.kind in (MOVE, ROTATE)]
+    def ring(self, item: Item) -> np.ndarray:
+        t = np.linspace(0, 2 * math.pi, 65)
+        return item.xyz + self.reach * np.c_[np.cos(t), np.sin(t), 0 * t]
+
+    def begin(self, handle: Handle, item: Item, eye, ray, at, middle, grabbed: float | None, tan_half, viewport) -> None:
+        """``at``: the mouse and ``middle`` the model's base on screen; ``grabbed``: how far along the ray its surface
+        is, for BODY."""
+        point = item.xyz if grabbed is None else eye + ray * grabbed
+        self.active = handle
+        self._start = dict(xyz=item.xyz.copy(), heading=item.heading, scale=item.placed.scale, at=np.array(at, float),
+                           middle=None if middle is None else np.array(middle[:2], float), height=float(point[2]),
+                           pixel=2 * max(float(np.linalg.norm(point - eye)), 1e-9) * tan_half / max(viewport.h, 1.0),
+                           flat=abs(float(ray[2])) < self.FLAT, vertical=False)
+        self._start["anchor"] = self._anchor(eye, ray)
+
+    def _anchor(self, eye, ray):
+        s, h = self._start, self.active
+        if h.kind == AXIS or s["vertical"]:
+            return _line_param(eye, ray, s["xyz"], self._along())
+        if h.kind == SIZE:
+            return None
+        return _ray_plane(eye, ray, [0.0, 0.0, s["height"]], UP)
+
+    def _along(self) -> np.ndarray:
+        if self.active.kind != AXIS or self.active.axis == 2:
+            return UP
+        return store.matrix([0, 0, 0], self._start["heading"], 1.0)[:3, self.active.axis]
+
+    def drag(self, item: Item, eye, ray, at, right, *, vertical: bool, snap: bool, metres: float) -> bool:
+        """Move, turn or size ``item``. ``right``: of the camera; ``metres``: in a unit of the scene."""
+        s, h, moved = self._start, self.active, np.array(at, float) - self._start["at"]
+        if h.kind in (MOVE, BODY) and vertical != s["vertical"]:        # Shift pressed or let go: go on from here.
+            s.update(xyz=item.xyz.copy(), at=np.array(at, float), vertical=vertical)
+            s["anchor"] = self._anchor(eye, ray)
+            return False
+        if h.kind == SIZE:
+            if s["middle"] is None:
+                return False
+            far = float(np.linalg.norm(s["at"] - s["middle"]))
+            scale = s["scale"] * max(float(np.linalg.norm(np.array(at) - s["middle"])) / max(far, 1.0), 0.01)
+            if snap:
+                scale = max(round(scale * metres, 1), 0.1) / metres
+            item.placed.scale = float(np.clip(scale, 1e-6, 1e6))
+            return True
+        if h.kind == ROTATE:
+            now = None if s["flat"] else _ray_plane(eye, ray, [0.0, 0.0, s["height"]], UP)
+            if now is None or s["anchor"] is None:
+                turned = -0.4 * moved[0]                                # Seen from the side: the near edge follows.
+            else:
+                (x0, y0), (x1, y1) = (s["anchor"] - s["xyz"])[:2], (now - s["xyz"])[:2]
+                turned = math.degrees(math.atan2(y0, x0) - math.atan2(y1, x1))
+            heading = s["heading"] + turned
+            item.heading = (round(heading / 15.0) * 15.0 if snap else heading) % 360.0
+            return True
+        if h.kind == AXIS or vertical:
+            now, along = _line_param(eye, ray, s["xyz"], self._along()), self._along()
+            if now is None or s["anchor"] is None:
+                return False
+            item.xyz = s["xyz"] + along * (now - s["anchor"])
+            return True
+        now = None if s["flat"] else _ray_plane(eye, ray, [0.0, 0.0, s["height"]], UP)
+        if now is None or s["anchor"] is None:       # From eye height: sideways, and away with the mouse going up.
+            ahead = np.cross(UP, right)
+            by = (right * moved[0] - 3 * ahead / max(np.linalg.norm(ahead), 1e-9) * moved[1]) * s["pixel"]
+        else:
+            by = now - s["anchor"]
+        item.xyz = np.array([*(s["xyz"] + by)[:2], item.xyz[2]])
+        return True
+
+    def end(self) -> None:
+        self.active = None
 
 
 class PlacedModels:
@@ -245,7 +341,9 @@ class PlacedModels:
         self.edit = True                 # show the handles
         self.on_ground = True            # after a move over the ground, set it down on it
         self.gizmo = ModelGizmo()
-        self._vertical = False           # the drag in hand changed the height
+        self._before: tuple | None = None        # where the model in hand stood
+        self._undo: list[tuple] = []
+        self._ground: tuple | None = None        # the points around the last ground_under
         self.adding = ""                 # what is being brought in
         self.elsewhere = 0               # models that stand in another alignment's units
         self._bad: dict[str, int] = {}   # what could not be read, not to try it again until it changes
@@ -309,6 +407,30 @@ class PlacedModels:
             if item.changed_at == at:    # Not moved again meanwhile.
                 item.changed_at = 0.0
 
+    def remember(self, item: Item, was: tuple | None = None) -> None:
+        """Keep where a model stands, or stood, for :meth:`undo`: before it is changed."""
+        self._undo = [*self._undo, was or self._state(item)][-UNDOS:]
+
+    @staticmethod
+    def _state(item: Item) -> tuple:
+        return item.placed.id, tuple(item.xyz), item.heading, item.placed.scale
+
+    def _restore(self, was: tuple) -> bool:
+        item = next((i for i in self.items if i.placed.id == was[0]), None)
+        if item is None or self._state(item) == was:
+            return False
+        item.xyz, item.heading, item.placed.scale = np.array(was[1]), was[2], was[3]
+        self.selected = was[0]
+        self.changed(item)
+        return True
+
+    def undo(self) -> bool:
+        """Take back the last move, turn or resize."""
+        while self._undo:
+            if self._restore(self._undo.pop()):
+                return True
+        return False
+
     def changed(self, item: Item) -> None:
         item.changed_at = time.monotonic()
         self.ws.revision += 1
@@ -354,8 +476,14 @@ class PlacedModels:
         points = self.ws.points()
         if points is None:
             return None
-        hull = outline((item.model.vertices @ item.matrix()[:3, :3].T)) + item.xyz[:2]
+        hull = outline(item.hull @ item.matrix()[:3, :3].T) + item.xyz[:2]
         low, high = hull.min(axis=0), hull.max(axis=0)
+        held = self._ground
+        if held is None or held[0] is not points or (low < held[1]).any() or (high > held[2]).any():
+            wide = 2 * (high - low).max()        # While it is dragged, the next places are near.
+            some = points[((points[:, :2] >= low - wide) & (points[:, :2] <= high + wide)).all(axis=1)]
+            held = self._ground = points, low - wide, high + wide, some
+        points = held[3]
         near = points[((points[:, :2] >= low) & (points[:, :2] <= high)).all(axis=1)].astype(np.float64)
         near = near[M._inside_polygon(near[:, 0], near[:, 1], hull[:, 0], hull[:, 1])]
         if len(near) < 10:
@@ -370,48 +498,117 @@ class PlacedModels:
         self.move_to(item, [item.xyz[0], item.xyz[1], height])
         return True
 
-    def handles(self, viewport) -> list[tuple[Handle, tuple[float, float] | None]]:
+    # ---- with the mouse ----
+
+    def _view(self, px, py, viewport) -> tuple:
+        cam = self.ws.rig.cam
+        return (np.asarray(cam.eye, np.float64), np.asarray(self.ws.rig.ray(px, py, viewport), np.float64),
+                math.tan(math.radians(self.ws.rig.fovy) / 2))
+
+    def handles(self, viewport, scale: float = 1.0) -> list[tuple[Handle, tuple[float, float] | None]]:
+        """The handles of the chosen model and where they are on screen."""
         item = self.item
         if not self.edit or item is None or not item.placed.visible:
             return []
-        if self.gizmo.active is None:
-            self.gizmo.follow(item)
+        cam, project = self.ws.rig.cam, self.ws.projector(viewport)
+        places = self.gizmo.layout(item, np.asarray(cam.eye, np.float64), np.asarray(cam.forward, np.float64),
+                                   math.tan(math.radians(self.ws.rig.fovy) / 2), viewport, scale)
+        middle, out = project(item.xyz), []
+        for handle, place in places.items():
+            at = project(place)
+            if at is not None and middle is not None and handle.kind == AXIS and \
+                    math.dist(at[:2], middle[:2]) < 20 * scale:
+                at = None                        # It points at the camera: it lies on the cross and pulls badly.
+            out.append((handle, None if at is None else at[:2]))
+        return out
+
+    def under(self, px: float, py: float, viewport, radius: float) -> Handle | None:
+        """The handle at a place of the view: a knob, else the ring, else the chosen model itself."""
+        item, scale = self.item, radius / 14.0
+        found = [(math.dist(at, (px, py)), h) for h, at in self.handles(viewport, scale) if at is not None]
+        near = min(found, key=lambda f: f[0], default=(math.inf, None))
+        if near[0] <= radius:
+            return near[1]
+        if not found:
+            return None
         project = self.ws.projector(viewport)
-        places = [(h, project(p)) for h, p in self.gizmo.positions(UP)]
-        return [(h, None if q is None else (q[0], q[1])) for h, q in places]
+        ring = [project(p) for p in self.gizmo.ring(item)]
+        lines = np.array([(a[:2], b[:2]) for a, b in zip(ring, ring[1:]) if a is not None and b is not None])
+        if len(lines) and _nearest(np.array([[px, py]], float), lines)[0] <= 0.6 * radius:
+            return Handle(ROTATE)
+        # The model itself, unless a click is for a tool.
+        ws = self.ws
+        if ws.measures.tool or ws.inspect or ws.path.picking:
+            return None
+        eye, ray, _ = self._view(px, py, viewport)
+        return Handle(BODY) if self._hit(item, eye, ray) is not None else None
+
+    @staticmethod
+    def _hit(item: Item, eye, direction) -> float | None:
+        back = np.linalg.inv(item.matrix())
+        return item.target.hit(back[:3, :3] @ eye + back[:3, 3], back[:3, :3] @ direction)
 
     def press(self, px: float, py: float, viewport, radius: float) -> bool:
-        handle = self.gizmo.hit(self.handles(viewport), px, py, radius)
+        handle, item = self.under(px, py, viewport, radius), self.item
         if handle is None:
             return False
         self.ws.rig.leave()
-        self._vertical = False
-        return self.gizmo.begin(handle, self.ws.rig.cam.eye, self.ws.rig.ray(px, py, viewport), UP)
+        eye, ray, tan_half = self._view(px, py, viewport)
+        self._before = self._state(item)
+        self.gizmo.begin(handle, item, eye, ray, (px, py), self.ws.projector(viewport)(item.xyz),
+                         self._hit(item, eye, ray) if handle.kind == BODY else None, tan_half, viewport)
+        return True
 
-    def drag(self, origin, direction, *, vertical: bool, snap: bool) -> None:
-        item = self.item
-        if item is None or not self.gizmo.drag(origin, direction, vertical=vertical, snap=snap):
+    def drag(self, px: float, py: float, viewport, *, vertical: bool, snap: bool) -> None:
+        item, handle = self.item, self.gizmo.active
+        if item is None or handle is None:
             return
-        self._vertical = self._vertical or vertical
-        item.xyz, item.heading = np.array(self.gizmo.clip.center, float), -self.gizmo.clip.yaw_deg % 360.0
+        eye, ray, _ = self._view(px, py, viewport)
+        right = np.asarray(self.ws.rig.cam.right, np.float64)
+        if not self.gizmo.drag(item, eye, ray, (px, py), right, vertical=vertical, snap=snap, metres=self.ws.scale()):
+            return
+        if vertical and handle.kind in (MOVE, BODY) or handle == Handle(AXIS, 2):
+            self.on_ground = False               # Its height is the user's now.
+        elif self.on_ground and handle.kind != ROTATE:
+            height = self.ground_under(item)
+            if height is not None:
+                item.xyz[2] = height
         self.changed(item)
 
     def release(self) -> None:
-        active, item = self.gizmo.active, self.item
+        active, item, was = self.gizmo.active, self.item, self._before
         self.gizmo.end()
-        if active is None or item is None:
+        if active is None or item is None or was is None or self._state(item) == was:
             return
-        if self._vertical:
-            self.on_ground = False       # Its height is the user's now.
-        elif active.kind == MOVE and self.on_ground:
+        if self.on_ground and active.kind == ROTATE:
             self.drop(item)
+        self.remember(item, was)
+        self.changed(item)
+
+    def cancel(self) -> bool:
+        """Let go of the model where it was. False: none is in hand."""
+        if self.gizmo.active is None:
+            return False
+        self.gizmo.end()
+        if self._before is not None:
+            self._restore(self._before)
+        return True
+
+    def click(self, px: float, py: float, viewport) -> bool:
+        """Choose the model at a place of the view and show its handles; beside the models, put the handles away."""
+        eye, ray, _ = self._view(px, py, viewport)
+        hits = [(t, item) for item in self.shown() if (t := self._hit(item, eye, ray)) is not None]
+        if not hits:
+            self.edit = False
+            return False
+        self.selected, self.edit = min(hits, key=lambda h: h[0])[1].placed.id, True
+        return True
 
     def pick(self, eye, direction) -> float | None:
         """The distance along a ray to the first placed model."""
         best = None
         for item in self.shown():
-            back = np.linalg.inv(item.matrix())
-            t = item.target.hit(back[:3, :3] @ eye + back[:3, 3], back[:3, :3] @ direction)
+            t = self._hit(item, eye, direction)
             if t is not None and (best is None or t < best):
                 best = t
         return best

@@ -345,6 +345,7 @@ class Rasterizer(ComputePass):
                 camera=self.camera_buffer,
                 model_glass=self.models.glass, model_solid=self.models.solid, model_depth=self.models.depth,
                 model_rect=spy.uint4(*self.models.rect),
+                **self.models.shadow,
                 output_image=r.output_image,
                 gaussian_count_per_pixel=r.gaussian_count_per_pixel,
                 extinction_hardness=contextual.hardness_value)
