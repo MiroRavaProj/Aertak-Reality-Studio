@@ -130,8 +130,8 @@ class ModelLayers:
                 depth_stencil={"format": spy.Format.d32_float, "depth_test_enable": True, "depth_write_enable": True,
                                "depth_func": spy.ComparisonFunc.greater},
                 rasterizer={"cull_mode": spy.CullMode.none}, label=label)
-        metal = device.info.type == spy.DeviceType.metal
-        self._pipeline = pipeline("modelVertexUncut" if metal else "modelVertex", "modelFragment",
+        vulkan = device.info.type == spy.DeviceType.vulkan
+        self._pipeline = pipeline("modelVertex" if vulkan else "modelVertexUncut", "modelFragment",
                                   [{"format": spy.Format.rgba8_unorm}], "placed_models")
         self._shadow_pipeline = pipeline("shadowVertex", "shadowFragment", [], "placed_models_shadow")
         self._gather = kernels.kernel(SHADER, "gatherSamples")

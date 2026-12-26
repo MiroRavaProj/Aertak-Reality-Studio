@@ -94,7 +94,8 @@ CutSurface modelVertex(uint index: SV_VertexID, uint which: SV_InstanceID)
     return o;
 }
 
-// The same without clip distances, which Slang cannot write for Metal yet: modelFragment cuts.
+// The same without clip distances, a little slower where the models fill the view: modelFragment cuts. Slang cannot
+// write them for Metal yet, and takes only an array of them, which has more registers than Direct3D 12 allows.
 [shader("vertex")]
 Surface modelVertexUncut(uint index: SV_VertexID, uint which: SV_InstanceID)
 {
