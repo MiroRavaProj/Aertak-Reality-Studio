@@ -135,7 +135,10 @@ class ViewportSettings:
     training_fps: int = 30
     background: int = 0
     sky: str = ""  # One of SKIES, or the path of a 360-degree image; "" shows the background above.
-    sky_turn: float = 0.0
+    sky_turn: float = 0.0  # Turns its sun too, and without a sky the light on the placed 3D models.
+    sun_height: float = 0.0  # Degrees over the horizon, for the placed models; 0: as in the sky.
+    model_brightness: float = 1.0
+    shadow_strength: float = 1.0
     show_stats: bool = True
     show_gizmo: bool = True
     show_hints: bool = True

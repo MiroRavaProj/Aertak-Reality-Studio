@@ -10,12 +10,14 @@ import math
 import numpy as np
 
 from engine.frontend.viewer import measure as M
-from engine.frontend.viewer.placed import BOUNDARIES, UP, outline
+from engine.frontend.viewer.placed import AXIS, BODY, BOUNDARIES, MOVE, ROTATE, SIZE
 
 NOT_METRES = ("The photos have no GPS and no length was calibrated: the numbers are in the scene's own units, not in "
-              "metres. Measure a length you know, press Set as true length, then Match the scene.")
+              "metres. Measure a length you know, press Set as true length, then True size here.")
 NO_SURVEY = ("For planning only, not a legal survey: the distance is as good as the photos' GPS, the line you drew and "
              "the place you gave the model.")
+YELLOW, WHITE = (1.0, 0.8, 0.3), (1.0, 1.0, 1.0)
+AXES = (0.95, 0.36, 0.36), (0.42, 0.85, 0.42), (0.38, 0.62, 1.0)     # East, north and up of the model.
 
 
 class PlacedUI:
@@ -46,14 +48,9 @@ class PlacedUI:
                 if a is not None and b is not None:
                     draw.add_line(imgui.ImVec2(a[0], a[1]), imgui.ImVec2(b[0], b[1]), color, width * sc)
 
-        item = placed.item
-        handles = placed.handles(vp)
+        handles = placed.handles(vp, sc)
         if handles:
-            hull = outline(item.model.vertices @ item.matrix()[:3, :3].T) + item.xyz[:2]
-            base = np.c_[hull, np.full(len(hull), item.xyz[2])]
-            line([*base, base[0]], u32(1.0, 0.8, 0.3, 0.85), 1.4)
-            self.tools._clip_handles(draw, handles, project, sc, placed.gizmo, UP,
-                                     f"Turn: {item.heading:.0f}°   (Ctrl: 15° steps)")
+            self._handles(draw, placed, handles, line)
         for item in placed.shown():
             found = placed.to_boundary(item)
             if found is None:
@@ -69,12 +66,66 @@ class PlacedUI:
             if middle is not None:
                 self._label(draw, middle, self._length(gap), color)
 
-    def _label(self, draw, at, text: str, color) -> None:
+    def _handles(self, draw, placed, handles, line) -> None:
+        """The handles of the chosen model, and beside the mouse what the one under it does or has done."""
+        from imgui_bundle import imgui
+        item, gizmo, u32, sc = placed.item, placed.gizmo, self.tools._u32, self.st.scale
+        hot = gizmo.active or gizmo.hover
+        kind = None if hot is None else hot.kind
+        base = item.hull @ item.matrix()[:3, :3].T + item.xyz
+        line([*base, base[0]], u32(*YELLOW, 0.95 if kind == BODY else 0.7), 2.4 if kind == BODY else 1.4)
+        ring = gizmo.ring(item)
+        line(ring, u32(0, 0, 0, 0.45), 5.5 if kind == ROTATE else 4.5)
+        line(ring, u32(*YELLOW, 1.0 if kind == ROTATE else 0.8), 3.2 if kind == ROTATE else 2.2)
+        middle = next((at for h, at in handles if h.kind == MOVE), None)
+        for handle, at in handles:
+            if at is None:
+                continue
+            on = hot == handle
+            pos, r = imgui.ImVec2(*at), (8.0 if on else 6.0) * sc
+            if handle.kind == AXIS and middle is not None:
+                color, ahead = AXES[handle.axis], np.subtract(at, middle)
+                ahead = ahead / max(float(np.linalg.norm(ahead)), 1e-6)
+                side, tip = np.array([-ahead[1], ahead[0]]), np.array(at) + ahead * 1.6 * r
+                draw.add_line(imgui.ImVec2(*middle), pos, u32(0, 0, 0, 0.45), 4.5 * sc)
+                draw.add_line(imgui.ImVec2(*middle), pos, u32(*color, 1.0 if on else 0.85), (3.2 if on else 2.2) * sc)
+                for grown, shade in ((1.35, u32(0, 0, 0, 0.55)), (1.0, u32(*color, 1.0))):
+                    draw.add_triangle_filled(imgui.ImVec2(*(tip + ahead * (grown - 1) * r)),
+                                             imgui.ImVec2(*(np.array(at) + side * grown * r)),
+                                             imgui.ImVec2(*(np.array(at) - side * grown * r)), shade)
+            elif handle.kind == SIZE:
+                for half, shade in ((r + 1.5 * sc, u32(0, 0, 0, 0.6)), (r * 0.9, u32(*(YELLOW if on else WHITE), 1.0))):
+                    draw.add_rect_filled(imgui.ImVec2(at[0] - half, at[1] - half),
+                                         imgui.ImVec2(at[0] + half, at[1] + half), shade, 2 * sc)
+        if middle is not None:
+            at, on = imgui.ImVec2(*middle), kind == MOVE
+            draw.add_circle_filled(at, 9.5 * sc, u32(0, 0, 0, 0.5))
+            draw.add_circle_filled(at, (6.5 if on else 5.0) * sc, u32(*(YELLOW if on else WHITE), 1.0))
+        if hot is None:
+            return
+        moving = gizmo.active is not None
+        if kind == ROTATE:
+            text = f"Heading {item.heading:.1f}°" if moving else "Drag to turn   (Ctrl: 15° steps)"
+        elif kind == SIZE:
+            size = item.size() * self.ws.scale()
+            text = (" x ".join(f"{v:,.2f}" for v in size) + f" {self.ws.unit()}   {item.placed.scale * self.ws.scale():.0%}"
+                    if moving else "Drag to resize   (Ctrl: 10% steps)")
+        elif moving:
+            gone = (item.xyz - np.array(placed._before[1])) * self.ws.scale()
+            text = f"{M.format_length(float(np.hypot(*gone[:2])), self.ws.unit())} along the ground, " \
+                   f"{gone[2]:+.2f} {self.ws.unit()} up"
+        else:
+            text = ("Drag to raise or lower" if hot.axis == 2 else "Drag along this side of the model"
+                    ) if kind == AXIS else "Drag to move   (Shift: up / down)"
+        m = imgui.get_mouse_pos()
+        self._label(draw, (m.x + 16 * sc, m.y + 40 * sc), text, YELLOW, left=True)
+
+    def _label(self, draw, at, text: str, color, left: bool = False) -> None:
         from imgui_bundle import imgui
         st, sc, u32 = self.st, self.st.scale, self.tools._u32
         imgui.push_font(st.font_bold, st.font_size * 0.85)
         size = imgui.calc_text_size(text)
-        x, y = at[0] - size.x / 2, at[1] - size.y - 8 * sc
+        x, y = at[0] if left else at[0] - size.x / 2, at[1] - size.y - 8 * sc
         box = imgui.ImVec2(x - 6 * sc, y - 3 * sc), imgui.ImVec2(x + size.x + 6 * sc, y + size.y + 3 * sc)
         draw.add_rect_filled(*box, u32(0.06, 0.065, 0.08, 0.82), 5 * sc)
         draw.add_rect(*box, u32(*color, 0.8), 5 * sc)
@@ -116,12 +167,44 @@ class PlacedUI:
             if imgui.selectable(f"{item.placed.name}##name", item is placed.item)[0]:
                 placed.selected = item.placed.id
             imgui.pop_id()
+        if placed.shown():
+            self._light()
         item = placed.item
         if item is not None:
             imgui.push_id(item.placed.id)
             self._chosen(placed, item)
             self._distance(placed, item)
             imgui.pop_id()
+
+    def _light(self) -> None:
+        """The sky, its sun and the shadows. The settings are the view's own, so the sky behind is turned too."""
+        from imgui_bundle import imgui
+        from engine.frontend.viewer.ui.studio import _label
+        st, s = self.st, self.st.settings
+        imgui.separator_text("Light and shadows")
+        self._row("Sky")
+        st._background_combo()
+        self.tools._tip("The models are lit by this sky and its sun. Without a sky the sun stands in the south-west.")
+        self._row("Turn the sun")
+        st._sky_turn_slider()
+        self.tools._tip("Turns the sky with its sun. Match it to the shadows in the photos.")
+
+        def slider(caption, value, low, high, text, tip):
+            self._row(caption)
+            changed, new = imgui.slider_float(f"##{caption}", value, low, high, text,
+                                              imgui.SliderFlags_.always_clamp.value)
+            self.tools._tip(tip)
+            return float(new) if changed else value
+        s.sun_height = slider("Sun height", s.sun_height, 0.0, 90.0, "%.0f°" if s.sun_height >= 0.5 else "As in the sky",
+                              "Height of the sun for the models' light and shadows. At the left end: as in the sky.")
+        s.model_brightness = slider("Brightness", s.model_brightness, 0.3, 2.0, "%.2f",
+                                    "Of the light on the models, to match the photos")
+        s.shadow_strength = slider("Shadows", s.shadow_strength, 0.0, 1.0,
+                                   "%.2f" if s.shadow_strength > 0.005 else "Off",
+                                   "How dark the models' shadows are, on themselves and on the scene")
+        if (s.sun_height, s.model_brightness, s.shadow_strength) != (0.0, 1.0, 1.0) and st._button(
+                _label(self.tools._icon("ROTATE_LEFT"), "Light as in the sky")):
+            s.sun_height, s.model_brightness, s.shadow_strength = 0.0, 1.0, 1.0
 
     def _row(self, caption: str) -> None:
         from imgui_bundle import imgui
@@ -155,13 +238,15 @@ class PlacedUI:
         if changed and name.strip():
             p.name = name
             placed.changed(item)
-        _, placed.edit = imgui.checkbox("Move with handles in the view", placed.edit)
+        _, placed.edit = imgui.checkbox("Move, turn and resize in the view", placed.edit)
         if placed.edit:
-            st._dim("Drag the centre to move it (Shift: up/down), the yellow knob to turn it (Ctrl: 15° steps).")
+            st._dim("Drag the model to move it (Shift: up/down), an arrow for one direction, the ring to turn it, a "
+                    "corner to resize it. Ctrl: steps. Esc: let go. Ctrl+Z: undo.")
         on, placed.on_ground = imgui.checkbox("Keep it on the ground", placed.on_ground)
         if on and placed.on_ground:
+            placed.remember(item)
             placed.drop(item)
-        self.tools._tip("After a move, the base goes to the middle height of the ground under the model. On a slope one "
+        self.tools._tip("While it is moved, the base goes to the middle height of the ground under the model. On a slope one "
                         "side then stands in the ground and the other above it.")
         st._buttons_row([
             (_label(icon("ARROWS_DOWN_TO_LINE"), "Drop to ground"), True, lambda: self._drop(placed, item)),
@@ -173,15 +258,18 @@ class PlacedUI:
         for k, caption in enumerate(("East", "North", "Height") if mapped else ("X", "Y", "Height ")):
             new = self._number(caption, world[k], step, "%.2f" if mapped else "%.3f")
             if new is not None:
+                placed.remember(item)
                 item.xyz[k] += new - world[k]
                 placed.on_ground = placed.on_ground and k < 2
                 placed.changed(item)
         new = self._number("Heading", item.heading, 1.0, "%.1f°")
         if new is not None:
+            placed.remember(item)
             item.heading = new % 360.0
             placed.changed(item)
         new = self._number("Scale", p.scale, 0.01, "%.4f")
         if new is not None and 1e-6 <= new <= 1e6:
+            placed.remember(item)
             p.scale = new
             placed.changed(item)
         size = item.size() * ws.scale()
@@ -190,8 +278,9 @@ class PlacedUI:
                               ("", f"{p.triangles:,} triangles")])
         if not ws.metric:
             st._colored(self._amber(), NOT_METRES)
-        elif ws.measures.calibrated and st._button(
-                "Match the scene", tooltip="Set the scale so that the model's metres are the metres of the calibration"):
+        elif abs(p.scale * ws.scale() - 1.0) > 1e-4 and st._button(
+                "True size", tooltip="Set the scale so that the model's metres are the metres of the scene"):
+            placed.remember(item)
             p.scale = 1.0 / ws.scale()
             placed.changed(item)
         self._row("File unit")
@@ -214,6 +303,7 @@ class PlacedUI:
             placed.remove(item)
 
     def _drop(self, placed, item) -> None:
+        placed.remember(item)
         if not placed.drop(item):
             self.ws._notify("There is no ground under the model here")
 

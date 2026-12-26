@@ -85,7 +85,7 @@ def _present(device, pixels, camera, alpha: float = 0.0, shown: str | None = "x"
                                   usage=spy.TextureUsage.shader_resource | spy.TextureUsage.copy_destination)
     model.copy_from_numpy(np.full((h, w, 4), (0.4 * alpha, 0, 0, alpha), np.float32))
     box = skybox.Skybox(device, ready=lambda: None, problem=lambda text: None)
-    box._asked, box._read = "x", ("x", pixels)
+    box._asked, box._read = "x", ("x", pixels, None)
     encoder = device.create_command_encoder()
     texture = box.texture(encoder, shown)
     presenter.record(encoder, source=model, src_size=(w, h), viewport=Rect(0, 0, w, h), has_scene=True, background=1,

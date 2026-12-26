@@ -411,18 +411,22 @@ The distances you see are as exact as the model of the site. For a rule about a 
 **3D models** under Viewer tools, or the house in the view's toolbar, puts a 3D model from another program, for example a planned house, among the splats. Trees and buildings in front of it hide it, and it hides what is behind it.
 
 1. **Add 3D model...** takes a GLB, glTF, OBJ, DAE, STL, PLY, 3MF or OFF file. Studio copies it into the project and sets it on the ground in the middle of the view.
-2. Drag the centre to move it (**Shift**: up or down) and the yellow knob to turn it (**Ctrl**: 15° steps). **Keep it on the ground** sets it down again after each move, at the middle height of the ground under it: on a slope one side then stands in the ground and the other above it. East, North, Height, Heading and Scale take exact numbers.
+2. Click the model and drag it over the ground (**Shift**: up or down). Drag an arrow to move it along one of its sides or straight up, the yellow ring to turn it (**Ctrl**: 15° steps) and a white corner to resize it (**Ctrl**: 10 % steps). A label beside the mouse shows how far, the heading or the size. **Esc** lets go and puts it back, **Ctrl+Z** undoes, and a click beside the model hides the handles. **Keep it on the ground** makes it follow the ground while you move it, at the middle height of the ground under it: on a slope one side then stands in the ground and the other above it. East, North, Height, Heading and Scale take exact numbers.
 3. Check **Size**. Many files do not say their unit. Correct **File unit** when the house is a hundred times too large or small, and **File up axis** when it lies on its side.
 
 The eye next to a name hides a model, and **Remove from the project** moves the project's copy to the Recycle Bin.
 
 **Distance to a boundary.** Draw the edge of the plot with the polyline, distance or area tool, choose it under **Boundary** and set **At least**, for example 4.5 m. The view shows the shortest level distance from the model's outline, seen from above with its roof overhangs, while you move it: green when it is far enough, red when it is too close. Everything in the file counts, so a terrace or a flat garden plate around the house is measured too: to measure from the walls or the roof, export the house without it. This is for planning, not a legal survey: it is only as good as the photos' GPS, the line you drew and the place you gave the model.
 
-**Without GPS** the numbers are in the scene's own units, not in metres. Measure a length you know, press **Set as true length**, then **Match the scene** in the 3D models section. The model then belongs to that alignment only.
+**Without GPS** the numbers are in the scene's own units, not in metres. Measure a length you know, press **Set as true length**, then **True size** in the 3D models section. The same button undoes a resize. The model then belongs to that alignment only.
 
 **Pictures and videos.** **File > Save picture of the view...** saves what the 3D view shows, with the background, up to 7680 pixels wide; the width is under **Export & compare**. Tour and camera path videos show the models too. Orthophotos, surface models, meshes and the photo check never do: they show what was photographed.
 
-The models are lit by a plain daylight and cast no shadow. Behind one pane of glass a second one is not seen, and the depth view leaves the models out.
+**Light and shadows.** The sky you choose lights the models: its sun, found in the picture, and the soft light of the rest. The models throw shadows on the scene, on each other and on themselves. **Turn the sun** turns the sky with its sun: match it to the shadows in the photos. **Sun height**, **Brightness** and **Shadows** change the light by hand, and **Light as in the sky** sets these three back. An overcast sky gives soft light and hardly a shadow. Without a sky the sun stands in the south-west.
+
+This sun is not worked out from the date and place, so it is no study of sun and shade. The photos keep the shadows they were taken with, and trees and buildings of the scene throw none on the models. Glass throws no shadow, and on falling ground a shadow ends two model heights below the model. The browser's 3D view keeps its plain light, without these shadows.
+
+Behind one pane of glass a second one is not seen, and the depth view leaves the models out.
 
 ## Adding a tool
 

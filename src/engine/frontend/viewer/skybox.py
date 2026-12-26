@@ -9,6 +9,8 @@ from pathlib import Path
 import numpy as np
 import slangpy as spy
 
+from engine.frontend.viewer.light import SkyLight, read_light
+
 WIDEST = 4096  # A wider picture is made smaller: 32 MB of video memory at most.
 SKIES = Path(__file__).with_name("skies")  # From Poly Haven (CC0), see NOTICE.md.
 FILTERS = [("360-degree image", "*.jpg;*.jpeg;*.png;*.hdr;*.tif;*.tiff;*.webp;*.bmp")]
@@ -37,44 +39,50 @@ def read_panorama(path: str | Path) -> np.ndarray:
     return np.ascontiguousarray(cv2.cvtColor(image, cv2.COLOR_BGR2RGBA))
 
 
-def rays(camera, up, turn: float = 0.0) -> np.ndarray:
-    """Where the camera looks, in the sky's frame (east, north, up): the direction at the view's top left
-    corner, and how it changes to the right and to the bottom edge (3 x 3, one per row). ``turn`` degrees turn
-    the sky clockwise, seen from above."""
-    proj, view = np.asarray(camera.proj_matrix, np.float64), np.asarray(camera.view_matrix, np.float64)[:3, :3]
+def frame(up, turn: float = 0.0) -> np.ndarray:
+    """The sky's east, north and up in the scene (3 x 3, one per row). ``turn`` degrees turn the sky clockwise, seen
+    from above."""
     up = np.asarray(up, np.float64) / np.linalg.norm(up)
     north = np.eye(3)[1] if abs(up[1]) < 0.9 else np.eye(3)[2]
     north = north - up * (north @ up)
     north /= np.linalg.norm(north)
     east, a = np.cross(north, up), np.radians(turn)
-    frame = np.stack([np.cos(a) * east - np.sin(a) * north, np.sin(a) * east + np.cos(a) * north, up])
+    return np.stack([np.cos(a) * east - np.sin(a) * north, np.sin(a) * east + np.cos(a) * north, up])
+
+
+def rays(camera, up, turn: float = 0.0) -> np.ndarray:
+    """Where the camera looks, in the sky's :func:`frame`: the direction at the view's top left corner, and how it
+    changes to the right and to the bottom edge (3 x 3, one per row)."""
+    proj, view = np.asarray(camera.proj_matrix, np.float64), np.asarray(camera.view_matrix, np.float64)[:3, :3]
     corners = np.array([[-1.0, -1.0], [1.0, -1.0], [-1.0, 1.0]])
-    look = np.c_[(corners - proj[:2, 2]) / [proj[0, 0], proj[1, 1]], np.ones(3)] @ view @ frame.T
+    look = np.c_[(corners - proj[:2, 2]) / [proj[0, 0], proj[1, 1]], np.ones(3)] @ view @ frame(up, turn).T
     return np.stack([look[0], look[1] - look[0], look[2] - look[0]])
 
 
 class Skybox:
-    """The sky's texture. Pictures are read on a thread of their own; until then the last one stays."""
+    """The sky's texture, and its light. Pictures are read on a thread of their own; until then the last one stays."""
 
     def __init__(self, device: spy.Device, *, ready: Callable[[], None], problem: Callable[[str], None]) -> None:
         self._device, self._ready, self._problem = device, ready, problem
         self._shown: str | None = None
         self._asked: str | None = None
-        self._read: tuple[str, np.ndarray | None] | None = None
+        self._read: tuple[str, np.ndarray | None, SkyLight | None] | None = None
         self._texture: spy.Texture | None = None
+        self.light: SkyLight | None = None       # None: no sky
 
     def texture(self, encoder: spy.CommandEncoder, source: str | None) -> spy.Texture | None:
         """The texture for ``source`` (a file, None for no sky), uploaded with ``encoder`` when it is new.
         Called by the window's thread only."""
         if source is None:
-            self._shown = self._asked = self._texture = None
+            self._shown = self._asked = self._texture = self.light = None
             return None
         if source != self._shown and source != self._asked:
             self._asked = source
             threading.Thread(target=self._load, args=(source,), name="skybox", daemon=True).start()
         done = self._read
         if done is not None and done[0] == self._asked:
-            self._read, self._asked, self._shown, pixels = None, None, done[0], done[1]
+            self._read, self._asked = None, None
+            self._shown, pixels, self.light = done
             self._texture = None
             if pixels is not None:
                 self._texture = self._device.create_texture(
@@ -85,11 +93,12 @@ class Skybox:
         return self._texture
 
     def _load(self, source: str) -> None:
-        pixels = None
+        pixels = light = None
         try:
             pixels = read_panorama(source)
+            light = read_light(pixels)
         except Exception as error:  # noqa: BLE001 - the view goes on with a plain background
             self._problem(f"The sky image {Path(source).name} cannot be shown: {error}")
         if source == self._asked:
-            self._read = source, pixels
+            self._read = source, pixels, light
             self._ready()

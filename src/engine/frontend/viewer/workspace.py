@@ -333,7 +333,7 @@ class Workspace:
     def clip_drag(self, px: float, py: float, viewport, *, vertical: bool = False,
                   snap: bool = False) -> None:
         if self.placed is not None and self.placed.gizmo.active is not None:
-            self.placed.drag(self.rig.cam.eye, self.rig.ray(px, py, viewport), vertical=vertical, snap=snap)
+            self.placed.drag(px, py, viewport, vertical=vertical, snap=snap)
             return
         if self.gizmo.drag(self.rig.cam.eye, self.rig.ray(px, py, viewport),
                            vertical=vertical, snap=snap):
@@ -354,7 +354,7 @@ class Workspace:
         self.gizmo.hover = (self.gizmo.hit(self.clip_handles(viewport), px, py, radius)
                             if self.clip_editing else None)
         if self.placed is not None:
-            self.placed.gizmo.hover = self.placed.gizmo.hit(self.placed.handles(viewport), px, py, radius)
+            self.placed.gizmo.hover = self.placed.under(px, py, viewport, radius)
 
     def plan_ray(self, point) -> tuple[np.ndarray, np.ndarray]:
         """A straight-down ray through a plan point (minimap editing reuses the 3D gizmo)."""

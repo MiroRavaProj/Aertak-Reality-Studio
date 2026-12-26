@@ -1,12 +1,15 @@
 // The tile-binned forward with placed 3D models (#160): the blend of forward.slang, which it replaces only when
 // a placed model is shown, with the models' surfaces (shaders/viewer/models.slang) put into each pixel's front to
 // back order by their view depth. A splat in front of a wall covers it by its own alpha, so leaves and fences stay
-// soft; behind an opaque surface the blend ends. forward.slang itself is unchanged.
+// soft; behind an opaque surface the blend ends. The splats in the models' shadow are darkened by as much as the
+// sun is of the light on level ground, each at its own depth in the pixel: haze before the ground stays lit.
+// forward.slang itself is unchanged.
 
 #include "../../common/types.slang"
 #include "../../common/math.slang"
 #include "../../primitives/gaussian/eval.slang"
 #include "../../primitives/gaussian/blend.slang"
+#include "../../viewer/shadow.slang"
 #include "blend_forward.slang"
 #include "common/execution.slang"
 
@@ -28,6 +31,16 @@ void forwardRasterizeModels(
     Texture2D<float4> model_solid,
     Texture2D<float2> model_depth,
     uniform uint4 model_rect,           // left, top, right, bottom: the pixels where the three hold this frame
+    Texture2D<float> shadow_map,
+    uniform uint4 shadow_rect,          // the pixels that a shadow can reach
+    // A pixel's place at view depth 1 is corner + x right + y down, from the eye; in the map's texels and height,
+    // and in w the height above the lowest place that a shadow reaches.
+    uniform float4 shadow_eye,
+    uniform float4 shadow_corner,
+    uniform float4 shadow_right,
+    uniform float4 shadow_down,
+    uniform float3 shadow_shade,        // what is left of a splat's colour in full shadow
+    uniform float shadow_bias,
     RWTexture2D<float4> output_image,
     RWTexture2D<uint> gaussian_count_per_pixel,
     uniform float extinction_hardness)
@@ -61,6 +74,8 @@ void forwardRasterizeModels(
     compositor.hardness = extinction_hardness;
     float2 center = float2(pixel) + 0.5;
     float3 color = float3(0.0);
+    bool reached = all(pixel >= shadow_rect.xy) && all(pixel < shadow_rect.zw);
+    float4 ahead = shadow_corner + center.x * shadow_right + center.y * shadow_down;
     float transmittance = 1.0;
     uint processed = 0u;
     for (uint i = 0u; i < tile_count && transmittance >= BLEND_T_EARLY_BREAK; ++i)
@@ -78,7 +93,14 @@ void forwardRasterizeModels(
         }
         if (transmittance < BLEND_T_EARLY_BREAK)
             break;
-        color += primitive.color() * compositor.weight(alpha) * transmittance;
+        float3 seen = primitive.color();
+        if (reached)
+        {
+            float4 place = shadow_eye + projected_2d[id].depth_vs * ahead;
+            if (place.w > 0.0)
+                seen *= lerp(shadow_shade, float3(1.0), sunReachesFast(shadow_map, place.xyz, shadow_bias));
+        }
+        color += seen * compositor.weight(alpha) * transmittance;
         transmittance *= compositor.transmittance(alpha);
         processed = i + 1u;
     }
