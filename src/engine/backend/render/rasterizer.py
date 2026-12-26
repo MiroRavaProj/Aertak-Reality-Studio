@@ -45,6 +45,7 @@ class Rasterizer(ComputePass):
     SH_KERNELS = {"sh_forward": ("rasterize/tile_binned/sh_forward.slang", "shForward")}
     SIZE_KERNELS = {"sample_splat_sizes": ("rasterize/splat_sizes.slang", "sampleSplatSizes")}
     DEPTH_KERNELS = {"forward_depth": ("rasterize/tile_binned/forward_depth.slang", "forwardRasterizeDepth")}
+    MODEL_KERNELS = {"forward_models": ("rasterize/tile_binned/forward_models.slang", "forwardRasterizeModels")}
     NORMAL_KERNELS = {"splat_normals": ("rasterize/tile_binned/splat_normals.slang", "splatNormals")}
     LENS_KERNELS = frozenset({"bin_count", "cull_clusters_frustum"})
     CULL_KERNELS = {
@@ -78,8 +79,12 @@ class Rasterizer(ComputePass):
         self.distortion_checkpoints = None
         # The normal consistency's (#52, NormalResources), set by the training pipeline when it is on.
         self.normals = None
+        # Placed 3D models to blend among the splats (#160, engine.backend.render.models.ModelLayers); None: the
+        # kernels run as before.
+        self.models = None
         self._depth_kernels = None
         self._normal_kernels = None
+        self._model_kernels = None
         self._primitive = primitive
         self.raster = raster
         self._sh = sh
@@ -305,6 +310,9 @@ class Rasterizer(ComputePass):
         if self.depth:
             self._record_depth(contextual)
             return
+        if self.models is not None and self.models.record(self._commands, camera, self.width, self.height):
+            self._record_models(contextual)
+            return
         with self._marker_group("rasterize"):
             # One warp per tile, two pixels per lane, two vertically adjacent tiles per workgroup.
             self._dispatch(k.forward, "forward",
@@ -317,6 +325,26 @@ class Rasterizer(ComputePass):
                 camera=self.camera_buffer,
                 bucket_offsets=r.bucket_offsets.storage,
                 raster_checkpoints=r.raster_checkpoints.storage,
+                output_image=r.output_image,
+                gaussian_count_per_pixel=r.gaussian_count_per_pixel,
+                extinction_hardness=contextual.hardness_value)
+
+    def _record_models(self, contextual: IterationContextualVariables) -> None:
+        """The forward with placed 3D models: forward_models.slang in place of forward.slang (#160)."""
+        if self._model_kernels is None:
+            self._model_kernels = self._library.load(self.MODEL_KERNELS)
+        r = self.raster
+        with self._marker_group("rasterize_models"):
+            self._dispatch(self._model_kernels.forward_models, "forward_models",
+                thread_count=[self.num_tiles_x * TILE_WIDTH, (self.num_tiles_y + 1) // 2 * 2 * TILE_HEIGHT, 1],
+                blend_data=r.blend_data.storage,
+                projected_2d=r.projected_2d.storage,
+                tile_start=r.tile_start.storage,
+                tile_end=r.tile_end.storage,
+                sorted_gaussian_ids=self.sorted_values.storage,
+                camera=self.camera_buffer,
+                model_glass=self.models.glass, model_solid=self.models.solid, model_depth=self.models.depth,
+                model_rect=spy.uint4(*self.models.rect),
                 output_image=r.output_image,
                 gaussian_count_per_pixel=r.gaussian_count_per_pixel,
                 extinction_hardness=contextual.hardness_value)

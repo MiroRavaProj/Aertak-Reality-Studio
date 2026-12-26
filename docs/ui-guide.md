@@ -6,7 +6,7 @@ This guide describes the desktop Studio window and the matching project pages in
 
 ### Top menu bar
 
-- **File**: open the project explorer, create a project, open an existing project or result, and open Preferences when the service is ready. It also exports measurements, an orthophoto and videos of the open scene, compares it with another model, saves the current frame as a PNG, and quits.
+- **File**: open the project explorer, create a project, open an existing project or result, and open Preferences when the service is ready. It also exports measurements, an orthophoto, pictures and videos of the open scene, compares it with another model, saves the current frame as a PNG, and quits.
 - **Workflow** (not shown in a project): **Add photo folders...**, **Align photos**, **Train model** and **Orthophoto + DSM**, for photos or a survey opened directly in the viewer.
 - **View**: show or hide the inspector, statistics, axis gizmo, orbit pivot, navigation hints, adaptive resolution, and change the **Text size**, and choose the background: a color, one of five skies, or your own 360-degree image (equirectangular, twice as wide as high; JPG, PNG or HDR). A click on the statistics at the view's top left has the same choice, with a slider that turns the sky. Only the view shows it, not the exports.
 - **Camera**: frame the scene, orbit around its centre, reset the view, level the horizon, step through dataset cameras, or switch to free-fly navigation.
@@ -88,7 +88,8 @@ The **Viewer tools** section below the project panel contains sections that appe
 
 - **Measure** adds points or notes, distances, polylines, areas, height differences, cut/fill volumes, and cross-sections. Measurements use metres when the model is georeferenced or calibrated; otherwise they use scene units. Export them with **Export...** in this section, or **File > Export measurements...**
 - **Photos** lets you click the model to find source photos that see that spot, inspect those photos, compare the model against its source images, and check model quality across photos.
-- **Export & compare** exports orthophotos and optional elevation models, records a video fly-through from saved views, compares two models or before and after refinement, and adjusts display detail for large models. **Hide floaters**, off by default, hides lone splats, see-through haze and strays below the ground; it changes the view only.
+- **3D models** places models from other programs, for example a planned house, among the splats: **Add 3D model...**, show or hide, name, handles in the view, exact position, heading and scale, **Drop to ground**, the file's unit and up axis, and **Remove from the project**. **Distance to a boundary** shows how far the chosen model is from a line or area you drew, against a least distance. The house button in the view's toolbar adds the first model, then turns the handles on and off. See [Placed models](studio.md#in-the-studio-window).
+- **Export & compare** saves a picture of the view, exports orthophotos and optional elevation models, records a video fly-through from saved views, compares two models or before and after refinement, and adjusts display detail for large models. **Hide floaters**, off by default, hides lone splats, see-through haze and strays below the ground; it changes the view only.
 - **Saved views** saves camera positions and plays a fly-through between them. Use **B** in the viewport to bookmark a view.
 - **Camera path** edits a detailed camera animation and can record its playback.
 - **Region** controls the turned box used to crop processing, display, and exports. Handles, exact coordinates, height, and rotation are available; **Hide everything outside** only affects display.

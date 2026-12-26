@@ -91,6 +91,30 @@ class ProductsController:
                   f"{time.time() - started:.1f} s")
 
 
+    def export_picture(self) -> None:
+        """Save the view as it is on screen, in its shape, at the width that was chosen."""
+        ws, state = self.ws, self.state
+        if ws is None or not self._ready("saving a picture"):
+            return
+        file = self.hub.projects._ask_path("save", [("PNG picture", "*.png"), ("JPEG picture", "*.jpg")])
+        if file is None:
+            return
+        if file.suffix.lower() not in (".png", ".jpg", ".jpeg"):
+            file = file.with_name(f"{file.name}.png")
+        state.begin_activity("Rendering the picture")
+        try:
+            from PIL import Image
+            picture = Image.fromarray(self.viewer.picture(ws.products.picture_px))
+            picture.save(file, quality=95)
+        except Exception as error:                 # noqa: BLE001
+            state.end_activity()
+            state.notify("The picture could not be saved", ERROR)
+            report_exception("[products] picture failed", error, state)
+            return
+        state.end_activity()
+        state.notify(f"Picture saved: {file.name} ({picture.width} x {picture.height})", OK)
+
+
     def export_video(self, *, path: bool = False) -> None:
         """Record the camera path, or the tour of the saved views."""
         ws, state = self.ws, self.state
@@ -118,7 +142,7 @@ class ProductsController:
             for k, (eye, fwd, up, fovy) in enumerate(poses):
                 cam = X.pose_camera(eye, fwd, up, fovy, w, h, near, far)
                 self._progress(f"video frame {k + 1}/{total}", (k + 1) / total)
-                yield self.viewer.render_image(cam, w, h)
+                yield self.viewer.render_image(cam, w, h, models=True)
         try:
             out = X.write_video(file, frames(), (w, h), opts.video_fps)
         except Exception as error:                 # noqa: BLE001

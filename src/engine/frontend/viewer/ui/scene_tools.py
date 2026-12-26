@@ -92,6 +92,8 @@ class SceneToolsUI:
         self._toolbar_box = (math.inf, 0.0)  # Its left edge and its lower one, in the view.
         from engine.frontend.viewer.ui.camera_path import CameraPathUI
         self.camera_path = CameraPathUI(self)
+        from engine.frontend.viewer.ui.placed import PlacedUI
+        self.placed = PlacedUI(self)
 
 
     def _icon(self, name: str) -> str:
@@ -147,6 +149,8 @@ class SceneToolsUI:
         if imgui.menu_item_simple(_label(I("MAP"), "Export orthophoto + elevation..."), None,
                                   False, idle):
             self._request("export_ortho")
+        if imgui.menu_item_simple(_label(I("IMAGE"), "Save picture of the view..."), None, False, idle):
+            self._request("export_picture")
         if imgui.menu_item_simple(_label(I("FILM"), "Record tour video..."), None, False,
                                   idle and len(self.ws.views) >= 2):
             self._request("export_video")
@@ -247,6 +251,7 @@ class SceneToolsUI:
         self._measurements_3d(draw, vp)
         self._inspect_marker(draw, vp)
         self._clip_outline(draw, vp)
+        self.placed.overlay(draw, vp)
         self.camera_path.overlay(draw, vp)
         self._scale_bar(draw, vp)
         if self.ws.georef.georeferenced:
@@ -293,7 +298,11 @@ class SceneToolsUI:
         imgui.push_style_var(imgui.StyleVar_.item_spacing.value, imgui.ImVec2(4 * sc, 4 * sc))
         size = imgui.ImVec2(30 * sc, 28 * sc)
         step, bar = size.x + 4 * sc, imgui.calc_text_size("|").x + 4 * sc
-        count = len(M.KINDS) + 7
+        models = [] if ws.placed is None else [
+            ("HOUSE", ws.placed.edit and bool(ws.placed.items),
+             "3D models: move and turn the chosen one, for example a planned house" if ws.placed.items
+             else "Add a 3D model, for example a planned house", self.placed.toggle)]
+        count = len(M.KINDS) + 7 + len(models)
         most = vp.w - 36 * sc
         rows = math.ceil((count * step + 2 * bar) / max(most, step))     # A narrow view gets more than one row.
         per_row = math.ceil(count / rows)
@@ -327,6 +336,7 @@ class SceneToolsUI:
                     ("CROP", ws.clip_editing if ws.region else ws.clip.enabled,
                      "Adjust the region" if ws.region else "Region: hide everything outside it",
                      self._edit_region if ws.region else self._toggle_clip),
+                    *models,
                     ("BOOKMARK", False, "Save this view (B)", lambda: ws.save_view()),
                     ("VIDEO", ws.path.shown, "Camera path: fly the camera along a curve, or around a point",
                      self.camera_path.toggle),
@@ -471,18 +481,18 @@ class SceneToolsUI:
                                   (1.8 if editing else 1.4) * sc)
         if not editing:
             return
-        self._clip_handles(draw, ws.clip_handles(vp), project, sc)
+        self._clip_handles(draw, ws.clip_handles(vp), project, sc, ws.gizmo, up,
+                           f"Yaw {ws.clip.yaw_deg:.0f}°   (Ctrl: 15° steps)")
 
-    def _clip_handles(self, draw, handles, project, sc) -> None:
-        """Gizmo handles: axis-coloured face dots, the centre (move) and the rotate knob."""
+    def _clip_handles(self, draw, handles, project, sc, g, up, turned: str) -> None:
+        """The handles of a gizmo: axis-coloured face dots, the centre (move) and the rotate knob, with ``turned``
+        while it is turned."""
         from imgui_bundle import imgui
         from engine.frontend.viewer import tools as T
         ws = self.ws
-        g = ws.gizmo
-        up = ws.vertical()
         hot = g.active or g.hover
         axis_cols = ((0.95, 0.36, 0.36), (0.42, 0.85, 0.42), (0.38, 0.62, 1.0))
-        top = np.asarray(ws.clip.center) + up * float(ws.clip.half[2])
+        top = np.asarray(g.clip.center) + up * float(g.clip.half[2])
         knob = g.rotate_knob(up)
         r = float(np.linalg.norm(knob - top))
         a, b = M.plane_basis(up)
@@ -521,10 +531,10 @@ class SceneToolsUI:
                 draw.add_circle_filled(pos, rad, self._u32(1.0, 0.8, 0.3, 1.0))
                 draw.add_circle(pos, rad * 0.55, self._u32(0.2, 0.12, 0.0, 0.9), 12, 1.4 * sc)
         if hot is not None:
-            sizes = ws.clip.half * 2.0 * ws.scale()
+            sizes = g.clip.half * 2.0 * ws.scale()
             unit = ws.unit()
             if hot.kind == T.ROTATE:
-                text = f"Yaw {ws.clip.yaw_deg:.0f}°   (Ctrl: 15° steps)"
+                text = turned
             elif hot.kind == T.MOVE:
                 text = "Move   (Shift: up / down)"
             else:
@@ -1009,6 +1019,7 @@ class SceneToolsUI:
         if ext is None or not ext.active:
             self._refine_section(view)
         self._measure_section()
+        self.placed.section()
         self._photos_section(view)
         self._products_section(view)
         self._views_section()
@@ -1358,6 +1369,18 @@ class SceneToolsUI:
         imgui.pop_style_color()
         if st._button(_label(self._icon("MAP"), "Export orthophoto..."), enabled=idle):
             self._request("export_ortho")
+
+        imgui.separator_text("Picture of the view")
+        row("Width")
+        if imgui.begin_combo("##pwidth", f"{o.picture_px} px"):
+            for px in (1920, 2560, 3840, 7680):
+                if imgui.selectable(f"{px} px", px == o.picture_px)[0]:
+                    o.picture_px = px
+            imgui.end_combo()
+        if st._button(_label(self._icon("IMAGE"), "Save picture..."), enabled=idle,
+                      tooltip="The 3D view as it is, with its background and the placed 3D models, without the "
+                      "measurements and handles"):
+            self._request("export_picture")
 
         imgui.separator_text("Tour video")
         sizes = ((1280, 720), (1920, 1080), (2560, 1440), (3840, 2160))

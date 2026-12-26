@@ -67,6 +67,16 @@ class CommandBatch:
         finally:
             pass_enc.end()
 
+    @contextlib.contextmanager
+    def render_pass(self, marker: str, desc: dict):
+        """The graphics pipeline's encoder for the attachments in ``desc``, ended with the block."""
+        self._encoder.insert_debug_marker(marker, spy.math.float3(*marker_color(marker)))
+        encoder = self._encoder.begin_render_pass(desc)
+        try:
+            yield encoder
+        finally:
+            encoder.end()
+
     def _dispatch_indirect_readback(self, kernel, marker: str, args_buf: spy.Tensor,
                                     offset: int, kwargs) -> None:
         """Indirect dispatch on backends where slang-rhi does not implement it (Metal).
@@ -228,6 +238,15 @@ class CommandRecorder:
         transient = self.runtime.command_batch(marker)
         transient.dispatch_indirect(kernel, marker, args_buf, offset, **kwargs)
         self.last_submit_id = self.runtime.submit(transient).submit_id
+
+    @contextlib.contextmanager
+    def render_pass(self, marker: str, desc: dict):
+        """:meth:`CommandBatch.render_pass`, in the active batch or submitted on its own."""
+        batch = self.batch if self.batch is not None else self.runtime.command_batch(marker)
+        with batch.render_pass(marker, desc) as encoder:
+            yield encoder
+        if self.batch is None:
+            self.last_submit_id = self.runtime.submit(batch).submit_id
 
     @contextlib.contextmanager
     def marker_group(self, label: str):
