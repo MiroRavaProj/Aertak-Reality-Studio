@@ -2,7 +2,9 @@
 
 Each release's section here is the top of its release page on GitHub.
 
-## Unreleased
+## 0.5.41
+
+This version is for Windows. The Mac app stays at 0.5.40 for now.
 
 **New**
 - **A planned house on the real site** (part of #160). A 3D model from another program can be brought into a project and seen among the splats in the browser's 3D view and in shared links, with its colours, textures and glass. It reads GLB, glTF, DAE, OBJ, STL, PLY, 3MF and OFF. `aertak import-model` brings it in and prints its size in metres; `aertak place` moves, turns, scales, hides and shows it; `aertak models` lists and `aertak remove-model` removes. The REST API can do the same. With GPS in the photos, its place is in the project's coordinate system, so it stays right after a new alignment. See [Placed models](docs/studio.md#placed-models).
@@ -10,6 +12,10 @@ Each release's section here is the top of its release page on GitHub.
 - **Move, turn and resize it in the view** (part of #160). Click a placed model and drag it over the ground, which it follows. Arrows move it along one side or straight up, a ring turns it and its corners resize it, with the numbers beside the mouse. **Esc** lets go, **Ctrl+Z** undoes.
 - **Light and shadows from the sky** (part of #160). In the Studio window a placed model is lit by the sun and the soft light of the chosen sky, and throws its shadow on the scene, on other models and on itself. Turning the sky turns the sun and the shadows with it. The height of the sun, the brightness and the shadows can be set by hand.
 - **Save picture of the view...** in the File menu saves the 3D view with its background and the placed models, up to 7680 pixels wide.
+
+**Good to know:** the sun comes from the sky picture, not from the date and place, so this is no study of sun and shade. Trees and buildings of the scene throw no shadow on a placed model. The browser's 3D view shows the models in plain light, without shadows. The new drawing has not been tried on a Mac or on Linux yet.
+
+Alignment and training do not change. Against 0.5.37, Papi and Paestum give the same numbers, and Charlie scores within 0.02 dB, in the same time.
 
 ## 0.5.40
 
