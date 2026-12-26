@@ -187,9 +187,9 @@ def test_shadows_fall_away_from_the_sun(viewer) -> None:
         return {name for name, p in places.items() if at(*p)[0] < 0.8 * bare(*p)[0]}
     _sun(viewer, 1, 0, 1)
     assert dark() == {"west"}
-    _sun(viewer, 0, 1, 1)
+    _sun(viewer, 0, 1, 0.5)                                     # The ridge is 4.7 m high.
     assert dark() == {"south"}
-    _sun(viewer, 0, 1, 1, sky_turn=90.0)                        # Clockwise: from the north to the east.
+    _sun(viewer, 0, 1, 0.5, sky_turn=90.0)                      # Clockwise: from the north to the east.
     assert dark() == {"west"}
     _sun(viewer, 0, 1, 1, sun_height=85.0)
     assert dark() == set()
@@ -198,10 +198,32 @@ def test_shadows_fall_away_from_the_sun(viewer) -> None:
     _, at = _look(viewer, *above)
     assert all(np.allclose(at(*p), bare(*p), atol=1e-6) for p in places.values())
     # Also when only the shadow is in the view.
-    _sun(viewer, 0, 1, 0.5, shadow_strength=1.0)
+    _sun(viewer, 0, 1, 0.3, shadow_strength=1.0)
     _, bare = _look(viewer, (0, -13, 8), (0, -12, 0), models=False)
     _, at = _look(viewer, (0, -13, 8), (0, -12, 0))
     assert viewer._models.rect == (0, 0, 0, 0) and at(0, -11, 0)[0] < 0.8 * bare(0, -11, 0)[0]
+
+
+@pytest.mark.parametrize("sun", [(0.3, 1, 0.35), (-1, 0.4, 0.5), (0.5, 0.6, 0.6)])
+def test_the_shadow_is_where_a_ray_to_the_sun_meets_the_model(viewer, sun) -> None:
+    item = viewer.workspace.placed.items[0]
+    _, bare = _look(viewer, (0, -1, 60), (0, 0, 0), models=False)
+    _sun(viewer, *sun)
+    _, at = _look(viewer, (0, -1, 60), (0, 0, 0))
+    toward = np.array(sun, float) / np.linalg.norm(sun)
+    steps = np.arange(-18, 18.1, 0.5)
+    hidden = np.array([[P.PlacedModels._hit(item, np.array([x, y, 0.0]), toward) is not None for x in steps]
+                       for y in steps])
+    checked = {True: 0, False: 0}
+    for j, y in enumerate(steps[1:-1], 1):
+        for i, x in enumerate(steps[1:-1], 1):
+            around = hidden[j - 1:j + 2, i - 1:i + 2]
+            # Not at the shadow's edge, nor where the bush, the hedge or the house is seen before the ground.
+            if around.any() != around.all() or y > 7 or -7 < y + 8 < 2 and -6 < x < 0 or abs(x) < 7 and abs(y) < 6:
+                continue
+            assert (at(x, y, 0)[0] < 0.8 * bare(x, y, 0)[0]) == hidden[j, i], (x, y)
+            checked[bool(hidden[j, i])] += 1
+    assert checked[True] > 10 and checked[False] > 1000
 
 
 def test_a_model_is_lit_by_the_sun_and_shades_itself(viewer) -> None:
