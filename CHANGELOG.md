@@ -2,6 +2,11 @@
 
 Each release's section here is the top of its release page on GitHub.
 
+## Unreleased
+
+**New**
+- **A planned house on the real site** (part of #160). A 3D model from another program can be brought into a project and seen among the splats in the browser's 3D view and in shared links, with its colours, textures and glass. It reads GLB, glTF, DAE, OBJ, STL, PLY, 3MF and OFF. `aertak import-model` brings it in and prints its size in metres; `aertak place` moves, turns, scales, hides and shows it; `aertak models` lists and `aertak remove-model` removes. The REST API can do the same. With GPS in the photos, its place is in the project's coordinate system, so it stays right after a new alignment. See [Placed models](docs/studio.md#placed-models).
+
 ## 0.5.40
 
 This version is for Windows and Mac. It is the first Mac app since 0.5.2: everything from 0.5.3 to 0.5.37 below now reaches the Mac too. There is no 0.5.38 or 0.5.39.

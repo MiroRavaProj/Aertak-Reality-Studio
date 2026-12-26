@@ -104,7 +104,7 @@ dialog::backdrop { background: rgba(10, 11, 13, .7); }
 .viewer .layer canvas:active { cursor: grabbing; }
 .viewer .tabs, .viewer .tools { position: absolute; top: 12px; display: flex; gap: 4px; background: rgba(32, 35, 41, .92); padding: 4px; border-radius: 8px; }
 .viewer .tabs { left: 12px; }
-.viewer .tools { right: 12px; }
+.viewer .tools { right: 12px; flex-wrap: wrap; justify-content: flex-end; max-width: calc(100% - 300px); }
 .viewer .tabs:empty, .viewer .tools:empty { display: none; }
 .viewer button { padding: 6px 12px; font-size: 14px; font-weight: 400; }
 .viewer .foot, .viewer .hint, .viewer .scale { position: absolute; font-size: 12.5px; color: var(--dim); pointer-events: none; text-shadow: 0 0 4px #000; }
@@ -135,7 +135,7 @@ dialog::backdrop { background: rgba(10, 11, 13, .7); }
   .workspace { grid-template-columns: 1fr; height: auto; }
   .workspace .viewer { order: -1; height: 56dvh; }
   .viewer .hint { display: none; }
-  .viewer .tools { top: auto; bottom: 36px; }
+  .viewer .tools { top: auto; bottom: 36px; max-width: calc(100% - 24px); }
 }
 
 .field { margin-bottom: 16px; }

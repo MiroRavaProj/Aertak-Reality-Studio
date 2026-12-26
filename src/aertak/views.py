@@ -15,11 +15,28 @@ import numpy as np
 from aertak import basemap, config, region
 from aertak.maptiles import Tiles
 from aertak.projects import DONE, MODEL, Project, read_report
+from engine.mesh import placed
 
 ROOT = Path(__file__).resolve().parents[2]
 LOW_PRIORITY = 0x4000 | 0x08000000
 MAPS = {"orthophoto": "Orthophoto", "surface": "Surface model"}
 SIDE_FILES = {"mtl", "jpg", "png", "prj", "json"}  # files of a mesh that are not a mesh format
+
+
+def look(project: Project, alignment: dict) -> dict | None:
+    """What the photos of an alignment look at: the ``center`` on the ground and the ``size``, and the ``photos``'
+    places; None without its cameras."""
+    report = read_report(project, alignment)
+    try:
+        with np.load(project.alignment_folder(alignment) / "_survey" / "cameras.npz") as data:
+            looks, eyes = data["looks"], data["eyes"]
+    except (OSError, KeyError, ValueError):
+        return None
+    low, high = np.percentile(looks, 3, axis=0), np.percentile(looks, 97, axis=0)
+    ground = report.get("zrange") or [float(eyes[:, 2].min()) - 60.0] * 2
+    floor = float(np.median(eyes[:, 2]) - report["height"]) if report.get("height") else float(np.mean(ground))
+    return {"center": [*((low + high) / 2).round(2).tolist(), round(floor, 2)],
+            "size": round(float(max(20.0, *(high - low))), 2), "photos": eyes.round(2).tolist()}
 
 
 class Views:
@@ -166,6 +183,34 @@ class Views:
             raise ValueError("no such mesh")
         return path
 
+    # the placed models
+
+    def placed(self, project: Project, item: dict, address: str) -> list[dict]:
+        """The visible models placed in the 3D scene of a model (#160), with where they stand in it."""
+        if not item.get("alignment"):
+            return []
+        try:
+            frame = read_report(project, project.item(item["chunk"], item["alignment"])).get("frame") or {}
+        except ValueError:  # the alignment was deleted
+            return []
+        out = []
+        for p in placed.list_placed(project.chunk_folder(item["chunk"])):
+            glb = placed.folder_of(project.chunk_folder(item["chunk"]), p.id) / placed.GLB
+            here = placed.in_scene(p, frame, item["alignment"]) if p.visible and glb.is_file() else None
+            if here:
+                xyz, heading = here
+                out.append({"id": p.id, "name": p.name, "position": xyz.round(4).tolist(),
+                            "heading_deg": round(heading, 5), "scale": p.scale, "size": p.size,
+                            "triangles": p.triangles,
+                            "url": f"{address}/placed/{p.id}.glb?v={glb.stat().st_mtime_ns // 1_000_000}"})
+        return out
+
+    def placed_file(self, project: Project, item: dict, name: str) -> Path:
+        """The GLB of a model that :meth:`placed` lists; never the file it was imported from."""
+        if name not in [f"{p['id']}.glb" for p in self.placed(project, item, "")]:
+            raise ValueError("no such model")
+        return placed.folder_of(project.chunk_folder(item["chunk"]), name.removesuffix(".glb")) / placed.GLB
+
     # everything a viewer page needs
 
     def about(self, project: Project, item: dict, address: str, ground: str) -> dict:
@@ -178,7 +223,8 @@ class Views:
                 print(f"[views] {project.name} {name}: {error}", flush=True)
         out = {"project": project.name, "name": item["name"], "splats": item.get("splats"),
                "scene": {**self.scene(project, item), "url": f"{address}/scene.rad"}, "maps": maps,
-               "meshes": self.meshes(project, item, address), "basemap": ground}
+               "meshes": self.meshes(project, item, address),
+               "placed": self.placed(project, item, address), "basemap": ground}
         if item.get("alignment"):
             out.update(self._site(project, project.item(item["chunk"], item["alignment"])))
         return out
@@ -192,17 +238,10 @@ class Views:
             lon, lat = utm_to_wgs84(e, n, frame["zone"], frame["south"])
             out["origin"] = {"lon": lon, "lat": lat, "altitude": z, "epsg": frame["crs"], "easting": e,
                              "northing": n}
-        try:
-            with np.load(project.alignment_folder(alignment) / "_survey" / "cameras.npz") as data:
-                looks, eyes = data["looks"], data["eyes"]
-        except (OSError, KeyError, ValueError):
-            return out
-        low, high = np.percentile(looks, 3, axis=0), np.percentile(looks, 97, axis=0)
-        ground = report.get("zrange") or [float(eyes[:, 2].min()) - 60.0] * 2
-        floor = float(np.median(eyes[:, 2]) - report["height"]) if report.get("height") else float(np.mean(ground))
-        out["look"] = {"center": [*((low + high) / 2).round(2).tolist(), round(floor, 2)],
-                       "size": round(float(max(20.0, *(high - low))), 2)}
-        out["photos"] = eyes.round(2).tolist()
+        seen = look(project, alignment)
+        if seen:
+            out["photos"] = seen.pop("photos")
+            out["look"] = seen
         return out
 
     # share links

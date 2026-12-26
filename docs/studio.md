@@ -277,6 +277,7 @@ quality apart from how well it guesses that.
 .\aertak run "Golf" --step mesh:method=volume         # 3D, see docs/meshes.md
 .\aertak queue | list | show "Golf" | logs "Golf" -f | stop "Golf" | resume "Golf"
 .\aertak export "Golf" D:\out
+.\aertak import-model "Golf" D:\plans\house.glb        # see Placed models
 .\aertak presets | tools
 ```
 
@@ -335,7 +336,7 @@ same views. A shared link shows the model and its maps, not the photos. Objects 
 
 Anyone on the network who has a link can look; **Stop sharing** ends it. The `.rad` copy is made the first
 time a model is viewed or shared, next to the model, which is not changed. A model with a mesh shows it in the
-3D view of the page and of the shared link alike.
+3D view of the page and of the shared link alike, and so does a model with [placed models](#placed-models).
 
 ## Meshes
 
@@ -357,6 +358,52 @@ and cannot show, and what the files are.
 - **REST**: the model's `.../view` lists `meshes`, each with its method, triangles, formats, files and sizes,
   and its tiles with a link to each GLB (`.../view/mesh/NAME.glb`, `/s/TOKEN/mesh/NAME.glb` when shared). Only
   the GLBs that `mesh.json` lists are served there; all the files download through `/projects/ID/files/...`.
+
+## Placed models
+
+A 3D model from another program, for example a planned house, can be brought into a project and shown on the real site
+in the browser's 3D view. This works from the command line and the REST API.
+
+```powershell
+.\aertak import-model "Golf" D:\plans\house.glb --at 645810 4950320 78.4 --heading 30
+.\aertak models "Golf"                                  # size, unit, place
+.\aertak place "Golf" house --at 645812 4950320 78.4    # also --heading, --scale, --name, --hide, --show
+.\aertak place "Golf" house --units mm --up z           # when they were guessed wrong
+.\aertak remove-model "Golf" house                      # to the Recycle Bin
+```
+
+| Format | Colours | Textures | Glass | Unit | Up axis |
+|---|---|---|---|---|---|
+| GLB, glTF | yes | yes | yes | metres | y |
+| DAE (COLLADA) | yes | yes | yes | in the file | in the file |
+| OBJ with its MTL | yes | yes | yes | guessed, unless a comment says it | guessed: y, or z from FreeCAD |
+| PLY (a mesh, not points or splats) | of its points | one | no | guessed | guessed: z |
+| 3MF | yes | no | yes | in the file | z |
+| STL, OFF | no | no | no | guessed | guessed: z |
+
+- **Other formats.** SketchUp's `.skp` files are closed: export GLB, DAE or OBJ from SketchUp. STEP and IFC files hold
+  exact shapes instead of triangles: open them in a CAD program and export GLB, DAE or OBJ. The same goes for FBX, 3DS,
+  DXF and the rest. A GLB must be exported without Draco or meshopt compression.
+- **Check the size.** `import-model` and `models` print the size in metres, and whether the unit and the up axis came
+  from the file or were guessed. A longest side below 200 is taken for metres, below 4000 for centimetres, and above
+  for millimetres. Correct them with `--units` (`m`, `cm`, `mm`, `in`, `ft`, or the metres in one unit) and `--up`.
+- **Where it stands.** `--at` is the middle of the model's base: easting, northing and height in the project's
+  coordinate system. Without it, the model stands in the middle of the site at about the height of the ground, so set
+  the height yourself. `--heading` turns it clockwise, seen from above.
+- **Photos without GPS** make a scene with units of its own, not metres. The place is then in those units and belongs
+  to one alignment, and you set `--scale` until a length you know is right.
+- **Textures** are looked for only next to the model's file and in the folders below it. What is missing is said.
+- **Limits**: 2 million triangles, and 300 MB for the model's files together. Textures are kept at up to 4096 pixels.
+- **In the browser**, the **Placed models** button of the 3D view hides and shows them. Splats in front of a placed
+  model cover it, and it covers those behind it; the splats that stand where the model stands are not removed.
+  A shared link shows the visible ones too, never the file they came from. Hide or remove a model to take it off the
+  link.
+- **REST**: `GET` and `POST .../chunks/CHUNK/placed` (a file on this PC), `POST .../placed/files` (an upload: the model
+  with its materials and textures in one request), `PATCH` and `DELETE .../placed/ID`. A model's `.../view` lists
+  `placed` with a link to each GLB.
+- **On disk**: `chunks/CHUNK/placed/ID/` holds the untouched `original/`, the converted `model.glb` and `placed.json`.
+
+The distances you see are as exact as the model of the site. For a rule about a boundary, let a surveyor check them.
 
 ## Adding a tool
 

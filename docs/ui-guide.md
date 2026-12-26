@@ -112,7 +112,7 @@ Processing tools have their own settings in the expanded Process rows. Presets s
 
 When the local network service is enabled, open its address in a browser on this PC or another device on the network. A project page has the same **Process** and **Objects** panels and result views as the desktop app. Use the browser page for project processing and review; the administrator pages are separate.
 
-The browser adds pages for **Admin** and **Programs** for authorized users. Administrators can create users, assign roles or individual permissions, and limit access to projects. Programs manages access keys for API clients. Shared result links can show a model and map products without requiring a login; stop sharing to revoke a link. See the [Studio guide](studio.md) for roles, permissions, API examples, and network setup.
+The browser adds pages for **Admin** and **Programs** for authorized users. Administrators can create users, assign roles or individual permissions, and limit access to projects. Programs manages access keys for API clients. Shared result links can show a model and map products without requiring a login; stop sharing to revoke a link. When the project has [placed models](studio.md#placed-models), for example a planned house, the 3D view shows them and its **Placed models** button hides them. See the [Studio guide](studio.md) for roles, permissions, API examples, and network setup.
 
 ## Keeping the guide current
 

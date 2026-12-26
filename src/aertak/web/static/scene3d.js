@@ -1,10 +1,10 @@
-// The 3D scene of a model, streamed with Spark, and its mesh when it has one. Models are in metres, z up,
+// The 3D scene of a model, streamed with Spark, with its mesh when it has one and the models placed in it. Models are in metres, z up,
 // as in Studio.
 
 import * as THREE from "./vendor/three.module.min.js";
 import { MapControls } from "./vendor/MapControls.js";
 import { SparkRenderer, SplatMesh } from "./vendor/spark.module.min.js";
-import { meshLayer } from "./mesh3d.js";
+import { meshLayer, placedLayer } from "./mesh3d.js";
 
 export function sceneView(parts, info) {
   const { layer, tools, foot, hint, say } = parts;
@@ -69,7 +69,7 @@ export function sceneView(parts, info) {
   add("From above", "Look straight down, north up", () => from(0, -0.001, 1.1));
   if (info.photos) add("Cameras", "Show where the photos were taken", togglePhotos);
   const mesh = info.meshes && info.meshes.some(m => m.tiles.some(t => t.url))
-    ? meshLayer(scene, camera, info.meshes, look.center[2]) : null;
+    ? meshLayer(scene, camera, info.meshes, look.center[2], !!info.placed?.length) : null;
   if (mesh) {
     const shows = document.createElement("select");
     shows.title = "What to show: the splats, the mesh or both";
@@ -101,6 +101,16 @@ export function sceneView(parts, info) {
       tools.append(label);
     }
   }
+  const placed = info.placed?.length
+    ? placedLayer(scene, info.placed, name => { hint.textContent = name + " could not be loaded"; }) : null;
+  if (placed) {
+    add("Placed models", "Show or hide the 3D models placed here: " + info.placed.map(p => p.name).join(", "), b => {
+      const on = b.getAttribute("aria-pressed") !== "true";
+      b.setAttribute("aria-pressed", String(on));
+      placed.show(on);
+    });
+    tools.lastElementChild.setAttribute("aria-pressed", "true");
+  }
   hint.textContent = "Drag to move, right drag to turn, scroll to zoom";
   foot.textContent = [info.splats ? info.splats.toLocaleString() + " splats" : "",
     mesh ? mesh.triangles.toLocaleString() + " triangles" : ""].filter(Boolean).join(" · ");
@@ -118,13 +128,14 @@ export function sceneView(parts, info) {
     renderer.render(scene, camera);
   });
   return {
-    camera, controls, renderer, spark, splats, mesh,
+    camera, controls, renderer, spark, splats, mesh, placed,
     close() {
       closed = true;
       size.disconnect();
       renderer.setAnimationLoop(null);
       controls.dispose();
       if (mesh) mesh.close();
+      if (placed) placed.close();
       splats.dispose();
       renderer.dispose();
       renderer.forceContextLoss();

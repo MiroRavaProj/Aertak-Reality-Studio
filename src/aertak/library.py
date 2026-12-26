@@ -9,7 +9,7 @@ import time
 import uuid
 from pathlib import Path
 
-from aertak import config, presets, region
+from aertak import config, placing, presets, region
 from aertak.projects import (ALIGNMENT, BUSY, DONE, FAILED, MODEL, RUNNING, Project, add_photos, add_planned, add_video,
                              inside, photo_files, read_report, recycle, safe_name, sources)
 from aertak.queue import Queue, thumbnail
@@ -422,6 +422,7 @@ class Library:
                     item["place"] = str(project.alignment_folder(item))
             count = project.photo_count(chunk["id"])
             out["chunks"].append({**chunk, "items": items, "count": count,
+                                  "placed": placing.models_of(project, chunk["id"]),
                                   **self._possible(project, chunk, items, count)})
         out["runs"] = self.runs_of(project)
         return out
